@@ -94,8 +94,8 @@ struct Practice: View {
     @State private var added = false
     private var subject: Int { model.progress.subject }
     private var questions: [Question] {
-        if let fixed { return fixed.compactMap { model.byID[$0] } }
-        return model.seed.questions.filter { $0.subject == subject }
+        if let fixed { return fixed.compactMap { model.question($0) } }
+        return model.questions.filter { $0.subject == subject }
     }
     private var index: Int { min(questions.count-1,max(0,fixed == nil ? model.progress.positions[subject] ?? 0 : localIndex)) }
 

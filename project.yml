@@ -41,4 +41,23 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "仅在你主动连接本地设备或同步学习资料时访问局域网。"
         SUPPORTS_MACCATALYST: NO
-
+  SLUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: SL
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.li2nengnai.sl.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  SL:
+    build:
+      targets:
+        SL: all
+        SLUITests: [test]
+    test:
+      targets:
+        - SLUITests

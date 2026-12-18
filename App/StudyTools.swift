@@ -58,7 +58,7 @@ struct Knowledge: View {
             .sheet(item:$editor) { ArticleEditor(note:$0) }
     }
     @ViewBuilder private func linked(_ id: Int) -> some View {
-        let pool = model.seed.questions.filter { $0.node == id }.map(\.id)
+        let pool = model.questions.filter { $0.node == id }.map(\.id)
         if !pool.isEmpty {
             NavigationLink { Practice(fixed:pool) } label: { Label("练习相关题目 · \(pool.count)",systemImage:"pencil") }
         }
@@ -225,14 +225,19 @@ struct Backup: View {
     @EnvironmentObject private var study: Learning
     @State private var importing = false
     @State private var incoming: Data?
+    @State private var package: ContentImport?
+    @State private var readingPackage = false
     @State private var message = ""
     var body: some View {
         List {
             Section {
                 ShareLink(item:Learning.file) { Label("导出学习备份",systemImage:"square.and.arrow.up") }
-                Button("从文件恢复",systemImage:"folder") { importing = true }
+                Button("从 SL 备份恢复",systemImage:"folder") { readingPackage = false; importing = true }
                 if !message.isEmpty { Text(message) }
             } footer: { Text("备份包含 SL 的答题、模考、背卡、错题、知识笔记和学习偏好。只恢复本应用生成的学习备份。") }
+            Section {
+                Button("导入 ZSB 题库包", systemImage:"tray.and.arrow.down") { readingPackage = true; importing = true }
+            } footer: { Text("选择 ZSB 导出的 .zsb.json 文件。按唯一标识合并四科题目、卡片和知识笔记，跳过重复、待审核和不支持的条目。原文件保持不变。") }
         }.scrollContentBackground(.hidden)
             .onAppear { if !FileManager.default.fileExists(atPath:Learning.file.path) { study.progress.version = 1 } }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
@@ -240,12 +245,17 @@ struct Backup: View {
                     let url = try result.get()
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    incoming = try Data(contentsOf:url)
+                    let bytes = try Data(contentsOf:url)
+                    if readingPackage { package = try study.importedContent(bytes) }
+                    else { incoming = bytes }
                 } catch { message = "读取失败，请检查文件。" }
             }
-            .confirmationDialog("将用备份替换当前学习进度。",isPresented:Binding(get:{ incoming != nil },set:{ if !$0 { incoming = nil } }),titleVisibility:.visible) {
+            .alert("导入 ZSB 题库包",isPresented:Binding(get:{ package != nil },set:{ if !$0 { package = nil } }),presenting:package) { content in
+                Button("取消",role:.cancel) {}
+                Button("合并") { study.add(content); message = "已导入 " + content.summary }
+            } message: { Text($0.summary) }
+            .confirmationDialog("将用备份替换当前学习进度。",isPresented:Binding(get:{ incoming != nil },set:{ if !$0 { incoming = nil } }),titleVisibility:.visible,presenting:incoming) { data in
                 Button("确认恢复",role:.destructive) {
-                    guard let data = incoming else { return }
                     do { try study.restore(data); message = "已恢复学习进度。" }
                     catch { message = "不是有效的 SL 学习备份，当前进度保留。" }
                 }
@@ -263,7 +273,7 @@ struct StudySettings: View {
                 Stepper("每日目标 \(study.progress.goal) 题",value:$study.progress.goal,in:1...500)
                 NavigationLink("学习备份",value:"/import-export")
             } footer: {
-                Text("题库 \(study.seed.questions.count) 道 · 知识卡 \(study.cards.count) 张 · 笔记 \(study.articles.count) 篇")
+                Text("题库 \(study.questions.count) 道 · 知识卡 \(study.cards.count) 张 · 笔记 \(study.articles.count) 篇")
             }
         }.scrollContentBackground(.hidden)
     }

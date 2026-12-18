@@ -25,6 +25,13 @@ extension Learning {
         precondition(restored.progress.exam == nil)
         let backup = try JSONEncoder().encode(original)
         try restore(backup)
+        let package = #"{"schema_version":"1.0","meta":{"title":"SL"},"questions":[{"uid":"new-test","subject_code":"english","q_type":"single","stem_md":"Choose A","options_json":{"A":"A","B":"B"},"answer_json":{"correct":"A"}}],"flashcards":[{"uid":"test-card","subject_code":"english","front_md":"A","back_md":"B"}],"knowledge_notes":[{"uid":"test-note","subject_code":"english","title":"AB","raw_text_md":"AB"}]}"#
+        let added = try importedContent(Data(package.utf8))
+        precondition(added.skipped == 0 && added.count == 3)
+        add(added)
+        let again = try importedContent(Data(package.utf8))
+        precondition(again.skipped == 3 && question(-1)?.text == "Choose A")
+        try restore(backup)
         var home = Library()
         let desk = Space(name:"试验")
         home.spaces.append(desk)
@@ -35,7 +42,7 @@ extension Learning {
         precondition(decoded.active.pins.first?.id == "/practice" && decoded.active.recent == ["/practice"])
         home.remove(desk.id)
         precondition(home.active.id == "personal")
-        try "Practice, mistakes, FSRS, exam, disk persistence, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
+        try "Practice, mistakes, FSRS, exam, disk persistence, ZSB import, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }
 }
 #endif

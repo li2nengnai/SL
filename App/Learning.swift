@@ -1,10 +1,12 @@
 import SwiftUI
 import JavaScriptCore
 
-struct Subject: Codable, Identifiable { let id: Int; let name: String }
+struct Subject: Codable, Identifiable { let id: Int; let code, name: String }
 struct Rubric: Codable { let keyword: String; let description: String; let score: Double }
 struct Question: Codable, Identifiable {
-    let id, subject, node, blanks: Int
+    var id: Int
+    let uid: String
+    let subject, node, blanks: Int
     let type, text, solution, why, rule: String
     let options: [String:String]
     let tags: [String]
@@ -16,16 +18,19 @@ struct Question: Codable, Identifiable {
     var choices: [String:String] { type == "judge" ? ["A":"正确", "B":"错误"] : options }
 }
 struct Card: Codable, Identifiable {
+    var uid: String? = nil
     var id, subject_id: Int
     var front_md, back_md, mnemonic_hint: String
 }
 struct Article: Codable, Identifiable {
+    var uid: String? = nil
     var id, subject_id: Int
     var title, raw_text_md: String
     var node_id: Int? = nil
 }
 struct Topic: Codable, Identifiable {
     let id, subject_id: Int
+    let uid: String
     let parent_id: Int?
     let title, summary_md: String
 }
@@ -102,6 +107,7 @@ struct ProgressData: Codable {
     var subject = 2
     var cardSubject = 0
     var positions = [Int:Int]()
+    var additional = [Int:Question]()
     var drafts = [Int:Response]()
     var practice = [ResultItem]()
     var ratings = [Rating]()
@@ -125,12 +131,14 @@ struct ProgressData: Codable {
     @Published var progress: ProgressData { didSet { save() } }
     private var canSave = true
     static var file: URL { Desk.directory.appending(path: "StudyProgress.json") }
+    var questions: [Question] { seed.questions + progress.additional.values.sorted { $0.id > $1.id } }
+    func question(_ id: Int) -> Question? { byID[id] ?? progress.additional[id] }
     var cards: [Card] { progress.cards + seed.flashcards }
     var articles: [Article] { progress.notes + seed.notes }
     var errors: [Question] {
         let all = progress.practice + progress.exams.flatMap(\.results)
         let latest = Dictionary(grouping: all, by: \.question).compactMapValues { group in group.max { $0.date < $1.date } }
-        return seed.questions.filter { q in
+        return questions.filter { q in
             if progress.bookmarked.contains(q.id) { return true }
             guard let last = latest[q.id] else { return false }
             return ["wrong","partial","unanswered"].contains(last.status)
@@ -204,7 +212,7 @@ struct ProgressData: Codable {
     func finishExam() {
         guard var paper = progress.exam else { return }
         for id in paper.ids {
-            guard let q = byID[id], let result = grade(q,paper.answers[id] ?? Response()) else { return }
+            guard let q = question(id), let result = grade(q,paper.answers[id] ?? Response()) else { return }
             paper.results.append(result)
         }
         paper.submitted = .now
@@ -218,15 +226,65 @@ struct ProgressData: Codable {
         let p = try JSONDecoder().decode(ProgressData.self, from:data)
         let ids = Set(p.cards.map(\.id))
         let noteIDs = Set(p.notes.map(\.id))
-        guard p.version == 1, ids.count == p.cards.count, noteIDs.count == p.notes.count,
+        guard p.version == 1, (1...500).contains(p.goal), p.additional.allSatisfy({ $0.key < 0 && $0.key == $0.value.id }), ids.count == p.cards.count, noteIDs.count == p.notes.count,
               ids.allSatisfy({ $0 < 0 }), noteIDs.allSatisfy({ $0 < 0 }),
               p.ratings.allSatisfy({ (1...4).contains($0.rating) }),
               seed.subjects.contains(where: { $0.id == p.subject }),
               (p.exams + [p.exam].compactMap { $0 }).allSatisfy({ paper in
-                  paper.ids.indices.contains(paper.index) && paper.ids.allSatisfy { byID[$0] != nil }
+                  paper.ids.indices.contains(paper.index) && paper.ids.allSatisfy { byID[$0] != nil || p.additional[$0] != nil }
               }) else { throw CocoaError(.fileReadCorruptFile) }
         try data.write(to:Self.file,options:.atomic)
         canSave = true
         progress = p
+    }
+}
+
+struct ContentImport: Decodable {
+    var questions: [Question]
+    var cards: [Card]
+    var notes: [Article]
+    var count: Int
+    var skipped: Int { count - questions.count - cards.count - notes.count }
+    var summary: String { "\(questions.count) 题 · \(cards.count) 张卡 · \(notes.count) 篇笔记，跳过 \(skipped) 项" }
+}
+
+extension Learning {
+    func importedContent(_ data: Data) throws -> ContentImport {
+        let subjects = Dictionary(uniqueKeysWithValues:seed.subjects.map { ($0.code,$0.id) })
+        let nodes = Dictionary(uniqueKeysWithValues:seed.knowledge_nodes.map { ($0.uid,$0.id) })
+        guard let text = String(data:data,encoding:.utf8),
+              let value = js.objectForKeyedSubscript("zsbPackage")?.call(withArguments:[text, subjects, nodes]),
+              value.isString, let converted = value.toString() else { throw CocoaError(.fileReadCorruptFile) }
+        var incoming = try JSONDecoder().decode(ContentImport.self,from:Data(converted.utf8))
+        var q = Set(questions.map(\.uid))
+        var c = Set(cards.compactMap(\.uid))
+        var n = Set(articles.compactMap(\.uid))
+        incoming.questions = incoming.questions.filter { q.insert($0.uid).inserted }
+        incoming.cards = incoming.cards.filter { c.insert($0.uid!).inserted }
+        incoming.notes = incoming.notes.filter { n.insert($0.uid!).inserted }
+        return incoming
+    }
+
+    func add(_ imported: ContentImport) {
+        var next = progress
+        var key = min(0, next.additional.keys.min() ?? 0)
+        for var q in imported.questions {
+            key -= 1
+            q.id = key
+            next.additional[key] = q
+        }
+        var cid = next.cards.map(\.id).min() ?? 0
+        for var c in imported.cards {
+            cid -= 1
+            c.id = cid
+            next.cards.append(c)
+        }
+        var nid = next.notes.map(\.id).min() ?? 0
+        for var n in imported.notes {
+            nid -= 1
+            n.id = nid
+            next.notes.append(n)
+        }
+        progress = next
     }
 }

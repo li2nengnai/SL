@@ -1,0 +1,55 @@
+import XCTest
+
+final class SLUITests: XCTestCase {
+    @MainActor
+    func testSpaceAndStudy() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launch()
+        func tap(_ key: String) {
+            let target = app.descendants(matching:.any)[key].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout:12), "Missing control: \(key)")
+            target.tap()
+        }
+        tap("pin-learn")
+        tap("main-action")
+        tap("answer-A")
+        tap("submit")
+        XCTAssertTrue(app.staticTexts["正确"].firstMatch.waitForExistence(timeout:8))
+        tap("close-study")
+        tap("pin-/flashcards")
+        tap("reveal")
+        tap("rate-3")
+        tap("close-study")
+        tap("pin-/mock-exam")
+        tap("begin-exam")
+        XCTAssertTrue(app.staticTexts["答题卡"].firstMatch.waitForExistence(timeout:10))
+        tap("close-study")
+        app.terminate()
+        app.launch()
+        tap("pin-/history")
+        XCTAssertTrue(app.staticTexts["正确"].firstMatch.waitForExistence(timeout:10))
+        tap("close-study")
+        tap("options")
+        tap("arrange")
+        let tile = app.descendants(matching:.any)["move-/flashcards"].firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout:10))
+        let middle = tile.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        middle.press(forDuration:0.35,thenDragTo:middle.withOffset(CGVector(dx:15,dy:180)))
+        tap("finish-edit")
+        app.terminate()
+        app.launch()
+        let moved = app.buttons["pin-/flashcards"].firstMatch
+        XCTAssertTrue(moved.waitForExistence(timeout:10))
+        XCTAssertGreaterThan(moved.frame.midY,290)
+        tap("library")
+        tap("tool-new")
+        let editor = app.textViews["note-editor"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout:8))
+        editor.tap()
+        editor.typeText("SL 15")
+        tap("save-tool")
+        XCTAssertTrue(app.descendants(matching:.any)["resume"].firstMatch.waitForExistence(timeout:8))
+    }
+}

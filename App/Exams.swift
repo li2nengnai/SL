@@ -10,7 +10,7 @@ struct Exams: View {
 
     var body: some View {
         Group {
-            if let paper = study.progress.exam, let q = study.byID[paper.ids[paper.index]] {
+            if let paper = study.progress.exam, let q = study.question(paper.ids[paper.index]) {
                 exam(paper, q)
             } else {
                 List {
@@ -49,7 +49,7 @@ struct Exams: View {
 
     private func create() {
         let ids = study.seed.subjects.filter { subject == 0 || $0.id == subject }.flatMap { part in
-            study.seed.questions.filter { $0.subject == part.id }.shuffled().prefix(limit).map(\.id)
+            study.questions.filter { $0.subject == part.id }.shuffled().prefix(limit).map(\.id)
         }
         guard !ids.isEmpty else { return }
         let title = subject == 0 ? "四科综合" : study.seed.subject(subject)
@@ -117,7 +117,7 @@ struct Report: View {
                 }
                 Section("逐题复盘") {
                     ForEach(paper.results) { result in
-                        if let q = study.byID[result.question] {
+                        if let q = study.question(result.question) {
                             DisclosureGroup {
                                 AnswerForm(question:q,answer:.constant(result.response),locked:true)
                                 ReviewAnswer(q:q,result:result) { score in
@@ -156,7 +156,7 @@ struct History: View {
             case 0:
                 if study.progress.practice.isEmpty { empty("答题",route:"/practice") }
                 ForEach(study.progress.practice) { r in
-                    if let q = study.byID[r.question] {
+                    if let q = study.question(r.question) {
                         NavigationLink {
                             ScrollView {
                                 VStack(spacing:18) {

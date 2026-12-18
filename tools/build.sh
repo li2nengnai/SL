@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-test -s build/Grading.js || (cd Engine && node prepare.mjs)
+(cd Engine && node prepare.mjs)
 mkdir -p build/Assets.xcassets/AppIcon.appiconset
 echo '{"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/Contents.json
 echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/AppIcon.appiconset/Contents.json
