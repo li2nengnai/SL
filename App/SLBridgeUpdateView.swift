@@ -36,14 +36,11 @@ final class SLBridgeUpdateState: ObservableObject {
         }
     }
 
-    func loadPair(_ url: URL) throws -> SLBridgePair {
+    func validatePair(_ bytes: Data) throws -> SLBridgePair {
         guard !unavailableCache, !isChecking, build >= 6 else { throw SLBridgeProblem.disk }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let draft = try SLBridgeContract.exact(SLBridgePair.self,
-            SLBridgeContract.readSmall(url, max: SLBridgeContract.maxConfig)).checked()
-        guard SLBridgeHTTPS.validAnchor(draft), pair == nil || pair?.signingKey == draft.signingKey
-        else { throw SLBridgeProblem.trust }
+        let draft = try SLBridgePairImport.parse(bytes)
+        guard SLBridgeHTTPS.validAnchor(draft) else { throw SLBridgePairImportIssue.certificate }
+        guard pair == nil || pair?.signingKey == draft.signingKey else { throw SLBridgePairImportIssue.differentSigner }
         return draft
     }
 
@@ -51,6 +48,7 @@ final class SLBridgeUpdateState: ObservableObject {
         guard !unavailableCache, !isChecking, code.count == 12, pair == nil || pair?.signingKey == proposal.signingKey,
               code.lowercased() == String(proposal.fingerprint.prefix(12)) else { throw SLBridgeProblem.trust }
         let validated = try proposal.checked()
+        guard SLBridgeHTTPS.validAnchor(validated) else { throw SLBridgePairImportIssue.certificate }
         try persist(.init(pair: validated, packet: lastBytes))
         pair = validated
         report("配对已保存，尚未连接。首次点「从电脑更新」验证电脑。")
@@ -128,28 +126,46 @@ final class SLBridgeUpdateState: ObservableObject {
     }
 }
 
+@MainActor
 struct SLBridgeUpdateView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var store = SLBridgeUpdateState()
     @State private var showPicker = false
+    @State private var showPairSheet = false
     @State private var pending: SLBridgePair?
     @State private var code = ""
+    @State private var pastedPair = ""
+    @State private var pairError: String?
+    @State private var readingPair = false
+    @State private var fileReadID = UUID()
+    @State private var fileRead: Task<Void, Never>?
     var body: some View {
         Form {
             Section("从我的电脑更新") {
                 if store.pair == nil && !store.unavailableCache {
                     Button { showPicker = true } label: {
                         Label("导入电脑配对文件", systemImage: "link")
-                    }.accessibilityIdentifier("sl-bridge-pair")
+                    }.disabled(readingPair || store.isChecking)
+                        .accessibilityIdentifier("sl-bridge-pair")
+                }
+                if !store.unavailableCache {
+                    Button { openPaste() } label: {
+                        Label("粘贴配对资料", systemImage: "doc.on.clipboard")
+                    }.disabled(readingPair || store.isChecking)
+                        .accessibilityIdentifier("sl-bridge-paste")
                 }
                 if store.pair != nil {
                     Button { store.update() } label: {
                         Label("从电脑更新", systemImage: "arrow.triangle.2.circlepath")
-                    }.disabled(store.isChecking || store.unavailableCache)
+                    }.disabled(store.isChecking || store.unavailableCache || readingPair)
                         .accessibilityIdentifier("sl-bridge-update")
                     Button("重新核对电脑") { showPicker = true }
-                        .disabled(store.isChecking || store.unavailableCache)
+                        .disabled(store.isChecking || store.unavailableCache || readingPair)
                         .accessibilityIdentifier("sl-bridge-repair")
+                }
+                if readingPair {
+                    ProgressView("正在读取配对文件").accessibilityIdentifier("sl-bridge-import-reading")
+                    Button("取消读取") { cancelRead(showNotice: true) }
                 }
                 if store.isChecking {
                     ProgressView("正在连接电脑").accessibilityIdentifier("sl-bridge-checking")
@@ -191,34 +207,118 @@ struct SLBridgeUpdateView: View {
             }
         }
         .navigationTitle("电脑更新")
-        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.json]) { result in
-            do {
-                pending = try store.loadPair(result.get())
-                code = ""
-            } catch let error as CocoaError where error.code == .userCancelled {
-                // The system normally suppresses completion on cancel; never report it as failure.
-            } catch {
-                store.report("无法读取配对文件。请使用你的电脑生成的文件。")
+        // Some iOS providers label a genuine JSON as text or generic data. Only the picker filter is broadened.
+        .fileImporter(isPresented: $showPicker, allowedContentTypes: [.json, .plainText, .data]) { result in
+            switch result {
+            case .success(let url): beginRead(url)
+            case .failure(let error):
+                let reason = error as NSError
+                if reason.domain != NSCocoaErrorDomain || reason.code != CocoaError.Code.userCancelled.rawValue {
+                    store.report(SLBridgePairImport.readIssue(error).localizedDescription)
+                }
             }
         }
-        .sheet(isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil; code = "" } })) {
+        .sheet(isPresented: $showPairSheet, onDismiss: clearPairSheet) {
             NavigationStack {
                 Form {
-                    Section("核对自己的电脑") {
-                        Text("请抄入 Windows 上显示的前 12 位配对码，不要从收到的配对文件照抄。")
-                        TextField("12 位配对码", text: $code)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    if let candidate = pending {
+                        Section("核对自己的电脑") {
+                            Text("请抄入 Windows 上显示的 12 位配对码，不要从收到的配对资料照抄。")
+                            TextField("12 位配对码", text: $code)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .accessibilityIdentifier("sl-bridge-code")
+                        }
+                        Button("确认配对") { accept(candidate) }
+                            .accessibilityIdentifier("sl-bridge-confirm")
+                    } else {
+                        Section("配对 JSON") {
+                            Text("在下面长按并粘贴 Windows 生成的配对资料原文。不是 12 位配对码，也不用选文件。")
+                            TextEditor(text: $pastedPair)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .frame(minHeight: 144)
+                                .accessibilityLabel("配对资料")
+                                .accessibilityIdentifier("sl-bridge-paste-editor")
+                        }
+                        Button("核对配对资料") {
+                            do { try present(SLBridgePairImport.pasteBytes(pastedPair)) }
+                            catch { reportPairError(error) }
+                        }
+                        .accessibilityIdentifier("sl-bridge-validate-paste")
                     }
-                    Button("确认配对") {
-                        guard let pending else { return }
-                        do { try store.acceptPair(pending, code: code); self.pending = nil; code = "" }
-                        catch { store.report("配对码不符或保存失败，未连接电脑。"); self.pending = nil; code = "" }
+                    if let pairError {
+                        Text(pairError).foregroundStyle(.secondary).accessibilityIdentifier("sl-bridge-sheet-error")
                     }
                 }
-                .navigationTitle("确认电脑")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { pending = nil; code = "" } } }
+                .navigationTitle(pending == nil ? "粘贴配对资料" : "确认电脑")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showPairSheet = false } } }
             }
         }
-        .onDisappear { store.cancel(showNotice: false) }
+        .onDisappear {
+            cancelRead(showNotice: false)
+            store.cancel(showNotice: false)
+        }
+    }
+
+    private func openPaste() {
+        clearPairSheet()
+        showPairSheet = true
+    }
+
+    private func clearPairSheet() {
+        pending = nil
+        pastedPair = ""
+        pairError = nil
+        code = ""
+    }
+
+    private func present(_ bytes: Data) throws {
+        pending = try store.validatePair(bytes)
+        code = ""
+        pastedPair = ""
+        pairError = nil
+        showPairSheet = true
+    }
+
+    private func accept(_ candidate: SLBridgePair) {
+        do {
+            try store.acceptPair(candidate, code: code)
+            showPairSheet = false
+        } catch {
+            code = ""
+            reportPairError(error, fallback: "核对码不符或未能保存。请核对 Windows 上当前的 12 位码，旧配对没有更改。")
+        }
+    }
+
+    private func reportPairError(_ error: Error, fallback: String = "当前不能更改配对，旧配对和记录没有更改。") {
+        let message = (error as? SLBridgePairImportIssue)?.localizedDescription ?? fallback
+        if showPairSheet { pairError = message }
+        store.report(message)
+    }
+
+    private func beginRead(_ url: URL) {
+        cancelRead(showNotice: false)
+        let id = UUID()
+        fileReadID = id
+        readingPair = true
+        fileRead = Task {
+            let read = await Task.detached(priority: .userInitiated) { () -> Result<Data, SLBridgePairImportIssue> in
+                do { return .success(try SLBridgePairImport.readCoordinated(url)) }
+                catch { return .failure(SLBridgePairImport.readIssue(error)) }
+            }.value
+            guard !Task.isCancelled, fileReadID == id else { return }
+            readingPair = false
+            fileRead = nil
+            do { try present(read.get()) }
+            catch { reportPairError(error) }
+        }
+    }
+
+    private func cancelRead(showNotice: Bool) {
+        guard readingPair else { return }
+        fileReadID = UUID()
+        fileRead?.cancel()
+        fileRead = nil
+        readingPair = false
+        if showNotice { store.report("已取消读取，没有保存配对。") }
     }
 }
