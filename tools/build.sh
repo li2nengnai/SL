@@ -21,7 +21,7 @@ test -s Payload/SL.app/Cloud.mp4
 test -s Payload/SL.app/Still.jpg
 test -s Payload/SL.app/Assets.car
 test "$(plutil -extract CFBundleIdentifier raw Payload/SL.app/Info.plist)" = "com.li2nengnai.sl"
-xcrun lipo -verify_arch arm64 Payload/SL.app/SL
+xcrun lipo Payload/SL.app/SL -verify_arch arm64
 file Payload/SL.app/SL
 ditto -c -k --keepParent Payload SL-ios-unsigned.ipa
 shasum -a 256 SL-ios-unsigned.ipa | tee SL-ios-unsigned.ipa.sha256

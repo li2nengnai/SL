@@ -18,7 +18,14 @@ capture() {
   xcrun simctl io "$DEVICE" screenshot "build/checks/$2.png"
 }
 capture "" home
+sleep 1
+xcrun simctl io "$DEVICE" screenshot "build/checks/cloud.png"
 capture /practice practice
 capture /flashcards cards
 capture /mock-exam exam
 capture /knowledge knowledge
+SIMCTL_CHILD_SL_VALIDATE=yes xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl
+sleep 5
+DATA=$(xcrun simctl get_app_container "$DEVICE" com.li2nengnai.sl data)
+cp "$DATA/Library/Application Support/SL/checks.txt" build/checks/
+cat build/checks/checks.txt

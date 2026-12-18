@@ -23,6 +23,7 @@ enum Page: String, Identifiable {
 
 struct Home: View {
     @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var learning: Learning
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.openURL) private var openURL
     @State private var page: Page?
@@ -75,7 +76,10 @@ struct Home: View {
             StudyView(start: tool.value)
         }
         .onAppear {
-            #if DEBUG
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["SL_VALIDATE"] == "yes" {
+                try! learning.checkOfflineStudy()
+            }
             if let path = ProcessInfo.processInfo.environment["SL_CHECK_PATH"], let item = desk.data.tool(path) {
                 launch(item)
             }
@@ -236,7 +240,7 @@ struct Home: View {
                     .background(.regularMaterial, in: Capsule())
             } else if active.resume, let last = active.recent.first, last != main.id,
                       let item = desk.data.tool(last), item.kind != .space {
-                Button { launch(item, resume: true) } label: {
+                Button { launch(item) } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "arrow.uturn.forward")
                         Text("继续 · " + item.name).lineLimit(1)
@@ -248,7 +252,7 @@ struct Home: View {
             HStack(spacing: 12) {
                 Button {
                     if editing { page = .primary }
-                    else { launch(main, resume: true) }
+                    else { launch(main) }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: editing ? "slider.horizontal.3" : main.icon)
@@ -279,9 +283,9 @@ struct Home: View {
         withAnimation(motion) { editing = false; drag = nil; translation = .zero }
     }
     private func afterPanel() {
-        if let item = pending { pending = nil; launch(item, resume: true) }
+        if let item = pending { pending = nil; launch(item) }
     }
-    private func launch(_ item: Tool, resume: Bool = false) {
+    private func launch(_ item: Tool) {
         switch item.kind {
         case .space: switchSpace(item.id)
         case .study:
