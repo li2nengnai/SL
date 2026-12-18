@@ -4,11 +4,13 @@ import SwiftUI
 struct SLApp: App {
     @StateObject private var desk = Desk()
     @StateObject private var learning = Learning()
+    @StateObject private var experienceUpdates = ExperienceUpdates()
     var body: some Scene {
         WindowGroup {
             Home()
                 .environmentObject(desk)
                 .environmentObject(learning)
+                .environmentObject(experienceUpdates)
                 .preferredColorScheme(desk.data.appearance == 0 ? nil : desk.data.appearance == 1 ? .light : .dark)
                 .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
                 .tint(.primary)

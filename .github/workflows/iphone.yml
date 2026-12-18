@@ -2,16 +2,24 @@ name: SL iPhone
 on:
   workflow_dispatch:
     inputs:
-      simulator:
-        type: boolean
-        default: true
-        description: "Run iPhone simulator checks"
+      expected_product_sha256:
+        description: "Reviewed r3 product+probe SHA-256 (not the outer workflow digest)"
+        required: true
+        type: string
 permissions:
   contents: read
+concurrency:
+  group: sl-content-r3-private-apple-probe
+  cancel-in-progress: false
 jobs:
-  build:
+  private-content-r3:
+    if: >-
+      github.repository == 'li2nengnai/SL' &&
+      github.event.repository.private == true &&
+      github.ref == 'refs/heads/ci/sl-content-r3-private-20261218' &&
+      github.event_name == 'workflow_dispatch'
     runs-on: macos-15
-    timeout-minutes: 24
+    timeout-minutes: 18
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
@@ -21,24 +29,40 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Build arm64 application
+      - name: Confirm reviewed product and probe sources
+        env:
+          SL_EXPECTED_SHA: ${{ inputs.expected_product_sha256 }}
         run: |
-          command -v xcodegen || brew install xcodegen
-          bash tools/build.sh
-          python3 tools/check_ipa.py build/SL-ios-unsigned.ipa
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SL-iphone
-          path: |
-            build/SL-ios-unsigned.ipa
-            build/SL-ios-unsigned.ipa.sha256
-          if-no-files-found: error
-      - name: Check iPhone experience
-        if: inputs.simulator
-        run: bash tools/sim.sh
-      - uses: actions/upload-artifact@v4
-        if: always() && inputs.simulator
-        with:
-          name: SL-checks
-          path: build/checks
-          if-no-files-found: warn
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          from os import environ
+          from re import fullmatch
+
+          files = (
+              'App/ExperienceContent.swift',
+              'App/ExperienceContentGitHub.swift',
+              'App/ExperienceContentOnlineView.swift',
+              'App/ExperienceContentSession.swift',
+              'App/ExperienceContentSimulatorFixture.swift',
+              'App/ExperienceUpdates.swift',
+              'App/ExperienceUpdateView.swift',
+              'App/Panel.swift',
+              'App/SL.swift',
+              'Docs/content-hot-update.zh-CN.md',
+              'Docs/experience-update.zh-CN.md',
+              'Examples/experience-update.v1.json',
+              'Tests/SLContentHotUpdateUITests.swift',
+              'tools/test_content_hot_update.mjs',
+              'tools/test_content_hot_update.swift',
+              'tools/test_experience_update.swift',
+          )
+          expected = environ['SL_EXPECTED_SHA']
+          assert fullmatch(r'[0-9a-f]{64}', expected), 'Expected lowercase sha256 only'
+          manifest = ''.join(sha256(Path(p).read_bytes()).hexdigest() + ' ' + p + '\n' for p in sorted(files))
+          actual = sha256(manifest.encode('utf-8')).hexdigest()
+          print('SL reviewed product digest:', actual)
+          assert actual == expected, 'Candidate bytes were not the reviewed ones'
+          PY
+      - name: Run local fake source Swift and iPhone tests only
+        run: bash tools/verify_content_hot_update_apple.sh

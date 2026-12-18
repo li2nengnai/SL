@@ -2,6 +2,7 @@ import SwiftUI
 
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var experienceUpdates: ExperienceUpdates
     @Environment(\.dismiss) private var dismiss
     let start: Page
     let choose: (Tool) -> Void
@@ -137,6 +138,9 @@ struct Panel: View {
                 Button { choose(desk.data.tool("/import-export")!) } label: {
                     Label("学习备份",systemImage:"archivebox")
                 }
+                NavigationLink { ExperienceUpdateView() } label: {
+                    Label("体验更新", systemImage: "square.and.arrow.down")
+                }.accessibilityIdentifier("experience-updates")
                 LabeledContent("SL", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
             } footer: { Text("在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") }
         }
@@ -183,6 +187,7 @@ struct Panel: View {
 
     private func row(_ item: Tool) -> some View {
         let pinned = active.pins.contains { $0.id == item.id }
+        let rowHeight: CGFloat = mode == .library && experienceUpdates.density == .spacious ? 56 : 40
         return HStack {
             Button {
                 switch mode {
@@ -197,7 +202,7 @@ struct Panel: View {
                 }
             } label: {
                 Label(item.name,systemImage:item.icon).lineLimit(2)
-                    .frame(maxWidth: .infinity,minHeight: 40,alignment: .leading).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity,minHeight: rowHeight,alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("tool-" + item.id)
             if mode == .primary {
                 if active.primary == item.id { Image(systemName: "checkmark") }
