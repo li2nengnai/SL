@@ -2,7 +2,9 @@
 
 为 iPhone 设计的个人桌面。云海在背景里播放，文字、按钮、工具和学习内容由 SwiftUI 绘制。
 
-第一次接手可从[开发指南](DEVELOPMENT.zh-CN.md)开始。内含一段可复制的交接提示词、实机尺寸的模拟器截图、一个[单题导入样本](Examples/one-question.zsb.json)和从修改到验收发包的示例。
+**接手开发**　[给 AI 的完整提示词](HANDOFF.zh-CN.md) · [开发指南](DEVELOPMENT.zh-CN.md) · [项目记忆](PROJECT_MEMORY.md) · [单题导入样本](Examples/one-question.zsb.json)
+
+本机开发根目录为 `E:\AI\AI_Storage\01_Projects\跨Agent\SL`。直接在这里打开仓库和原生工程。正式源码在 `App/` 和 `Engine/`，安装包和交接包在本机 `build/`。本机 `Prototypes/CloudWeb/` 单独保存早期网页原型，`.local/Archive/` 保留历史资料。两者均不进入原生构建或 Git。
 
 ## 使用
 

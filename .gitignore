@@ -15,3 +15,7 @@ xcuserdata/
 *.log
 .projectmem/
 .codegraph/
+
+# Local experiments and archived development files
+/Prototypes/CloudWeb/
+/.local/

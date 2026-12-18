@@ -4,14 +4,16 @@
 
 ## 直接复制给接手 AI
 
-> 请先认准私有仓库 li2nengnai/SL。读取根目录的 AGENTS.md、README.md、PROJECT_MEMORY.md 和本指南。用 git status、git log 确认我和其他人正在改什么。只在 SL 内完成我这一轮的目标，保留原 ZSB、Claude 的工程和我的数据。先找到用户点击入口、实际处理业务的位置、持久化字段和现有测试。优先沿用 SwiftUI、系统控件和已有算法。需要新工具时先放资料库，让我自己摆放。验收写清手机上从哪点、看到什么、退出再打开会怎样。请区分程序检查、模拟器和真机证据。涉及发布时确认本次授权、仓库私有性、提交、构建编号和 SHA-256。不要把学习备份、个人照片、令牌或签名材料传上去。下面是本轮任务……
+完整提示词保存在 [HANDOFF.zh-CN.md](HANDOFF.zh-CN.md)。可直接发给新的 AI，再附上当次任务。简短交接可用下面这段。
+
+> 请在 `E:\AI\AI_Storage\01_Projects\跨Agent\SL` 继续 SL 的开发。本机从这里打开 Git 和原生 SwiftUI 工程。先阅读 HANDOFF.zh-CN.md、AGENTS.md、PROJECT_MEMORY.md 和开发指南，检查最新提交与未提交改动。主工程看 App、Engine、Media。本机的 Prototypes/CloudWeb 是独立网页实验，.local/Archive 是历史资料。保留原 ZSB、Claude 工程及个人数据。按本轮目标实施并验证，区分模拟器和真机证据。仓库保持私有。
 
 ## 第一步　认清工程，约两分钟
 
-在本机 PowerShell 7 中执行。其他机器从自己的 SL 克隆目录开始。把每行输出和右侧说明对上。
+在本机 PowerShell 7 中执行。其他机器从自己的 SL 克隆目录开始。用下方说明核对输出。
 
 ```powershell
-Set-Location -LiteralPath 'E:\AI\AI_Storage\01_Projects\跨Agent\Zsb\SL-iOS'
+Set-Location -LiteralPath 'E:\AI\AI_Storage\01_Projects\跨Agent\SL'
 git rev-parse --show-toplevel
 git remote get-url origin
 git status --short --branch
@@ -19,10 +21,23 @@ git log -3 --oneline
 Get-Content -LiteralPath .\PROJECT_MEMORY.md
 ```
 
-- 根目录应指向独立的 SL 工程，包含 `App/SL.swift`、`project.yml` 和 `Engine/prepare.mjs`。本机上一级目录也有 Git。若输出指向父项目，先切回 SL。不要在父目录执行提交、清理或打包命令。
+- 根目录应指向独立的 SL 工程，包含 `App/SL.swift`、`project.yml` 和 `Engine/prepare.mjs`。本机的 SL 与 Zsb 目录平级。若终端仍指向 Zsb、归档或网页原型，先切回 SL 根目录。
 - 远端应为 [li2nengnai/SL](https://github.com/li2nengnai/SL)，支持同仓库的 HTTPS 或 SSH 地址。上传前在仓库页看见 **Private**，再检查目标分支。原 ZSB 的发布流不会构建 SL。
 - 工作树有修改时先用 `git diff -- 文件名` 和 `git diff --cached -- 文件名` 分清来源。保留他人的未提交改动。无需清库、删除旧安装、覆盖 Claude 目录或把其他项目移进来。
 - 只改文档时核对链接和命令即可。改界面时重点看实际截图与交互。改数据或判分时先保留一份非个人测试样本，验证新装、旧版升级、恢复。
+
+### 本机目录分工
+
+| 目录 | 用途 |
+| --- | --- |
+| `App/`、`Engine/`、`Media/`、`Math/` | 正式 iPhone 应用、学习逻辑、素材与排版 |
+| `Tests/`、`tools/`、`.github/`、`project.yml` | 原生交互测试、构建和发布配置 |
+| `Docs/screens/`、`Examples/` | 模拟器参考图和可导入的练习样本 |
+| `build/` | 本机 IPA、校验文件、交接压缩包和模拟器结果 |
+| `Prototypes/CloudWeb/` | 本地独立网页原型，含自己的 docs、media、output 和 tools |
+| `.local/Archive/` | 旧试验文件、原交接快照与原型校验清单 |
+
+最后三项不在 Git 中。网页原型的 `index.html` 和 `tools/serve.mjs` 只服务于原型。要检查原型动效，在 SL 根目录执行 `node Prototypes/CloudWeb/tools/motion.test.mjs`。新交接使用根目录提示词和当前 Git 版本的源码包。不要把本地目录整体压缩上传。
 
 ## 第二步　先在脑中走通一次使用
 
@@ -264,7 +279,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\build\SL-ios-unsigned.ipa
 
 ## 第八步　私有发布与回退
 
-1. 用户只让开发时，到本地或已授权的验证范围即可。得到发包授权后，确认目标仍为 `li2nengnai/SL` 且可见性为 Private。不要把构建放进父项目、公共网盘或其他外部服务。
+1. 用户只让开发时，到本地或已授权的验证范围即可。得到发包授权后，确认目标仍为 `li2nengnai/SL` 且可见性为 Private。不要把构建放进旧 ZSB、公共网盘或其他外部服务。
 2. 进入 [SL Releases](https://github.com/li2nengnai/SL/releases)，按构建编号给新包取独立标签，例如 `iphone-build-4` 已被占用。标签指向测试通过的确切提交。若分支有后续改动，先定位对应提交再建标签。
 3. 创建草稿，上传 `SL-ios-unsigned.ipa` 和 `SL-ios-unsigned.ipa.sha256`，写明系统最低版本、改动、测试范围、已知限制、SHA-256 和未签名状态。核对附件名字、大小、摘要，再作为预发布发布。私密性取决于仓库本身，预发布标记只说明阶段。
 4. 回读标签和附件，用登录过的账号验证下载地址。交付时给直接链接、本地文件、校验值、使用限制。当前 IPA 需用自己的签名工具签名安装。自签后的摘要会变化，发布摘要校验在签名前做。不要要求用户把 Apple 密码、证书或私钥发到对话里。
