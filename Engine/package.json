@@ -1,0 +1,1 @@
+{"name":"sl-learning","type":"module","private":true,"scripts":{"build":"node prepare.mjs"}}

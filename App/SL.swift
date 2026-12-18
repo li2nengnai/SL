@@ -1,0 +1,322 @@
+import SwiftUI
+
+@main
+struct SLApp: App {
+    @StateObject private var desk = Desk()
+    @StateObject private var learning = Learning()
+    var body: some Scene {
+        WindowGroup {
+            Home()
+                .environmentObject(desk)
+                .environmentObject(learning)
+                .preferredColorScheme(desk.data.appearance == 0 ? nil : desk.data.appearance == 1 ? .light : .dark)
+                .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
+                .tint(.primary)
+        }
+    }
+}
+
+enum Page: String, Identifiable {
+    case recent = "最近", options = "空间设置", library = "资料库", spaces = "全部空间", add = "添加到桌面", primary = "主按钮"
+    var id: String { rawValue }
+}
+
+struct Home: View {
+    @EnvironmentObject private var desk: Desk
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.openURL) private var openURL
+    @State private var page: Page?
+    @State private var editor: Tool?
+    @State private var pending: Tool?
+    @State private var study: Tool?
+    @State private var editing = false
+    @State private var graph = false
+    @State private var drag: String?
+    @State private var translation = CGSize.zero
+    @State private var layoutBeforeEdit: Space?
+    @ScaledMetric private var headerSize = 36.0
+
+    private var active: Space { desk.data.active }
+    private var main: Tool { desk.data.tool(active.primary) ?? Tool.builtins[0] }
+    private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            canvas
+            footer
+        }
+        .padding(.horizontal, 21)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .background {
+            Sky(active: page == nil && editor == nil && study == nil && !graph && !editing,
+                live: desk.data.motion, speed: desk.data.speed)
+        }
+        .sensoryFeedback(.selection, trigger: desk.data.current)
+        .sensoryFeedback(.impact(weight: .light), trigger: editing)
+        .sheet(item: $page, onDismiss: afterPanel) { selected in
+            Panel(start: selected, choose: { item in
+                pending = item
+                page = nil
+            }, edit: {
+                page = nil
+                beginEdit()
+            })
+            .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(32)
+        }
+        .sheet(item: $editor) { item in
+            NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $graph) { GraphLab() }
+        .fullScreenCover(item: $study) { tool in
+            StudyView(start: tool.value)
+        }
+        .onAppear {
+            #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["SL_CHECK_PATH"], let item = desk.data.tool(path) {
+                launch(item)
+            }
+            #endif
+        }
+        .alert("SL", isPresented: Binding(get: { desk.problem != nil }, set: { if !$0 { desk.problem = nil } })) {
+            Button("知道了") { desk.problem = nil }
+        } message: { Text(desk.problem ?? "") }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 0) {
+            if editing {
+                Button("取消") {
+                    if let old = layoutBeforeEdit {
+                        desk.data.active.pins = old.pins.filter { desk.data.tool($0.id) != nil }
+                        desk.data.active.primary = desk.data.tool(old.primary) == nil ? "new" : old.primary
+                    }
+                    finishEdit()
+                }.frame(height: 44)
+                Spacer()
+                Text("布置桌面").font(.headline)
+                Spacer()
+                Button("完成", action: finishEdit).bold().frame(height: 44).accessibilityIdentifier("finish-edit")
+            } else {
+                Button { page = .spaces } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            Text(context.date, format: .dateTime.month(.defaultDigits).day().weekday(.wide))
+                                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 9) {
+                            Text(active.name)
+                                .font(.system(size: min(headerSize, 48), weight: .bold))
+                                .tracking(-0.9).lineLimit(1).minimumScaleFactor(0.65)
+                                .contentTransition(.interpolate)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(width: 24, height: 24).background(.primary.opacity(0.07), in: Circle())
+                        }
+                    }.contentShape(Rectangle())
+                }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
+                Spacer(minLength: 8)
+                Button { page = .recent } label: {
+                    Image(systemName: "clock.arrow.circlepath").frame(width: 46, height: 46)
+                }.accessibilityLabel("最近")
+                Button { page = .options } label: {
+                    Image(systemName: "slider.horizontal.3").frame(width: 44, height: 46)
+                }.accessibilityLabel("空间设置").accessibilityIdentifier("options")
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 21, weight: .medium))
+        .frame(minHeight: 68).padding(.bottom, 18)
+    }
+
+    private var canvas: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            ZStack(alignment: .topLeading) {
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
+                    .gesture(DragGesture(minimumDistance: 30).onEnded { gesture in
+                        let dx = gesture.translation.width
+                        guard !editing, abs(dx) > abs(gesture.translation.height), abs(dx) > 52 else { return }
+                        let next = desk.data.spaceIndex + (dx < 0 ? 1 : -1)
+                        if desk.data.spaces.indices.contains(next) { switchSpace(desk.data.spaces[next].id) }
+                    })
+                if editing {
+                    Canvas { context, rect in
+                        for x in stride(from: 1.0, through: rect.width, by: 20) {
+                            for y in stride(from: 1.0, through: rect.height, by: 20) {
+                                context.fill(Path(ellipseIn: CGRect(x:x,y:y,width:2,height:2)), with:.color(.primary.opacity(0.19)))
+                            }
+                        }
+                    }.allowsHitTesting(false)
+                }
+                ForEach(active.pins) { pin in
+                    if let item = desk.data.tool(pin.id) {
+                        pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
+                    }
+                }
+            }.id(active.id).transition(.opacity)
+        }
+    }
+
+    private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
+        let w = min(size.width, pin.size == 0 ? 52 : pin.size == 1 ? size.width * 0.46 : size.width * 0.92)
+        let h = min(size.height, pin.size == 2 ? 124.0 : 52.0)
+        let x = min(pin.x * size.width, size.width - w)
+        let y = min(pin.y * size.height, size.height - h)
+        let dragging = drag == pin.id
+        let delta = dragging ? translation : .zero
+        return Group {
+            if editing {
+                PinFace(item: item, size: pin.size)
+                    .frame(width: w, height: h)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 3).onChanged { value in
+                        drag = pin.id
+                        translation = value.translation
+                    }.onEnded { value in
+                        guard let index = active.pins.firstIndex(where: { $0.id == pin.id }) else { return }
+                        var pins = active.pins
+                        var moved = pins.remove(at: index)
+                        moved.x = max(0, min(size.width-w, x + value.translation.width)) / size.width
+                        moved.y = max(0, min(size.height-h, y + value.translation.height)) / size.height
+                        pins.append(moved)
+                        withAnimation(motion) {
+                            desk.data.active.pins = pins
+                            drag = nil
+                            translation = .zero
+                        }
+                    })
+                    .overlay(alignment: .topLeading) {
+                        Button { withAnimation(motion) { desk.data.active.pins.removeAll { $0.id == pin.id } } } label: {
+                            Image(systemName: "minus.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white,.black)
+                                .font(.title3).frame(width: 40,height: 40)
+                        }.offset(x: -18, y: -16).accessibilityLabel("移除" + item.name)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        Button {
+                            if let i = active.pins.firstIndex(where: { $0.id == pin.id }) {
+                                withAnimation(motion) { desk.data.active.pins[i].size = (pin.size + 1) % 3 }
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right.circle.fill").symbolRenderingMode(.palette)
+                                .foregroundStyle(.black,.white).font(.title3).frame(width: 40,height: 40)
+                        }.offset(x: 15, y: 14).accessibilityLabel("调整大小")
+                    }
+            } else {
+                Button { launch(item) } label: {
+                    PinFace(item: item, size: pin.size).frame(width: w, height: h).contentShape(Rectangle())
+                }.buttonStyle(SoftPress()).accessibilityLabel(item.name).accessibilityIdentifier("pin-" + item.id)
+                    .contextMenu {
+                        if item.kind != .space {
+                            Button("设为主按钮", systemImage: "capsule") { desk.data.active.primary = item.id }
+                        }
+                        if desk.data.items.contains(where: { $0.id == item.id }) {
+                            Button("编辑", systemImage: "pencil") { editor = item }
+                        }
+                        Button("布置桌面", systemImage: "rectangle.3.group", action: beginEdit)
+                        Button("从桌面移除", systemImage: "minus.circle", role: .destructive) {
+                            desk.data.active.pins.removeAll { $0.id == item.id }
+                        }
+                    }
+            }
+        }
+        .scaleEffect(dragging && !reduce ? 1.04 : 1)
+        .offset(x: x + delta.width, y: y + delta.height)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 14) {
+            if editing {
+                Text("拖动摆放，右下角切换大小")
+                    .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+            } else if active.resume, let last = active.recent.first, last != main.id,
+                      let item = desk.data.tool(last), item.kind != .space {
+                Button { launch(item, resume: true) } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "arrow.uturn.forward")
+                        Text("继续 · " + item.name).lineLimit(1)
+                        Image(systemName: "chevron.right").font(.caption2.bold())
+                    }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
+                        .background(.regularMaterial, in: Capsule())
+                }.buttonStyle(SoftPress()).accessibilityIdentifier("resume")
+            }
+            HStack(spacing: 12) {
+                Button {
+                    if editing { page = .primary }
+                    else { launch(main, resume: true) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: editing ? "slider.horizontal.3" : main.icon)
+                        Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .background(.primary, in: Capsule())
+                }.accessibilityIdentifier("main-action")
+                Button { page = editing ? .add : .library } label: {
+                    Image(systemName: editing ? "plus" : "square.grid.2x2")
+                        .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.35)))
+                }.accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+            }.buttonStyle(SoftPress()).shadow(color: .black.opacity(0.12),radius: 14,y: 5)
+        }.frame(maxWidth: .infinity).padding(.top, 14)
+    }
+
+    private func switchSpace(_ id: String) {
+        withAnimation(motion) { desk.data.current = id }
+    }
+    private func beginEdit() {
+        layoutBeforeEdit = active
+        withAnimation(motion) { editing = true }
+    }
+    private func finishEdit() {
+        withAnimation(motion) { editing = false; drag = nil; translation = .zero }
+    }
+    private func afterPanel() {
+        if let item = pending { pending = nil; launch(item, resume: true) }
+    }
+    private func launch(_ item: Tool, resume: Bool = false) {
+        switch item.kind {
+        case .space: switchSpace(item.id)
+        case .study:
+            desk.data.touch(item.id)
+            study = item
+        case .compose:
+            editor = Tool(name: "", icon: "note.text", kind: .memo)
+        case .shortcut, .link:
+            if let url = item.url {
+                openURL(url) { success in
+                    if success { desk.data.touch(item.id) }
+                    else { desk.problem = "打不开这个地址，请检查链接或快捷指令。" }
+                }
+            }
+        case .graph:
+            desk.data.touch(item.id)
+            graph = true
+        case .counter:
+            var next = item
+            next.value = String((Int(item.value) ?? 0) + 1)
+            desk.data.save(next)
+            desk.data.touch(item.id)
+        default:
+            desk.data.touch(item.id)
+            editor = item
+        }
+    }
+}
+
+struct SoftPress: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) var reduce
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduce ? 0.954 : 1)
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .animation(reduce ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+    }
+}

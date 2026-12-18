@@ -20,7 +20,11 @@ targets:
         buildPhase: resources
       - path: Media/Still.jpg
         buildPhase: resources
-      - path: study/dist
+      - path: Engine/Study.json
+        buildPhase: resources
+      - path: build/Grading.js
+        buildPhase: resources
+      - path: Math
         type: folder
         buildPhase: resources
       - path: build/Assets.xcassets

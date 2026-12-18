@@ -20,14 +20,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: study/package-lock.json
-      - name: Build offline study
-        working-directory: study
-        run: |
-          npm ci --no-fund --no-audit --registry=https://registry.npmjs.org --replace-registry-host=always
-          npm run build
+          node-version: 24
+      - name: Test learning algorithms
+        working-directory: Engine
+        run: node prepare.mjs
       - name: Build arm64 application
         run: |
           command -v xcodegen || brew install xcodegen
