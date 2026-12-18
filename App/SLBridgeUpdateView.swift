@@ -45,10 +45,8 @@ final class SLBridgeUpdateState: ObservableObject {
     }
 
     func acceptPair(_ proposal: SLBridgePair, code: String) throws {
-        guard !unavailableCache, !isChecking, code.count == 12, pair == nil || pair?.signingKey == proposal.signingKey,
-              code.lowercased() == String(proposal.fingerprint.prefix(12)) else { throw SLBridgeProblem.trust }
-        let validated = try proposal.checked()
-        guard SLBridgeHTTPS.validAnchor(validated) else { throw SLBridgePairImportIssue.certificate }
+        guard !unavailableCache, !isChecking else { throw SLBridgeProblem.disk }
+        let validated = try SLBridgePairImport.confirmed(proposal, code: code, current: pair, validAnchor: SLBridgeHTTPS.validAnchor)
         try persist(.init(pair: validated, packet: lastBytes))
         pair = validated
         report("配对已保存，尚未连接。首次点「从电脑更新」验证电脑。")
@@ -137,8 +135,7 @@ struct SLBridgeUpdateView: View {
     @State private var pastedPair = ""
     @State private var pairError: String?
     @State private var readingPair = false
-    @State private var fileReadID = UUID()
-    @State private var fileRead: Task<Void, Never>?
+    @State private var pairReadSession = SLBridgePairReadSession()
     var body: some View {
         Form {
             Section("从我的电脑更新") {
@@ -296,29 +293,19 @@ struct SLBridgeUpdateView: View {
     }
 
     private func beginRead(_ url: URL) {
-        cancelRead(showNotice: false)
-        let id = UUID()
-        fileReadID = id
-        readingPair = true
-        fileRead = Task {
-            let read = await Task.detached(priority: .userInitiated) { () -> Result<Data, SLBridgePairImportIssue> in
-                do { return .success(try SLBridgePairImport.readCoordinated(url)) }
-                catch { return .failure(SLBridgePairImport.readIssue(error)) }
-            }.value
-            guard !Task.isCancelled, fileReadID == id else { return }
+        let started = pairReadSession.start(url) { result in
             readingPair = false
-            fileRead = nil
-            do { try present(read.get()) }
+            do { try present(result.get()) }
             catch { reportPairError(error) }
         }
+        if started { readingPair = true }
+        else { reportPairError(SLBridgePairImportIssue.busy) }
     }
 
     private func cancelRead(showNotice: Bool) {
         guard readingPair else { return }
-        fileReadID = UUID()
-        fileRead?.cancel()
-        fileRead = nil
+        pairReadSession.cancel()
         readingPair = false
-        if showNotice { store.report("已取消读取，没有保存配对。") }
+        if showNotice { store.report("已停止等待文件，没有保存配对。也可以用「粘贴配对资料」。") }
     }
 }

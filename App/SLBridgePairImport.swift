@@ -2,7 +2,7 @@ import Foundation
 
 enum SLBridgePairImportIssue: Error, Equatable, LocalizedError, Sendable {
     case empty, tooLarge, notFile, download, access, provider, unreadable
-    case archive, invalidJSON, certificate, differentSigner
+    case archive, invalidJSON, certificate, differentSigner, busy, timedOut
 
     var errorDescription: String? {
         switch self {
@@ -16,6 +16,8 @@ enum SLBridgePairImportIssue: Error, Equatable, LocalizedError, Sendable {
         case .archive: return "这是 ZIP 压缩包。请先在「文件」中解压，再选里面的 SL-pair.json。"
         case .invalidJSON: return "这不是 Windows 生成的完整配对 JSON。请只复制原文，不加代码框或换行。"
         case .certificate: return "配对里的电脑证书未通过。请在自己的 Windows 上重新生成配对资料。"
+        case .busy: return "系统还在处理上一次文件请求。你可以稍后重选，或用「粘贴配对资料」。"
+        case .timedOut: return "这次读取等得太久，未保存配对。可把文件存到「我的 iPhone」，或用「粘贴配对资料」。"
         case .differentSigner: return "这份配对资料不是原来配对的签名钥。旧配对和记录没有改动。"
         }
     }
@@ -42,6 +44,15 @@ enum SLBridgePairImport {
         } catch {
             throw SLBridgePairImportIssue.invalidJSON
         }
+    }
+
+    static func confirmed(_ proposal: SLBridgePair, code: String, current: SLBridgePair?,
+                          validAnchor: (SLBridgePair) -> Bool) throws -> SLBridgePair {
+        guard code.count == 12, current == nil || current?.signingKey == proposal.signingKey,
+              code.lowercased() == String(proposal.fingerprint.prefix(12)) else { throw SLBridgeProblem.trust }
+        let validated = try proposal.checked()
+        guard validAnchor(validated) else { throw SLBridgePairImportIssue.certificate }
+        return validated
     }
 
     static func readCoordinated(_ url: URL) throws -> Data {
@@ -94,5 +105,79 @@ enum SLBridgePairImport {
             }
         }
         return .unreadable
+    }
+}
+
+
+// File Providers may be blocked in NSFileCoordinator even after their view is
+// dismissed. A single process-wide gate holds the slot until the real read
+// returns, not until the user's wait ends. No backlog or retries are queued.
+final class SLBridgePairReadGate: @unchecked Sendable {
+    static let shared = SLBridgePairReadGate()
+    private let lock = NSLock()
+    private var inFlight = false
+
+    private func reserve() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !inFlight else { return false }
+        inFlight = true
+        return true
+    }
+
+    private func release() {
+        lock.lock()
+        inFlight = false
+        lock.unlock()
+    }
+
+    func start(_ url: URL, read: @escaping @Sendable (URL) throws -> Data)
+        -> Task<Result<Data, SLBridgePairImportIssue>, Never>? {
+        guard reserve() else { return nil }
+        return Task.detached(priority: .userInitiated) {
+            defer { self.release() }
+            do { return .success(try read(url)) }
+            catch { return .failure(SLBridgePairImport.readIssue(error)) }
+        }
+    }
+}
+
+@MainActor
+final class SLBridgePairReadSession {
+    private let gate: SLBridgePairReadGate
+    private var ticket: UUID?
+    private var reader: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+
+    init(gate: SLBridgePairReadGate = .shared) { self.gate = gate }
+
+    func start(_ url: URL, timeout: Duration = .seconds(8),
+               read: @escaping @Sendable (URL) throws -> Data = { try SLBridgePairImport.readCoordinated($0) },
+               finish: @escaping (Result<Data, SLBridgePairImportIssue>) -> Void) -> Bool {
+        guard ticket == nil, let worker = gate.start(url, read: read) else { return false }
+        let id = UUID()
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        ticket = id
+        reader = Task { [weak self] in
+            let outcome = await worker.value
+            guard !Task.isCancelled, let self, self.ticket == id else { return }
+            self.cancel()
+            finish(ContinuousClock.now < deadline ? outcome : .failure(.timedOut))
+        }
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard !Task.isCancelled, let self, self.ticket == id else { return }
+            self.cancel()
+            finish(.failure(.timedOut))
+        }
+        return true
+    }
+
+    func cancel() {
+        ticket = nil
+        reader?.cancel()
+        timer?.cancel()
+        reader = nil
+        timer = nil
     }
 }
