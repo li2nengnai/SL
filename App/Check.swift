@@ -50,7 +50,8 @@ extension Learning {
         precondition(decoded.active.pins.first?.id == "/practice" && decoded.active.recent == ["/practice"])
         home.remove(desk.id)
         precondition(home.active.id == "personal")
-        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
+        try ExperienceUpdateSimulatorCheck.run()
+        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery and layout OK\nEXPERIENCE_UPDATE_SIMULATOR_TRANSACTION_PASS".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }
 }
 #endif

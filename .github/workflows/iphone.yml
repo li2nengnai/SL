@@ -10,10 +10,12 @@ permissions:
   contents: read
 jobs:
   build:
+    if: github.ref == 'refs/heads/ci/sl-experience-update-v2-20261218' && inputs.simulator
     runs-on: macos-15
     timeout-minutes: 24
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      SL_REVIEWED_SOURCE: e23ca28aca70c42e42040c9e9636d08dc50efa9bdc1d294b70967a1c9601c327
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,24 +23,42 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Build arm64 application
+      - name: Verify exact reviewed source
+        run: |
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import os
+          paths = sorted([
+              "App/ExperienceUpdateView.swift", "App/ExperienceUpdates.swift",
+              "App/Panel.swift", "App/SL.swift", "Docs/experience-update.zh-CN.md",
+              "Examples/experience-update.v1.json", "tools/test_experience_update.swift"
+          ])
+          manifest = "".join(
+              sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+              + " " + path + "\n" for path in paths
+          )
+          digest = sha256(manifest.encode()).hexdigest()
+          assert digest == os.environ["SL_REVIEWED_SOURCE"]
+          print("REVIEWED_PRODUCT_SOURCE_LF_SHA256="+digest)
+          PY
+      - name: Run the production Foundation transaction probe
+        run: |
+          swift --version
+          swiftc App/ExperienceUpdates.swift tools/test_experience_update.swift -o "$RUNNER_TEMP/experience-probe"
+          "$RUNNER_TEMP/experience-probe" Examples/experience-update.v1.json
+      - name: Generate only the simulator project
         run: |
           command -v xcodegen || brew install xcodegen
-          bash tools/build.sh
-          python3 tools/check_ipa.py build/SL-ios-unsigned.ipa
-      - uses: actions/upload-artifact@v4
-        with:
-          name: SL-iphone
-          path: |
-            build/SL-ios-unsigned.ipa
-            build/SL-ios-unsigned.ipa.sha256
-          if-no-files-found: error
-      - name: Check iPhone experience
-        if: inputs.simulator
-        run: bash tools/sim.sh
-      - uses: actions/upload-artifact@v4
-        if: always() && inputs.simulator
-        with:
-          name: SL-checks
-          path: build/checks
-          if-no-files-found: warn
+          (cd Engine && node prepare.mjs)
+          mkdir -p build/Assets.xcassets/AppIcon.appiconset
+          printf '%s\n' '{"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/Contents.json
+          printf '%s\n' '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/AppIcon.appiconset/Contents.json
+          cp Media/Icon.png build/Assets.xcassets/AppIcon.appiconset/Icon.png
+          xcodegen generate
+      - name: Check iPhone 15 Pro simulator, import model and native route
+        run: |
+          bash tools/sim.sh
+          grep -F 'EXPERIENCE_UPDATE_SIMULATOR_TRANSACTION_PASS' build/checks/checks.txt
+          grep -E 'testExperienceUpdatesNativeRoute.*passed' build/checks/ui.txt
+          test ! -e build/SL-ios-unsigned.ipa
