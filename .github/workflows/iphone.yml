@@ -1,0 +1,50 @@
+name: SL iPhone
+on:
+  workflow_dispatch:
+    inputs:
+      simulator:
+        type: boolean
+        default: true
+        description: "Run iPhone simulator checks"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 24
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: study/package-lock.json
+      - name: Build offline study
+        working-directory: study
+        run: |
+          npm ci --no-fund --no-audit --registry=https://registry.npmjs.org --replace-registry-host=always
+          npm run build
+      - name: Build arm64 application
+        run: |
+          command -v xcodegen || brew install xcodegen
+          bash tools/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SL-iphone
+          path: |
+            build/SL-ios-unsigned.ipa
+            build/SL-ios-unsigned.ipa.sha256
+          if-no-files-found: error
+      - name: Check iPhone experience
+        if: inputs.simulator
+        run: bash tools/sim.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.simulator
+        with:
+          name: SL-checks
+          path: build/checks
+          if-no-files-found: warn
