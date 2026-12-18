@@ -243,10 +243,10 @@ private actor FakeGitHub {
         try require(try Data(contentsOf: corruptURL) == damaged, "cold fallback never overwrites damaged ledger")
 
         var gate = SLUpdateRequestGate()
-        let late = gate.start()
+        let oldGateTicket = gate.start()
         gate.cancel()
         let new = gate.start()
-        try require(!gate.permits(late) && gate.permits(new), "late check invalidated")
+        try require(!gate.permits(oldGateTicket) && gate.permits(new), "late check invalidated")
         print("SL_PRIVATE_CONTENT_UPDATE_SWIFT_PROBE_PASS")
     }
 }
