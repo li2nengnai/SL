@@ -141,6 +141,9 @@ struct Panel: View {
                 NavigationLink { ExperienceUpdateView() } label: {
                     Label("体验更新", systemImage: "square.and.arrow.down")
                 }.accessibilityIdentifier("experience-updates")
+                NavigationLink { SLBridgeUpdateView() } label: {
+                    Label("电脑更新", systemImage: "desktopcomputer")
+                }.accessibilityIdentifier("sl-bridge-settings")
                 LabeledContent("SL", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
             } footer: { Text("在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") }
         }

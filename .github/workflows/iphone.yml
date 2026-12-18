@@ -2,62 +2,56 @@ name: SL iPhone
 on:
   workflow_dispatch:
     inputs:
-      expected_checkout:
-        description: 'Approved full commit SHA on the release branch'
-        required: true
+      approved_head:
+        description: Exact reviewed commit for the isolated Apple check
         type: string
-      expected_build:
-        description: 'Approved native build matching the first pack minimumBuild'
         required: true
+      frozen_inputs:
+        description: SHA256 of exact reviewed synthetic compiler/test inputs
         type: string
-      expected_package_sha256:
-        description: 'Approved original first signed content pack SHA-256'
         required: true
-        type: string
-
 permissions:
   contents: read
-
 concurrency:
-  group: sl-private-content-bootstrap-ipa
+  group: sl-bridge-r3-apple-check-single
   cancel-in-progress: false
-
 jobs:
-  private-unsigned-ipa:
+  apple_compile_and_synthetic:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'li2nengnai/SL' &&
+      github.repository_id == '1501383691' &&
       github.event.repository.private == true &&
-      github.ref == 'refs/heads/release/sl-private-content-bootstrap-20261218' &&
-      github.actor == 'li2nengnai' &&
-      github.triggering_actor == 'li2nengnai' &&
-      github.run_attempt == '1'
+      github.ref == 'refs/heads/ci/sl-bridge-r3-apple-only-20261218-5bd289af' &&
+      github.actor == 'li2nengnai' && github.triggering_actor == 'li2nengnai' &&
+      github.run_attempt == '1' && inputs.approved_head == github.sha
     runs-on: macos-15
     timeout-minutes: 18
     env:
-      SL_APPROVED_CHECKOUT: ${{ inputs.expected_checkout }}
-      SL_APPROVED_BUILD: ${{ inputs.expected_build }}
-      SL_APPROVED_FIRST_PACK_SHA: ${{ inputs.expected_package_sha256 }}
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
+      APPROVED_HEAD: ${{ inputs.approved_head }}
+      FROZEN_INPUTS: ${{ inputs.frozen_inputs }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24'
-      - name: Build and independently audit the unsigned iPhone archive
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /App/
+            /.github/workflows/iphone.yml
+            /tools/sl-bridge-apple-ci.sh
+            /tools/sl-bridge-ci-inputs.py
+            /tools/sl-bridge-apple-check.sh
+            /tools/sl-bridge-apple-check.swift
+            /tools/sl-bridge-service.mjs
+            /tools/sl-bridge-service.test.mjs
+            /tools/sl-bridge-pair.mjs
+            /tools/sl-bridge-preflight.mjs
+            /tools/sl-bridge-win-guard.mjs
+            /tools/sl-bridge-private-run.mjs
+            /tools/sl-bridge-test-ca.py
+            /tools/sl-bridge-test-openssl.sh
+      - name: One iOS compile and synthetic Apple TLS/cache check
         shell: bash
-        run: bash tools/build_private_content_ipa.sh
-      - name: Save only the private unsigned archive and its SHA
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: SL-private-unsigned-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/sl-private-approved-artifact/SL-ios-unsigned.ipa
-            ${{ runner.temp }}/sl-private-approved-artifact/SL-ios-unsigned.ipa.sha256
-          if-no-files-found: error
-          retention-days: 3
-          include-hidden-files: false
+        run: bash tools/sl-bridge-apple-ci.sh "$APPROVED_HEAD" "$FROZEN_INPUTS"
