@@ -2,67 +2,62 @@ name: SL iPhone
 on:
   workflow_dispatch:
     inputs:
-      expected_product_sha256:
-        description: "Reviewed r3 product+probe SHA-256 (not the outer workflow digest)"
+      expected_checkout:
+        description: 'Approved full commit SHA on the release branch'
         required: true
         type: string
+      expected_build:
+        description: 'Approved native build matching the first pack minimumBuild'
+        required: true
+        type: string
+      expected_package_sha256:
+        description: 'Approved original first signed content pack SHA-256'
+        required: true
+        type: string
+
 permissions:
   contents: read
+
 concurrency:
-  group: sl-content-r3-private-apple-probe
+  group: sl-private-content-bootstrap-ipa
   cancel-in-progress: false
+
 jobs:
-  private-content-r3:
+  private-unsigned-ipa:
     if: >-
+      github.event_name == 'workflow_dispatch' &&
       github.repository == 'li2nengnai/SL' &&
       github.event.repository.private == true &&
-      github.ref == 'refs/heads/ci/sl-content-r3-private-20261218' &&
-      github.event_name == 'workflow_dispatch'
+      github.ref == 'refs/heads/release/sl-private-content-bootstrap-20261218' &&
+      github.actor == 'li2nengnai' &&
+      github.triggering_actor == 'li2nengnai' &&
+      github.run_attempt == '1'
     runs-on: macos-15
     timeout-minutes: 18
     env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
+      SL_APPROVED_CHECKOUT: ${{ inputs.expected_checkout }}
+      SL_APPROVED_BUILD: ${{ inputs.expected_build }}
+      SL_APPROVED_FIRST_PACK_SHA: ${{ inputs.expected_package_sha256 }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
-      - name: Confirm reviewed product and probe sources
-        env:
-          SL_EXPECTED_SHA: ${{ inputs.expected_product_sha256 }}
-        run: |
-          python3 - <<'PY'
-          from hashlib import sha256
-          from pathlib import Path
-          from os import environ
-          from re import fullmatch
-
-          files = (
-              'App/ExperienceContent.swift',
-              'App/ExperienceContentGitHub.swift',
-              'App/ExperienceContentOnlineView.swift',
-              'App/ExperienceContentSession.swift',
-              'App/ExperienceContentSimulatorFixture.swift',
-              'App/ExperienceUpdates.swift',
-              'App/ExperienceUpdateView.swift',
-              'App/Panel.swift',
-              'App/SL.swift',
-              'Docs/content-hot-update.zh-CN.md',
-              'Docs/experience-update.zh-CN.md',
-              'Examples/experience-update.v1.json',
-              'Tests/SLContentHotUpdateUITests.swift',
-              'tools/test_content_hot_update.mjs',
-              'tools/test_content_hot_update.swift',
-              'tools/test_experience_update.swift',
-          )
-          expected = environ['SL_EXPECTED_SHA']
-          assert fullmatch(r'[0-9a-f]{64}', expected), 'Expected lowercase sha256 only'
-          manifest = ''.join(sha256(Path(p).read_bytes()).hexdigest() + ' ' + p + '\n' for p in sorted(files))
-          actual = sha256(manifest.encode('utf-8')).hexdigest()
-          print('SL reviewed product digest:', actual)
-          assert actual == expected, 'Candidate bytes were not the reviewed ones'
-          PY
-      - name: Run local fake source Swift and iPhone tests only
-        run: bash tools/verify_content_hot_update_apple.sh
+          node-version: '24'
+      - name: Build and independently audit the unsigned iPhone archive
+        shell: bash
+        run: bash tools/build_private_content_ipa.sh
+      - name: Save only the private unsigned archive and its SHA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SL-private-unsigned-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/sl-private-approved-artifact/SL-ios-unsigned.ipa
+            ${{ runner.temp }}/sl-private-approved-artifact/SL-ios-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 3
+          include-hidden-files: false
