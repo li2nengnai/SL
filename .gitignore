@@ -1,0 +1,17 @@
+node_modules/
+*.tsbuildinfo
+study/dist/
+build/
+preview/
+*.ipa
+*.xcuserstate
+xcuserdata/
+*.xcodeproj/
+.DS_Store
+*.p12
+*.mobileprovision
+*.p8
+.env*
+*.log
+.projectmem/
+.codegraph/

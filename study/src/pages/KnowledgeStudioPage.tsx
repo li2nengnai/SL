@@ -1,0 +1,1349 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
+import {
+  ArrowUpRight,
+  BookOpen,
+  Brain,
+  Camera,
+  Eye,
+  EyeOff,
+  Highlighter,
+  Link2,
+  ListOrdered,
+  Network,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api } from "@/api/endpoints";
+import type {
+  AnnotationKind,
+  ConfusablePair,
+  EdgeRelationType,
+  GraphNode,
+  KnowledgeEdge,
+  KnowledgeNote,
+  TextAnnotation,
+} from "@/api/types";
+import { KnowledgeGraph3D } from "@/components/KnowledgeGraph3D";
+import { MagneticButton } from "@/components/MagneticButton";
+import {
+  PROVENANCE_FILTER_OPTIONS,
+  matchesProvenanceFilter,
+  type ProvenanceFilterValue,
+} from "@/components/ProvenanceBadge";
+import { SubjectStudyWorkbench } from "@/components/SubjectStudyWorkbench";
+import { SyllabusRoadmapView } from "@/components/SyllabusRoadmapView";
+import { useWorkspaceStore } from "@/stores/workspace";
+
+const RELATION_STYLE: Record<EdgeRelationType, { label: string; dot: string; chip: string }> = {
+  contains: {
+    label: "层级",
+    dot: "var(--zsb-text-muted)",
+    chip: "bg-[var(--zsb-surface-soft)] dark:bg-white/[0.08] text-[var(--zsb-text-secondary)]",
+  },
+  contrasts: {
+    label: "易混对比",
+    dot: "var(--zsb-danger)",
+    chip: "bg-[var(--zsb-danger-soft)] text-[var(--zsb-danger)]",
+  },
+  causes: {
+    label: "因果推导",
+    dot: "var(--zsb-warning)",
+    chip: "bg-[var(--zsb-warning-soft)] text-[var(--zsb-warning-strong)]",
+  },
+  mnemonic_group: {
+    label: "口诀同组",
+    dot: "var(--zsb-iris)",
+    chip: "bg-[var(--zsb-iris)]/14 text-[var(--zsb-iris)]",
+  },
+  relates: {
+    label: "交叉关联",
+    dot: "var(--zsb-sage)",
+    chip: "bg-[var(--zsb-sage)]/14 text-[var(--zsb-sage)]",
+  },
+};
+
+const URGENCY_DOT: Record<GraphNode["urgency_level"], string> = {
+  overdue: "var(--zsb-danger)",
+  due_soon: "var(--zsb-warning)",
+  normal: "var(--zsb-success)",
+  none: "var(--zsb-sage)",
+};
+
+export function KnowledgeStudioPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const qc = useQueryClient();
+  const { state, setGraphState } = useWorkspaceStore();
+
+  const { data: subjects = [] } = useQuery({
+    queryKey: ["subjects"],
+    queryFn: api.getSubjects,
+    retry: false,
+  });
+
+  const [subjectId, setSubjectId] = useState<number>(
+    Number(searchParams.get("subject")) || subjects[0]?.id || 0
+  );
+
+  // 桌面端默认直接展开右侧「四科专属闭卷笔试研习台」，避免进入后找不到工作台
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1280 : true
+  );
+  const [studioMode, setStudioMode] = useState<"roadmap" | "graph">(() =>
+    searchParams.get("mode") === "graph" ? "graph" : "roadmap"
+  );
+  const [editToolsOpen, setEditToolsOpen] = useState(false);
+
+  useEffect(() => {
+    const urlMode = searchParams.get("mode");
+    if (urlMode === "graph" || urlMode === "roadmap") {
+      setStudioMode(urlMode);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    const urlSub = Number(searchParams.get("subject"));
+    if (urlSub && urlSub !== subjectId) {
+      setSubjectId(urlSub);
+      setSelectedNodeId(null);
+    } else if (!subjectId && subjects.length > 0) {
+      setSubjectId(urlSub || subjects[0].id);
+    }
+  }, [subjectId, subjects, searchParams]);
+
+  const savedGraphState = state?.graph_camera_state_json?.[String(subjectId)];
+  const [viewMode, setViewMode] = useState<"3d" | "2.5d">(savedGraphState?.view_mode ?? "3d");
+  const [selectedNodeId, setSelectedNodeId] = useState<number | null>(
+    savedGraphState?.focused_node_id ?? null
+  );
+
+  useEffect(() => {
+    if (savedGraphState) {
+      if (savedGraphState.view_mode) setViewMode(savedGraphState.view_mode);
+      if (savedGraphState.focused_node_id !== undefined) {
+        setSelectedNodeId(savedGraphState.focused_node_id ?? null);
+      }
+    }
+  }, [subjectId]);
+
+  const { data: graphData } = useQuery({
+    queryKey: ["knowledge-graph", subjectId],
+    queryFn: () => api.getKnowledgeGraph(subjectId),
+    enabled: subjectId > 0,
+  });
+
+  const { data: rawNotes = [] } = useQuery({
+    queryKey: ["knowledge-notes", subjectId, selectedNodeId],
+    queryFn: () =>
+      api.getKnowledgeNotes({
+        subject_id: subjectId,
+        node_id: selectedNodeId ?? undefined,
+      }),
+    enabled: subjectId > 0,
+  });
+
+  const [provenanceFilter, setProvenanceFilter] = useState<ProvenanceFilterValue>("all");
+  const notes = useMemo(
+    () =>
+      provenanceFilter === "all"
+        ? rawNotes
+        : rawNotes.filter((n) => matchesProvenanceFilter(n, provenanceFilter)),
+    [rawNotes, provenanceFilter]
+  );
+
+  const [activeNoteId, setActiveNoteId] = useState<number | null>(null);
+  const activeNote: KnowledgeNote | null =
+    notes.find((n) => n.id === activeNoteId) ?? notes[0] ?? null;
+
+  const [tab, setTab] = useState<"study" | "pairs" | "editor" | "edges">("study");
+
+  // 易混定语配对翻牌
+  const [pairHideSide, setPairHideSide] = useState<"none" | "concept" | "attr">("concept");
+  const [flippedPairs, setFlippedPairs] = useState<Set<number>>(new Set());
+
+  // 手动荧光笔编辑器状态
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [editId, setEditId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editRaw, setEditRaw] = useState("");
+  const [editAnns, setEditAnns] = useState<TextAnnotation[]>([]);
+  const [editMnemonic, setEditMnemonic] = useState("");
+  const [editPairs, setEditPairs] = useState<ConfusablePair[]>([]);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Toast 自动消失
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // 新建关联边
+  const [edgeTargetId, setEdgeTargetId] = useState<number>(0);
+  const [edgeType, setEdgeType] = useState<KnowledgeEdge["relation_type"]>("contrasts");
+  const [edgeLabel, setEdgeLabel] = useState("");
+
+  const loadNoteIntoEditor = (note: KnowledgeNote | null) => {
+    if (!note) {
+      setEditId(null);
+      setEditTitle("");
+      setEditRaw("");
+      setEditAnns([]);
+      setEditMnemonic("");
+      setEditPairs([]);
+      return;
+    }
+    setEditId(note.id);
+    setEditTitle(note.title);
+    setEditRaw(note.raw_text_md);
+    setEditAnns(note.annotations_json);
+    setEditMnemonic(note.mnemonic_text);
+    setEditPairs(note.confusable_pairs_json);
+  };
+
+  const handleSelectNode = (node: GraphNode) => {
+    setSelectedNodeId(node.id);
+    setInspectorOpen(true);
+    setGraphState(subjectId, { focused_node_id: node.id, view_mode: viewMode });
+  };
+
+  const handleClearSelection = () => {
+    setSelectedNodeId(null);
+    setGraphState(subjectId, { focused_node_id: null, view_mode: viewMode });
+  };
+
+  const handleChangeView = (m: "3d" | "2.5d") => {
+    setViewMode(m);
+    setGraphState(subjectId, { focused_node_id: selectedNodeId, view_mode: m });
+  };
+
+  const saveNoteMutation = useMutation({
+    mutationFn: async () => {
+      const payload = {
+        subject_id: subjectId,
+        node_id: selectedNodeId,
+        title: editTitle.trim(),
+        raw_text_md: editRaw,
+        annotations_json: editAnns,
+        mnemonic_text: editMnemonic.trim(),
+        confusable_pairs_json: editPairs.filter((p) => p.attr.trim() && p.concept.trim()),
+      };
+      return editId ? api.updateKnowledgeNote(editId, payload) : api.createKnowledgeNote(payload);
+    },
+    onSuccess: (saved) => {
+      setActiveNoteId(saved.id);
+      setTab("study");
+      setToast("整理稿已保存，可在立体图谱中随时复习");
+      void qc.invalidateQueries({ queryKey: ["knowledge-notes"] });
+      void qc.invalidateQueries({ queryKey: ["knowledge-graph"] });
+    },
+  });
+
+  const toFlashcardsMutation = useMutation({
+    mutationFn: (noteId: number) => api.noteToFlashcards(noteId),
+    onSuccess: (res) => {
+      setToast(`已批量生成 ${res.created_count} 张 FSRS 记忆卡片（去重跳过 ${res.skipped_count} 张）`);
+      void qc.invalidateQueries({ queryKey: ["subjects"] });
+      void qc.invalidateQueries({ queryKey: ["due-flashcards"] });
+      void qc.invalidateQueries({ queryKey: ["knowledge-graph"] });
+    },
+  });
+
+  const createEdgeMutation = useMutation({
+    mutationFn: api.createKnowledgeEdge,
+    onSuccess: () => {
+      setEdgeLabel("");
+      setToast("关联边已添加到立体知识图谱");
+      void qc.invalidateQueries({ queryKey: ["knowledge-graph"] });
+    },
+  });
+
+  const deleteEdgeMutation = useMutation({
+    mutationFn: api.deleteKnowledgeEdge,
+    onSuccess: () => {
+      setToast("已移除该图谱连线");
+      void qc.invalidateQueries({ queryKey: ["knowledge-graph"] });
+    },
+  });
+
+  const ocrFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [ocrConfirmRemote, setOcrConfirmRemote] = useState(false);
+
+  const ocrAnnotationMutation = useMutation({
+    mutationFn: (file: File) => {
+      const subCode = subjects.find((s) => s.id === subjectId)?.code ?? "politics";
+      return api.ocrAnnotations(file, subCode, ocrConfirmRemote);
+    },
+    onSuccess: (res) => {
+      setEditId(null);
+      if (res.title) setEditTitle(res.title);
+      setEditRaw(res.raw_text_md ?? "");
+      setEditAnns(res.annotations_json ?? []);
+      setEditMnemonic(res.mnemonic_text ?? "");
+      setEditPairs(res.confusable_pairs_json ?? []);
+      setToast(
+        res.meta.degraded_offline
+          ? "未配置视觉 AI 渠道，已载入离线占位草稿，可手动编辑"
+          : `拍照识图完成：已回填 ${res.annotations_json?.length ?? 0} 处勾画，审校后点击保存即可入库`
+      );
+    },
+    onError: (err: Error) => {
+      setToast(`拍照识图失败：${err.message}`);
+    },
+  });
+
+  /** 荧光笔划重点：把 textarea 选区标为 box / underline / bracket */
+  const applyHighlight = (kind: AnnotationKind) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    if (start === end) {
+      setToast("请先用鼠标在下方文本中拖动选中一段文字");
+      return;
+    }
+    const text = editRaw.slice(start, end);
+    setEditAnns((prev) => [...prev, { kind, start, end, text, label: "" }]);
+    setToast(`已标注「${text.slice(0, 12)}${text.length > 12 ? "…" : ""}」`);
+  };
+
+  const activeSubject = subjects.find((s) => s.id === subjectId) ?? subjects[0] ?? null;
+  const activeSubjectCode = activeSubject?.code ?? "english";
+
+  const nodes = graphData?.nodes ?? [];
+  const edges = graphData?.edges ?? [];
+  const selectedNode = nodes.find((n) => n.id === selectedNodeId) ?? null;
+
+  // 支持从首页 3D 节点下级抽屉通过 ?nodeUid= 或 ?node= 直达对应考点并展开研习台；若未选中则默认聚焦首个二级考点
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    const urlNodeUid = searchParams.get("nodeUid");
+    const urlNodeId = Number(searchParams.get("node"));
+    if (urlNodeUid) {
+      const hit = nodes.find((n) => n.uid === urlNodeUid);
+      if (hit && hit.id !== selectedNodeId) {
+        setSelectedNodeId(hit.id);
+        setInspectorOpen(true);
+        setTab("study");
+      }
+      return;
+    }
+    if (urlNodeId && nodes.some((n) => n.id === urlNodeId)) {
+      if (urlNodeId !== selectedNodeId) {
+        setSelectedNodeId(urlNodeId);
+        setInspectorOpen(true);
+        setTab("study");
+      }
+      return;
+    }
+    if (selectedNodeId === null || !nodes.some((n) => n.id === selectedNodeId)) {
+      const firstSection = nodes.find((n) => n.level >= 2) ?? nodes[0];
+      if (firstSection) {
+        setSelectedNodeId(firstSection.id);
+      }
+    }
+  }, [nodes, searchParams, selectedNodeId]);
+
+  const handleSelectNodeByUid = (uid: string) => {
+    const target = nodes.find((n) => n.uid === uid);
+    if (target) {
+      setActiveNoteId(null);
+      handleSelectNode(target);
+      setTab("study");
+    }
+  };
+
+  // Obsidian 风格双向链接（当前选中节点的父级、子级及语义关联节点）
+  const linkedConnections = useMemo(() => {
+    if (!selectedNode) return [];
+    const list: Array<{ node: GraphNode; relation: EdgeRelationType; label?: string }> = [];
+    const seen = new Set<string>();
+    const pushLink = (node: GraphNode | undefined, relation: EdgeRelationType, label?: string) => {
+      if (!node || node.id === selectedNode.id) return;
+      const key = `${node.id}-${relation}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ node, relation, label });
+    };
+
+    if (selectedNode.parent_id) {
+      pushLink(
+        nodes.find((n) => n.id === selectedNode.parent_id),
+        "contains",
+        "上级章节"
+      );
+    }
+    nodes
+      .filter((n) => n.parent_id === selectedNode.id)
+      .forEach((child) => pushLink(child, "contains", "下级考点"));
+
+    edges.forEach((e) => {
+      if (e.source_node_id === selectedNode.id) {
+        pushLink(
+          nodes.find((n) => n.id === e.target_node_id),
+          e.relation_type,
+          e.label || undefined
+        );
+      } else if (e.target_node_id === selectedNode.id) {
+        pushLink(
+          nodes.find((n) => n.id === e.source_node_id),
+          e.relation_type,
+          e.label || undefined
+        );
+      }
+    });
+
+    return list;
+  }, [selectedNode, nodes, edges]);
+
+  return (
+    <div className="space-y-4">
+      {/* 顶部极简科目胶囊 + 图谱/全文通读切换 + 新建笔记 */}
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 min-w-0">
+        <div className="zsb-chip-scroll min-w-0 max-w-full flex items-center gap-2 pb-0.5 sm:pb-0 sm:flex-wrap sm:overflow-visible text-[13px] sm:text-[12px]">
+          {subjects.map((s) => {
+            const active = subjectId === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => {
+                  setSubjectId(s.id);
+                  setSelectedNodeId(null);
+                }}
+                className={`relative min-h-[42px] sm:min-h-0 px-3.5 py-1.5 rounded-[1px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? "text-[var(--zsb-ink)] font-semibold"
+                    : "zsb-clay-pill"
+                }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="studio-subject-pill"
+                    transition={{ type: "spring", stiffness: 500, damping: 34 }}
+                    className="absolute inset-0 z-0 rounded-[1px] bg-[var(--zsb-accent-soft)] border border-[var(--zsb-accent)]/55"
+                  />
+                )}
+                <span className="relative z-10">{s.name}</span>
+              </button>
+            );
+          })}
+
+          <AnimatePresence>
+            {selectedNode && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.9, x: -6 }}
+                animate={{ opacity: 1, scale: 1, x: 0 }}
+                exit={{ opacity: 0, scale: 0.9, x: -6 }}
+                transition={{ type: "spring", stiffness: 480, damping: 32 }}
+                className="shrink-0 inline-flex items-center gap-1.5 min-h-[42px] sm:min-h-0 pl-3 pr-2 py-1 rounded-[6px] bg-[var(--zsb-success-soft)] border border-[var(--zsb-success)]/32 text-[var(--zsb-success)] text-[12px] font-semibold"
+              >
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: URGENCY_DOT[selectedNode.urgency_level] }}
+                />
+                <span className="max-w-[180px] truncate">{selectedNode.title}</span>
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  title="取消节点聚焦"
+                  className="h-5 w-5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-2">
+          <div className="inline-flex rounded-[5px] border border-[var(--zsb-border-strong)] bg-[var(--zsb-surface-soft)] p-0.5 text-[12px]">
+            <button
+              type="button"
+              onClick={() => setStudioMode("roadmap")}
+              className={`cursor-pointer min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-[4px] font-medium transition inline-flex items-center gap-1.5 ${
+                studioMode === "roadmap"
+                  ? "bg-[var(--zsb-surface)] text-[var(--zsb-ink)] font-semibold shadow-xs"
+                  : "text-[var(--zsb-text-secondary)] hover:text-[var(--zsb-ink)]"
+              }`}
+            >
+              <ListOrdered className="w-3.5 h-3.5" />
+              考纲路线图
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioMode("graph")}
+              className={`cursor-pointer min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-[4px] font-medium transition inline-flex items-center gap-1.5 ${
+                studioMode === "graph"
+                  ? "bg-[var(--zsb-surface)] text-[var(--zsb-ink)] font-semibold shadow-xs"
+                  : "text-[var(--zsb-text-secondary)] hover:text-[var(--zsb-ink)]"
+              }`}
+            >
+              <Network className="w-3.5 h-3.5" />
+              3D 图谱
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setInspectorOpen((v) => !v)}
+            className="xl:hidden min-h-[42px] px-3 text-[12px] zsb-btn-soft inline-flex items-center gap-1.5 shrink-0"
+          >
+            {inspectorOpen ? (
+              <>
+                <X className="w-3.5 h-3.5" />
+                收起研习
+              </>
+            ) : (
+              <>
+                <PanelRightOpen className="w-3.5 h-3.5 text-[var(--zsb-accent)]" />
+                研习台
+              </>
+            )}
+          </button>
+
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.94 }}
+            onClick={() => setInspectorOpen((v) => !v)}
+            className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] zsb-btn-soft"
+          >
+            {inspectorOpen ? (
+              <>
+                <PanelRightClose className="w-3.5 h-3.5" />
+                收起研习台
+              </>
+            ) : (
+              <>
+                <PanelRightOpen className="w-3.5 h-3.5 text-[var(--zsb-accent)]" />
+                展开研习台
+              </>
+            )}
+          </motion.button>
+
+          <MagneticButton
+            onClick={() => {
+              loadNoteIntoEditor(null);
+              setInspectorOpen(true);
+              setEditToolsOpen(true);
+              setTab("editor");
+            }}
+            className="px-3.5 py-1.5 text-[12px]"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            新建笔记
+          </MagneticButton>
+        </div>
+      </div>
+
+      {/* 主区域：左侧「考纲阶梯路线图 ↔ 3D 知识图谱」 + 右侧「四科专属闭卷笔试研习台」 */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <motion.div
+          layout
+          transition={{ type: "spring", stiffness: 360, damping: 34 }}
+          className={
+            studioMode === "graph"
+              ? `${inspectorOpen ? "xl:col-span-7 xl:sticky xl:top-20" : "xl:col-span-12"} zsb-crystal-stage p-1.5`
+              : `${inspectorOpen ? "xl:col-span-7" : "xl:col-span-12"}`
+          }
+        >
+          {studioMode === "roadmap" ? (
+            <SyllabusRoadmapView
+              subjectId={subjectId}
+              subjectCode={activeSubjectCode}
+              nodes={nodes}
+              selectedNodeId={selectedNodeId}
+              onOpenSectionStudy={(node, sectionUid) => {
+                setActiveNoteId(null);
+                if (node) {
+                  handleSelectNode(node);
+                } else {
+                  handleSelectNodeByUid(sectionUid);
+                  setInspectorOpen(true);
+                }
+                setTab("study");
+              }}
+              onJumpPractice={(nodeId) =>
+                navigate(
+                  nodeId
+                    ? `/practice?subject=${subjectId}&node=${nodeId}`
+                    : `/practice?subject=${subjectId}`
+                )
+              }
+            />
+          ) : (
+            <KnowledgeGraph3D
+              nodes={nodes}
+              edges={edges}
+              selectedNodeId={selectedNodeId}
+              viewMode={viewMode}
+              onChangeViewMode={handleChangeView}
+              onSelectNode={handleSelectNode}
+              onClearSelection={handleClearSelection}
+              tall={!inspectorOpen}
+            />
+          )}
+        </motion.div>
+
+        {/* 右侧 5 列：手稿节点检视头 + 双向链接 + 4 维研习工作台（移动端以底部半屏抽屉弹出，绝不挤压 3D 图谱） */}
+        <AnimatePresence initial={false}>
+          {inspectorOpen && (
+            <>
+              <motion.div
+                key="studio-inspector-backdrop"
+                data-zsb-overlay="true"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setInspectorOpen(false)}
+                className="xl:hidden fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px]"
+              />
+              <motion.section
+                key="studio-inspector"
+                role="dialog"
+                aria-modal="true"
+                initial={{ opacity: 0, y: 24 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 24 }}
+                transition={{ type: "spring", stiffness: 380, damping: 34 }}
+                className="fixed inset-x-0 bottom-0 z-40 max-h-[82vh] overflow-y-auto rounded-b-none xl:static xl:z-auto xl:max-h-none xl:overflow-visible xl:col-span-5 zsb-facet-panel p-4 sm:p-5 space-y-4"
+                style={{ paddingBottom: "max(1.25rem, env(safe-area-inset-bottom))" }}
+              >
+                <div className="xl:hidden flex items-center justify-between pb-2.5 border-b border-[var(--zsb-border)]">
+                  <span className="font-editorial text-[14.5px] font-bold text-[var(--zsb-ink)] truncate">
+                    {selectedNode ? `考点研习 · ${selectedNode.title}` : "四科笔试研习台"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorOpen(false)}
+                    aria-label="收起研习抽屉"
+                    className="h-10 w-10 rounded-[6px] flex items-center justify-center text-[var(--zsb-text-muted)] hover:text-[var(--zsb-ink)] shrink-0"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              {/* 选中节点检视头与 Obsidian 双向链接带 */}
+              {selectedNode && (
+                <motion.div
+                  key={`node-head-${selectedNode.id}`}
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 34 }}
+                  className="rounded-[1px] bg-[var(--zsb-surface-soft)]/50 border border-[var(--zsb-border-strong)] p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--zsb-text-muted)]">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: URGENCY_DOT[selectedNode.urgency_level] }}
+                        />
+                        <span>L{selectedNode.level} 考点 · 权重 {selectedNode.weight}</span>
+                        <span>·</span>
+                        <span className="tabular-nums">
+                          {selectedNode.mastery_status === "no_data"
+                            ? "暂无掌握记录"
+                            : `掌握 ${Math.round((selectedNode.mastery_rate ?? 0) * 100)}%`}
+                        </span>
+                      </div>
+                      <h2 className="mt-1 text-[16px] font-semibold tracking-[-0.015em] text-[var(--zsb-ink)] leading-snug">
+                        {selectedNode.title}
+                      </h2>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(`/practice?subject=${subjectId}&node=${selectedNode.id}`)
+                        }
+                        title="只刷当前考点的专项题"
+                        className="h-7 px-2.5 rounded-[5px] zsb-btn-ink text-[11px] inline-flex items-center gap-1"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        刷本考点
+                        <ArrowUpRight className="w-3 h-3 opacity-80" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/flashcards?subject=${subjectId}`)}
+                        title="前往本科目 FSRS 背卡"
+                        className="h-7 px-2 rounded-[5px] zsb-btn-soft text-[11px] inline-flex items-center gap-1"
+                      >
+                        <Brain className="w-3 h-3 text-[var(--zsb-iris)]" />
+                        背卡
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/wrong-book?subject=${subjectId}`)}
+                        title="查看本科目错题"
+                        className="h-7 px-2 rounded-[5px] zsb-btn-soft text-[11px]"
+                      >
+                        错题
+                      </button>
+                    </div>
+                  </div>
+
+                  {selectedNode.summary_md && (
+                    <p className="text-[12.5px] leading-relaxed text-[var(--zsb-text-secondary)]">
+                      {selectedNode.summary_md}
+                    </p>
+                  )}
+
+                  {/* 双向链接直达（Obsidian Backlinks 灵魂体验：点击直飞 3D 镜头！） */}
+                  {linkedConnections.length > 0 && (
+                    <div className="pt-2 border-t border-[rgba(48,38,28,0.07)] dark:border-white/[0.07] space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--zsb-text-muted)]">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          <Network className="w-3 h-3 text-[var(--zsb-success)]" />
+                          双向图谱链接 ({linkedConnections.length})
+                        </span>
+                        <span>点击飞入节点</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {linkedConnections.slice(0, 8).map((conn) => {
+                          const st = RELATION_STYLE[conn.relation];
+                          return (
+                            <motion.button
+                              key={`${conn.node.id}-${conn.relation}`}
+                              type="button"
+                              whileHover={{ y: -1 }}
+                              whileTap={{ scale: 0.95 }}
+                              onClick={() => handleSelectNode(conn.node)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full zsb-clay-pill text-[11px]"
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: st.dot }}
+                              />
+                              <span className="max-w-[140px] truncate font-medium">
+                                {conn.node.title}
+                              </span>
+                              <span className="text-[10px] opacity-65">
+                                {conn.label || st.label}
+                              </span>
+                            </motion.button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </motion.div>
+              )}
+
+              {/* 精简标签栏：日常只露「阅读背诵 + 易混速配」，编辑与连线收进「编辑模式」开关 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--zsb-border)]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="relative isolate inline-flex flex-wrap rounded-[5px] bg-[var(--zsb-surface-soft)] p-1 gap-0.5 border border-[var(--zsb-border)]">
+                    {(
+                      (editToolsOpen
+                        ? [
+                            ["study", "笔试研习"],
+                            ["pairs", "对比速配"],
+                            ["editor", "编辑重点"],
+                            ["edges", "图谱连线"],
+                          ]
+                        : [
+                            ["study", "笔试研习"],
+                            ["pairs", "对比速配"],
+                          ]) as ReadonlyArray<readonly ["study" | "pairs" | "editor" | "edges", string]>
+                    ).map(([t, label]) => {
+                      const active = tab === t;
+                      return (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => {
+                            if (t === "editor" && activeNote && editId !== activeNote.id) {
+                              loadNoteIntoEditor(activeNote);
+                            }
+                            setTab(t);
+                          }}
+                          className={`relative px-3 py-1.5 rounded-[4px] text-[11.5px] font-semibold transition-colors ${
+                            active
+                              ? "text-[var(--zsb-ink)]"
+                              : "text-[var(--zsb-text-secondary)] hover:text-[var(--zsb-ink)]"
+                          }`}
+                        >
+                          {active && (
+                            <motion.div
+                              layoutId="studio-tab-pill"
+                              transition={{ type: "spring", stiffness: 520, damping: 35 }}
+                              className="absolute inset-0 z-0 rounded-[4px] bg-[var(--zsb-surface)] shadow-xs"
+                            />
+                          )}
+                          <span className="relative z-10">{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !editToolsOpen;
+                      setEditToolsOpen(next);
+                      if (!next && (tab === "editor" || tab === "edges")) setTab("study");
+                    }}
+                    className={`px-2.5 py-1.5 rounded-[5px] text-[11.5px] border transition ${
+                      editToolsOpen
+                        ? "border-[var(--zsb-accent)] text-[var(--zsb-accent)] bg-[var(--zsb-accent-soft)] font-semibold"
+                        : "border-[var(--zsb-border)] text-[var(--zsb-text-secondary)] hover:text-[var(--zsb-ink)]"
+                    }`}
+                  >
+                    {editToolsOpen ? "退出编辑" : "编辑模式"}
+                  </button>
+                </div>
+
+                {tab !== "edges" && (
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <select
+                      value={provenanceFilter}
+                      onChange={(e) => setProvenanceFilter(e.target.value as ProvenanceFilterValue)}
+                      className="zsb-input rounded-[5px] px-2.5 py-1.5 text-[11.5px]"
+                      title="按来源筛选笔记"
+                    >
+                      {PROVENANCE_FILTER_OPTIONS.filter((o) => o.value !== "needs_review").map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    {notes.length > 0 && (
+                      <select
+                        value={activeNote?.id ?? ""}
+                        onChange={(e) => {
+                          const next = notes.find((n) => n.id === Number(e.target.value)) ?? null;
+                          setActiveNoteId(next?.id ?? null);
+                          if (tab === "editor") loadNoteIntoEditor(next);
+                        }}
+                        className="zsb-input rounded-[5px] px-3 py-1.5 text-[11.5px] font-medium flex-1 sm:flex-none sm:max-w-[300px] min-w-[180px] truncate"
+                      >
+                        {notes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            整理稿：{n.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 内容区（丝滑标签切换动画） */}
+              <AnimatePresence mode="wait">
+                {/* TAB 1: 四科专属闭卷笔试研习工作台 */}
+                {tab === "study" && (
+                  <motion.div
+                    key="tab-study"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                  >
+                    <SubjectStudyWorkbench
+                      subjectId={subjectId}
+                      subjectCode={activeSubjectCode}
+                      selectedNode={selectedNode}
+                      allNodes={nodes}
+                      activeNote={activeNote}
+                      isGeneratingCards={toFlashcardsMutation.isPending}
+                      onGenerateFlashcards={(noteId) => toFlashcardsMutation.mutate(noteId)}
+                      onSelectNodeByUid={handleSelectNodeByUid}
+                      onNavigateRoute={(path) => navigate(path)}
+                    />
+                  </motion.div>
+                )}
+
+                {/* TAB 2: 易混定语 / 关键词速配翻牌 */}
+                {tab === "pairs" && (
+                  <motion.div
+                    key="tab-pairs"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                  >
+                    {!activeNote || activeNote.confusable_pairs_json.length === 0 ? (
+                      <div className="py-12 text-center text-[13px] text-[var(--zsb-text-muted)]">
+                        当前整理稿暂无易混定语配对。可在「荧光笔划重点」添加（例：最鲜明品格 ↔ 人民性）。
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                          <div className="relative isolate inline-flex rounded-[5px] bg-[var(--zsb-surface-soft)] p-0.5 gap-0.5">
+                            {(
+                              [
+                                ["concept", "看定语猜概念"],
+                                ["attr", "看概念猜定语"],
+                                ["none", "全部显示"],
+                              ] as const
+                            ).map(([m, label]) => {
+                              const active = pairHideSide === m;
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => {
+                                    setPairHideSide(m);
+                                    setFlippedPairs(new Set());
+                                  }}
+                                  className={`relative z-10 px-3 py-1 rounded-[5px] font-semibold transition-colors ${
+                                    active
+                                      ? "text-[var(--zsb-ink)]"
+                                      : "text-[var(--zsb-text-secondary)]"
+                                  }`}
+                                >
+                                  {active && (
+                                    <motion.div
+                                      layoutId="studio-pair-mode"
+                                      transition={{ type: "spring", stiffness: 520, damping: 35 }}
+                                      className="absolute inset-0 -z-10 rounded-[5px] bg-[var(--zsb-surface)] border border-[var(--zsb-success)]/40 shadow-xs"
+                                    />
+                                  )}
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {flippedPairs.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setFlippedPairs(new Set())}
+                              className="px-2.5 py-1 rounded-full zsb-clay-pill text-[11px]"
+                            >
+                              重置翻牌
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {activeNote.confusable_pairs_json.map((pair, idx) => {
+                            const flipped = flippedPairs.has(idx);
+                            const hideAttr = pairHideSide === "attr" && !flipped;
+                            const hideConcept = pairHideSide === "concept" && !flipped;
+                            return (
+                              <motion.button
+                                key={idx}
+                                type="button"
+                                whileHover={{ y: -2 }}
+                                whileTap={{ scale: 0.97 }}
+                                transition={{ type: "spring", stiffness: 460, damping: 30 }}
+                                onClick={() =>
+                                  setFlippedPairs((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(idx)) next.delete(idx);
+                                    else next.add(idx);
+                                    return next;
+                                  })
+                                }
+                                className={`text-left rounded-[1px] p-4 flex items-center justify-between gap-3 border transition-all ${
+                                  flipped
+                                    ? "bg-[var(--zsb-accent-soft)]/65 border-[var(--zsb-accent)]/55"
+                                    : "bg-transparent border-[var(--zsb-border)] hover:border-[var(--zsb-border-strong)]"
+                                }`}
+                              >
+                                <div className="flex-1 min-w-0">
+                                  <div className="text-[10.5px] text-[var(--zsb-text-muted)] mb-0.5">关键定语</div>
+                                  <div className="text-[13.5px] font-semibold text-[var(--zsb-ink)]">
+                                    {hideAttr ? "点击翻开" : pair.attr}
+                                  </div>
+                                </div>
+                                <span className="text-[var(--zsb-text-muted)] font-medium">↔</span>
+                                <div className="flex-1 min-w-0 text-right">
+                                  <div className="text-[10.5px] text-[var(--zsb-text-muted)] mb-0.5">对应概念</div>
+                                  <div className="text-[13.5px] font-semibold text-[var(--zsb-success)]">
+                                    {hideConcept ? (
+                                      <span className="inline-flex items-center gap-1 text-[var(--zsb-text-muted)] font-medium text-[12px]">
+                                        <EyeOff className="w-3.5 h-3.5" /> 翻牌
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1">
+                                        <Eye className="w-3.5 h-3.5 text-[var(--zsb-success)]" /> {pair.concept}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </motion.button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </motion.div>
+                )}
+
+                {/* TAB 3: 手动荧光笔三级划重点编辑器（离线可用） */}
+                {tab === "editor" && (
+                  <motion.div
+                    key="tab-editor"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                    className="space-y-3.5"
+                  >
+                    {/* M2 拍照勾画识图快捷入口 */}
+                    <div className="rounded-[6px] p-3 bg-[var(--zsb-surface)]/90 border border-[var(--zsb-border)] flex flex-wrap items-center justify-between gap-2.5 text-[12px]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Camera className="w-4 h-4 text-[var(--zsb-success)] shrink-0" />
+                        <span className="font-medium text-[var(--zsb-ink)]">
+                          拍照识别书页勾画
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-[var(--zsb-text-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={ocrConfirmRemote}
+                            onChange={(e) => setOcrConfirmRemote(e.target.checked)}
+                            className="accent-[var(--zsb-warning)]"
+                          />
+                          允许远程识图
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          ref={ocrFileInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              if (f.size > 8 * 1024 * 1024) {
+                                setToast("图片超过 8MB 限制，请压缩后重试");
+                              } else {
+                                ocrAnnotationMutation.mutate(f);
+                              }
+                            }
+                            e.target.value = "";
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={ocrAnnotationMutation.isPending}
+                          onClick={() => ocrFileInputRef.current?.click()}
+                          className="px-2.5 py-1 text-[11.5px] zsb-btn-ink inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Camera className="w-3 h-3" />
+                          {ocrAnnotationMutation.isPending ? "识图中..." : "上传书页照片"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate("/ai-tools")}
+                          className="px-2.5 py-1 text-[11.5px] zsb-btn-soft"
+                        >
+                          AI 渠道设置
+                        </button>
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      placeholder="整理稿标题（例如：1. 马克思主义哲学的鲜明特征）"
+                      className="w-full zsb-input px-3.5 py-2.5 text-[13.5px] font-medium"
+                    />
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                      <span className="flex items-center gap-1 text-[var(--zsb-text-muted)] font-medium mr-1">
+                        <Highlighter className="w-3.5 h-3.5 text-[var(--zsb-warning)]" />
+                        拖选标注：
+                      </span>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.94 }}
+                        onClick={() => applyHighlight("box")}
+                        className="px-3 py-1.5 rounded-full bg-[var(--zsb-warning-soft)] text-[var(--zsb-warning-strong)] font-semibold hover:brightness-97 transition"
+                      >
+                        □ 框选词 (Lv1)
+                      </motion.button>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.94 }}
+                        onClick={() => applyHighlight("underline")}
+                        className="px-3 py-1.5 rounded-full bg-[var(--zsb-success-soft)] text-[var(--zsb-success-strong)] font-semibold hover:brightness-97 transition"
+                      >
+                        ＿ 重点句 (Lv2)
+                      </motion.button>
+                      <motion.button
+                        type="button"
+                        whileTap={{ scale: 0.94 }}
+                        onClick={() => applyHighlight("bracket")}
+                        className="px-3 py-1.5 rounded-full bg-[var(--zsb-iris)]/14 text-[var(--zsb-iris)] font-semibold hover:brightness-97 transition"
+                      >
+                        ( ) 核心段
+                      </motion.button>
+                    </div>
+
+                    <textarea
+                      ref={textareaRef}
+                      rows={7}
+                      value={editRaw}
+                      onChange={(e) => setEditRaw(e.target.value)}
+                      placeholder="粘贴教材/讲义原文，然后用鼠标拖选重点词句点击上方荧光笔按钮..."
+                      className="w-full zsb-input p-3.5 text-[13.5px] leading-relaxed"
+                    />
+
+                    {editAnns.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <AnimatePresence>
+                          {editAnns.map((a, i) => (
+                            <motion.span
+                              key={`${a.start}-${a.end}-${i}`}
+                              initial={{ opacity: 0, scale: 0.88 }}
+                              animate={{ opacity: 1, scale: 1 }}
+                              exit={{ opacity: 0, scale: 0.84 }}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-[var(--zsb-surface-soft)] dark:bg-white/[0.08] text-[11.5px] text-[var(--zsb-ink)]"
+                            >
+                              <span className="text-[10px] uppercase font-semibold text-[var(--zsb-success)]">
+                                {a.kind}
+                              </span>
+                              <span className="max-w-[150px] truncate">{a.text}</span>
+                              <button
+                                type="button"
+                                onClick={() => setEditAnns((prev) => prev.filter((_, idx) => idx !== i))}
+                                className="text-[var(--zsb-danger)] hover:brightness-110 font-bold"
+                              >
+                                ×
+                              </button>
+                            </motion.span>
+                          ))}
+                        </AnimatePresence>
+                      </div>
+                    )}
+
+                    <input
+                      type="text"
+                      value={editMnemonic}
+                      onChange={(e) => setEditMnemonic(e.target.value)}
+                      placeholder="首字口诀 / 谐音助记（例：实科人发 —— 实践、科学、人民、发展）"
+                      className="w-full zsb-input px-3.5 py-2.5 text-[12.5px]"
+                    />
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-medium text-[var(--zsb-text-muted)]">易混定语 / 概念配对表</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditPairs((p) => [...p, { attr: "", concept: "", note: "" }])}
+                          className="font-semibold text-[var(--zsb-success)] hover:underline"
+                        >
+                          + 新增配对
+                        </button>
+                      </div>
+                      {editPairs.map((pair, idx) => (
+                        <div key={idx} className="flex gap-2">
+                          <input
+                            type="text"
+                            value={pair.attr}
+                            onChange={(e) =>
+                              setEditPairs((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, attr: e.target.value } : x))
+                              )
+                            }
+                            placeholder="定语（如：最鲜明品格）"
+                            className="flex-1 zsb-input px-3 py-2 text-[12px]"
+                          />
+                          <input
+                            type="text"
+                            value={pair.concept}
+                            onChange={(e) =>
+                              setEditPairs((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, concept: e.target.value } : x))
+                              )
+                            }
+                            placeholder="概念（如：人民性）"
+                            className="flex-1 zsb-input px-3 py-2 text-[12px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setEditPairs((prev) => prev.filter((_, i) => i !== idx))}
+                            className="px-2 text-[var(--zsb-danger)] hover:brightness-110"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex justify-end pt-1">
+                      <button
+                        type="button"
+                        disabled={!editTitle.trim() || !editRaw.trim() || saveNoteMutation.isPending}
+                        onClick={() => saveNoteMutation.mutate()}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 text-[12px] zsb-btn-ink disabled:opacity-45"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {editId ? "更新整理稿" : "保存整理稿"}
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* TAB 4: 图谱关联边管理（Obsidian 双向连线工坊） */}
+                {tab === "edges" && (
+                  <motion.div
+                    key="tab-edges"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ type: "spring", stiffness: 460, damping: 36 }}
+                    className="space-y-4"
+                  >
+                    <div className="rounded-[6px] bg-[var(--zsb-surface)] dark:bg-white/[0.04] border border-[rgba(22,22,24,0.09)] dark:border-white/[0.07] p-4 space-y-3">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-semibold text-[var(--zsb-ink)]">
+                          新建图谱语义连线
+                        </span>
+                        <span className="text-[11px] text-[var(--zsb-text-muted)] truncate max-w-[190px]">
+                          起点：{selectedNode ? selectedNode.title : "请先在左侧点选节点"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <select
+                          value={edgeType}
+                          onChange={(e) => setEdgeType(e.target.value as KnowledgeEdge["relation_type"])}
+                          className="zsb-input !rounded-full px-3 py-2 text-[12px]"
+                        >
+                          <option value="contrasts">易混对比</option>
+                          <option value="causes">因果推导</option>
+                          <option value="mnemonic_group">口诀同组</option>
+                          <option value="relates">交叉关联</option>
+                        </select>
+                        <select
+                          value={edgeTargetId}
+                          onChange={(e) => setEdgeTargetId(Number(e.target.value))}
+                          className="zsb-input !rounded-full px-3 py-2 text-[12px]"
+                        >
+                          <option value={0}>选择目标知识点...</option>
+                          {nodes
+                            .filter((n) => n.id !== selectedNodeId)
+                            .map((n) => (
+                              <option key={n.id} value={n.id}>
+                                {n.title}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={edgeLabel}
+                          onChange={(e) => setEdgeLabel(e.target.value)}
+                          placeholder="关系说明（可选，例如：易混时间线）"
+                          className="flex-1 zsb-input !rounded-full px-3.5 py-2 text-[12px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={!selectedNodeId || !edgeTargetId || createEdgeMutation.isPending}
+                          onClick={() => {
+                            if (!selectedNodeId || !edgeTargetId) return;
+                            createEdgeMutation.mutate({
+                              subject_id: subjectId,
+                              source_node_id: selectedNodeId,
+                              target_node_id: edgeTargetId,
+                              relation_type: edgeType,
+                              label: edgeLabel.trim(),
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-[12px] zsb-btn-ink disabled:opacity-40 shrink-0"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
+                          添加连线
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 max-h-[360px] overflow-y-auto pr-0.5">
+                      {edges.length === 0 ? (
+                        <div className="py-8 text-center text-[12.5px] text-[var(--zsb-text-muted)]">
+                          当前科目尚未添加自定义语义连线。
+                        </div>
+                      ) : (
+                        edges.map((edge) => {
+                          const srcNode = nodes.find((n) => n.id === edge.source_node_id);
+                          const tgtNode = nodes.find((n) => n.id === edge.target_node_id);
+                          const st = RELATION_STYLE[edge.relation_type];
+                          return (
+                            <div
+                              key={edge.id}
+                              className="flex items-center justify-between gap-2 rounded-[1px] bg-[var(--zsb-surface-soft)]/40 border border-[var(--zsb-border)] px-3.5 py-2.5 text-[12px]"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => srcNode && handleSelectNode(srcNode)}
+                                  className="font-semibold text-[var(--zsb-ink)] hover:text-[var(--zsb-success)] transition-colors truncate max-w-[120px]"
+                                >
+                                  {srcNode?.title ?? edge.source_node_id}
+                                </button>
+                                <span className={`px-2 py-0.5 rounded-[4px] text-[10.5px] font-semibold ${st.chip}`}>
+                                  {st.label}
+                                  {edge.label ? ` · ${edge.label}` : ""}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => tgtNode && handleSelectNode(tgtNode)}
+                                  className="font-semibold text-[var(--zsb-ink)] hover:text-[var(--zsb-success)] transition-colors truncate max-w-[120px]"
+                                >
+                                  {tgtNode?.title ?? edge.target_node_id}
+                                </button>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => deleteEdgeMutation.mutate(edge.id)}
+                                title="删除此连线"
+                                className="h-7 w-7 rounded-full hover:bg-[var(--zsb-danger-soft)] text-[var(--zsb-text-muted)] hover:text-[var(--zsb-danger)] flex items-center justify-center shrink-0 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.section>
+            </>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* 底部居中自动淡隐灵动提示胶囊 */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 18, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={{ type: "spring", stiffness: 500, damping: 34 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-[6px] bg-[var(--zsb-ink)] text-[var(--zsb-on-solid)] text-[12.5px] font-medium shadow-[0_14px_34px_-8px_rgba(26,53,47,0.45)] flex items-center gap-2.5"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[var(--zsb-success-strong)] shrink-0" />
+            <span>{toast}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="opacity-65 hover:opacity-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
