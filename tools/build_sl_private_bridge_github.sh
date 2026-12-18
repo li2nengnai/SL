@@ -82,17 +82,31 @@ output="$RUNNER_TEMP/sl-private-build6-approved-artifact"
 [[ ! -e "$output" && ! -L "$output" ]] || exit 2
 opts=(--checkout "$APPROVED_HEAD" --openssl "$openssl3")
 python3 -B tools/sl_bridge_build6_compat.py precheck "${opts[@]}"
-if ! command -v xcodegen >/dev/null; then
-  verified_bottle xcodegen 2.49.1 118005d5942cea9a1cb625c01ee0e87754592c226edff01b82f0bd6903c07b98
+approved_xcodegen_version() { [[ "$1" =~ (^|[^0-9.])2\.49\.1($|[^0-9.]) ]]; }
+xcodegen_bin="$(command -v xcodegen || true)"
+genver=''
+if [[ "$xcodegen_bin" == /* && -x "$xcodegen_bin" ]]; then
+  genver="$("$xcodegen_bin" --version)" || genver=''
 fi
-genver="$(xcodegen --version)"
-[[ "$genver" =~ (^|[^0-9.])2\.49\.1($|[^0-9.]) ]] || { echo 'XcodeGen changed from approved version'; exit 2; }
+if ! approved_xcodegen_version "$genver"; then
+  # Publisher asset 862487951. Ignore user curl settings and never install a formula.
+  zip="$scratch/xcodegen-2.49.1.zip"
+  /usr/bin/curl --disable --fail --silent --show-error --location --max-redirs 3 \
+    --connect-timeout 10 --max-time 100 --proto '=https' --proto-redir '=https' \
+    --max-filesize 5801222 --output "$zip" \
+    'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip'
+  python3 -B tools/sl_xcodegen_upstream.py "$zip" "$scratch/xcodegen-stage"
+  xcodegen_bin="$scratch/xcodegen-stage/xcodegen/bin/xcodegen"
+  xcrun lipo "$xcodegen_bin" -verify_arch arm64
+  genver="$("$xcodegen_bin" --version)"
+fi
+approved_xcodegen_version "$genver" || { echo 'XcodeGen changed from approved version'; exit 2; }
 (cd Engine && node prepare.mjs)
 mkdir -p build/Assets.xcassets/AppIcon.appiconset
 printf '%s\n' '{"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/Contents.json
 printf '%s\n' '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/AppIcon.appiconset/Contents.json
 cp Media/Icon.png build/Assets.xcassets/AppIcon.appiconset/Icon.png
-xcodegen generate
+"$xcodegen_bin" generate
 xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$scratch/Xcode" \
   'OTHER_LDFLAGS=$(inherited) -Wl,-no_adhoc_codesign' CODE_SIGN_IDENTITY='' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CURRENT_PROJECT_VERSION=6 build
