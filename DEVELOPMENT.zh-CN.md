@@ -1,0 +1,280 @@
+# SL 接手开发指南
+
+给第一次打开这个项目的 AI 和人。按需要选读即可。这是对当前实现的说明和可复用的操作示例。用户的新要求优先，未明确要做的示例不属于待办。
+
+## 直接复制给接手 AI
+
+> 请先认准私有仓库 li2nengnai/SL。读取根目录的 AGENTS.md、README.md、PROJECT_MEMORY.md 和本指南。用 git status、git log 确认我和其他人正在改什么。只在 SL 内完成我这一轮的目标，保留原 ZSB、Claude 的工程和我的数据。先找到用户点击入口、实际处理业务的位置、持久化字段和现有测试。优先沿用 SwiftUI、系统控件和已有算法。需要新工具时先放资料库，让我自己摆放。验收写清手机上从哪点、看到什么、退出再打开会怎样。请区分程序检查、模拟器和真机证据。涉及发布时确认本次授权、仓库私有性、提交、构建编号和 SHA-256。不要把学习备份、个人照片、令牌或签名材料传上去。下面是本轮任务……
+
+## 第一步　认清工程，约两分钟
+
+在本机 PowerShell 7 中执行。其他机器从自己的 SL 克隆目录开始。把每行输出和右侧说明对上。
+
+```powershell
+Set-Location -LiteralPath 'E:\AI\AI_Storage\01_Projects\跨Agent\Zsb\SL-iOS'
+git rev-parse --show-toplevel
+git remote get-url origin
+git status --short --branch
+git log -3 --oneline
+Get-Content -LiteralPath .\PROJECT_MEMORY.md
+```
+
+- 根目录应指向独立的 SL 工程，包含 `App/SL.swift`、`project.yml` 和 `Engine/prepare.mjs`。本机上一级目录也有 Git。若输出指向父项目，先切回 SL。不要在父目录执行提交、清理或打包命令。
+- 远端应为 [li2nengnai/SL](https://github.com/li2nengnai/SL)，支持同仓库的 HTTPS 或 SSH 地址。上传前在仓库页看见 **Private**，再检查目标分支。原 ZSB 的发布流不会构建 SL。
+- 工作树有修改时先用 `git diff -- 文件名` 和 `git diff --cached -- 文件名` 分清来源。保留他人的未提交改动。无需清库、删除旧安装、覆盖 Claude 目录或把其他项目移进来。
+- 只改文档时核对链接和命令即可。改界面时重点看实际截图与交互。改数据或判分时先保留一份非个人测试样本，验证新装、旧版升级、恢复。
+
+## 第二步　先在脑中走通一次使用
+
+| 想做的动作 | 现在从哪里开始 | 对应代码 |
+| --- | --- | --- |
+| 切换项目场景 | 左上角空间名，或在空白处左右轻扫。新建空间后长按云面 | [Home](App/SL.swift)、[Panel](App/Panel.swift) |
+| 接着上次做 | 底部的「继续」或右上角最近。上次项目与主按钮相同时只显示主按钮 | `Library.touch` 保存当前空间最近 24 项，`Home.footer` 决定显示 |
+| 调整入口 | 编辑时拖动，右下角变尺寸，左上角移除，底部更换主按钮 | [Pin 和 Desk](App/Library.swift)、[PinFace](App/Tools.swift) |
+| 组织新工具 | 右下角资料库，搜索已有工具或「新建并放到桌面」 | `Panel.catalog`、`Panel.row`、`ToolEditor.save` |
+| 去学习 | 切到学习空间。主按钮刷题，桌面有背卡、模考、记录、错题 | [StudyPage](App/Study.swift)、[Learning](App/Learning.swift) |
+| 查看项目、发给 AI | 现有网页链接、系统快捷指令、AI 工坊的复制与分享 | [Tools](App/Tools.swift)、[PromptLab](App/StudyTools.swift) |
+
+先分清两个「上次」。桌面最近入口属于某个空间。学习总览用 `ProgressData.lastTask`，只跟踪刷题、背卡、模考和知识库。具体题号、草稿、复习计划、未交的卷子分别由各自的数据字段恢复。一次打开某个工具，不保证能恢复工具里所有临时弹窗。
+
+当前版本没有电脑配对、远程控制、Agent 执行、跨设备同步或整套 ZSB 历史迁移。请不要把外链打开或复制提示词描述成已执行远程任务。
+
+## 第三步　根据需求选最短路径
+
+### 例一　用户要把一个项目放在创作空间
+
+1. 若已有项目网页，进入「创作」，打开资料库，选「新建并放到桌面」里的「网页或项目」。
+2. 填项目名和可打开的 HTTPS 地址，保存。也可以选「快捷指令」，输入手机上现有指令的准确名称。
+3. 长按空白处拖动入口，调成小图标或宽卡。长按入口可设为主按钮。试着从桌面打开并返回，检查最近记录。
+4. 若需要的是在手机里直接读取电脑的构建进度、发指令和看到回执，就另开一个明确的功能任务。先确认数据来源、设备配对和撤销方式。从只读状态开始，验证离线、超时、取消后再考虑能改变电脑状态的操作。当前版本没有可调用的电脑服务接口。
+
+### 例二　开发一个新学习页，以「各科题量」为例
+
+下面是练习示例，仓库没有默认启用此页。它能检验接手人是否弄清路由、真实数据、资料库和返回手势。
+
+1. 打开 [App/Library.swift](App/Library.swift)，在 `Tool.builtins` 的学习工具中增加一行。路由要唯一，已经发布的路由保留原值。显示名称可以改。
+
+```swift
+.study("/subject-counts", "各科题量", "chart.bar"),
+```
+
+2. 在 `App` 下新建 `SubjectCounts.swift`。从现有环境读取数据，避免新建第二份 Learning。下面的计数包含用户已合并的题目。
+
+```swift
+import SwiftUI
+
+struct SubjectCounts: View {
+    @EnvironmentObject private var study: Learning
+
+    var body: some View {
+        let counts = Dictionary(grouping: study.questions, by: \.subject)
+        List(study.seed.subjects) { subject in
+            LabeledContent(subject.name, value: String(counts[subject.id]?.count ?? 0))
+        }
+        .scrollContentBackground(.hidden)
+    }
+}
+```
+
+3. 打开 [App/Study.swift](App/Study.swift)，在 `StudyPage` 的 `switch route` 中，放到 `default` 之前。
+
+```swift
+case "/subject-counts": SubjectCounts()
+```
+
+4. 重新生成工程后运行。到资料库搜索「题量」，确认出现一次。点进去看到四行，原始题库合计 350。合并下文的单题样本后，英语增加一道，重复合并没有第二次增长。
+5. 返回后把入口加到桌面，移动它、退出重开、从最近打开、再从桌面移除。资料库应仍能搜索到它。只注册而没有接路由时，默认分支会打开学习总览。
+6. 此类统计页通常不需要成为「继续学习」的目标。若确有恢复需求，另外决定 `lastTask` 要保存什么。默认布局只影响新建的初始数据，别在启动时强行往已摆好的桌面塞卡片。
+
+### 例三　加一个可摆放的个人组件
+
+拿已有计数器做参照，用 `git grep -n -F '.counter' -- App` 查完整路径。
+
+1. **存什么**。看 `Kind` 和 `Tool`。现有名字、图标、内容、日期够用时直接复用。新建实例使用新的 ID，编辑已有实例保留原 ID。新增类型需考虑旧版不能解码未知枚举值。
+2. **从哪建**。在 `Panel.catalog` 的 Menu 增加创建入口，传入初始 Tool。到 `ToolEditor` 设置编辑字段、保存前校验和保存动作。用户点取消时检查数据没有变化。
+3. **放上去什么样**。在 `PinFace` 查看三种尺寸。小号图标、中号短标题、大号附正文或实时信息。长内容截行，勿让长项目名挤出屏幕。时间类组件用合适的 TimelineView 刷新频率。
+4. **点下去怎么办**。跟进 `Home.launch`。完成动作后调用 `desk.data.touch`。外链按系统返回的成功结果更新最近。资料库先退出再弹编辑页，沿用 `pending` 与 `afterPanel`，避免两个弹层争用展示时机。
+5. **持久化**。查看 `Library.save`、`addPin`、`remove` 和 `Desk.persist`。只移除当前位置应保留工具本体，删除本体才清理跨空间引用。测试主按钮指向该工具时删除后的回退。
+6. **验证**。在两个空间放同一工具，分别移动、换尺寸、切主按钮。重启后核对各自的位置和最近列表。将一个空间中的入口移除，另一个空间和资料库仍应可用。
+
+## 第四步　改学习功能时沿着真实数据走
+
+### 判分和复习
+
+- [Practice.swift](App/Practice.swift) 的 `AnswerForm` 收集选择或填空，`Practice` 保存草稿、题号与作答结果，`ReviewAnswer` 展示解析及主观题自评。题号按科目保存为数组位置，草稿和历史按题目 ID 关联。调整题库顺序时两者都要检查。
+- [Learning.swift](App/Learning.swift) 的 `grade` 将选择题、判断题和文字输入分别转成 JS 参数。它调用 [bridge.js](Engine/bridge.js) 的 `evaluateAnswer` 和 [grading.ts](Engine/grading.ts)。先用同一道题与同一份作答复现，分别查看界面收集值、转换后的值、判分输出。不要为修显示问题直接改标准答案。
+- 错题按每题最新结果计算，并考虑手动收藏。做错后再做对、手动收藏再取消、模考交卷后进入错题本，三种情况分别检查。
+- 背卡在 [Cards.swift](App/Cards.swift)。`Learning.review` 把 1 至 4 档评价传给 [fsrs5.ts](Engine/fsrs5.ts)，`dueCards` 根据到期时间筛选。测试时固定用于判断的时间，检查重启后同一张卡及其下次复习时间。
+- [Exams.swift](App/Exams.swift) 处理自由组卷、分科模考、成绩单和历史。四科配置取自 `exam_profiles` 默认项。科内每题先用得分除以题目满分，再取平均、乘该科权重。例如某科占 100 分，两题分别得满分和一半，合计 75 分。主观题有待自评状态。当前权重属于练习设定，不能拿来声称与某年官方卷面完全一致。
+- 分科交卷后检查上一科已锁定、下一科从用户开始时计时。切到后台、关闭再打开、越过截止时间、提前结束以及最后一科交卷都值得验证。检查报告条目数量，防止一次交卷记两次。
+- [StudyTools.swift](App/StudyTools.swift) 包含专注、院校参考、信息演练、AI 工坊、备份和学习偏好。院校样本带有年份，涉及决策时另核验当年来源。
+
+### 单题导入实操
+
+使用 [one-question.zsb.json](Examples/one-question.zsb.json) 做练习。它只放一道英文单选题，未加入内置题库。仅在测试设备或临时模拟器试用，合并后会写学习数据。
+
+1. 将文件保存到「文件」App。SL 资料库里打开「导入与导出」，点「导入 ZSB 题库包」。选择样本。首次预览应为 1 题、0 卡、0 笔记。
+2. 先点取消，确认题数不变。再次选择再合并。初始英语 85 道，合并后应有 86 道。切英语刷题，到新增题选 A 应判错，选 B 应判对。
+3. 再导入同一份，预期 0 题、跳过 1 项。遇到问题，从 `Backup` 的文件选择、`importedContent`、`zsbPackage`、`questionRow`、UID 去重，一直查到 `Learning.add`。不要通过改 UID 反复导入来掩盖去重问题。
+4. 更换样本时保留 schema_version、meta.title 及三个数组。现有 subject_code 为 politics、english、math1、it_intro。待审、未知科目、缺答案等条目可能被跳过。题目、卡片、笔记分别按 UID 判断重复，合并时分配本地负整数 ID。
+5. 新增内置内容才需要改 [Engine/Study.json](Engine/Study.json)。同步核对 [prepare.mjs](Engine/prepare.mjs) 和 [check_ipa.py](tools/check_ipa.py) 的数量断言。保留来源和已有 ID，抽查题意、选项、正确答案与解析。自动测试只能证明当前规则对已录入答案的一致性。
+
+### 数据文件和升级
+
+根目录在应用沙盒的 `Library/Application Support/SL/`。三个用途分开处理。
+
+| 文件 | 保存内容 | 更新时的注意点 |
+| --- | --- | --- |
+| `Spaces.json` | 空间、工具、位置、最近、外观、随手记 | 由 `Desk` 读写。改默认值不会自动更换用户已保存的桌面 |
+| `<工具ID>.jpg` | 用户放入的照片 | 由 `Desk.photo` 定位。删入口不要删原图 |
+| `StudyProgress.json` | 作答、评分、试卷、卡片、笔记、导入内容和偏好 | 由 `Learning` 读写。SL 恢复经过确认后替换这份文件 |
+
+「导入 ZSB 题库包」合并内容。「从 SL 备份恢复」会替换学习进度。导出的学习备份不包含桌面、照片和随手记。不要靠卸载重装修复读档问题。
+
+如果要改可保存的结构，先用上一个发布版在测试设备创建两个空间、拖动入口、做一道题、评一张卡、留一份未完成模考。保留这些测试数据的副本。给新增字段安排旧数据缺失时的解码逻辑，注意 Swift 的非可选属性即使写了初始值，合成的 Codable 也可能要求旧 JSON 含该键。原程序和备份恢复各有一条读取路径，两条都测。读档失败时原文件要保留。用新版本覆盖安装、打开旧记录、新写入、重启、再次导出恢复，最后对照原内容。
+
+## 第五步　改视觉和动效
+
+下图来自内测 4 的 iPhone 15 Pro 模拟器，缩小供对照。新设计可以超出这套构图，优先保留信息清晰度和拇指可达性。
+
+| 日常 | 深色 | 刷题 |
+| --- | --- | --- |
+| ![日常](Docs/screens/home.png) | ![深色](Docs/screens/night.png) | ![刷题](Docs/screens/practice.png) |
+
+1. 先看主屏上能否认出当前空间、下一步点什么和去哪里找其他工具。底部保留一个显眼主动作，资料库用独立次按钮。云和图标属于 SL，避免回到旧前端的排版或复刻别人的标志和文案。
+2. 从 [Home](App/SL.swift) 的 header、canvas、footer 三段分别改。左上空间标题，中央留给自由布置，底部安全区内保留操作。初始检查用 393 × 852 点的 iPhone 15 Pro，补看小屏、大字、深色、键盘弹出时的挡位。
+3. 拖动时用固定坐标空间。卡片自身也会移动，用它的局部坐标量位移会少走一截。历史问题是拖 180 点只走约 90 点。现在用 `.global`，落点限制在有效区域，位置按画布比例保存。测试在重启后量实走的距离。
+4. [Cloud.swift](App/Cloud.swift) 用本地 `Media/Cloud.mp4`、AVQueuePlayer 和 AVPlayerLooper。首帧及减弱动态效果用 `Media/Still.jpg`。前后台与弹层对播放状态有影响。换素材要一起核对首帧、裁切、循环接点、文本对比度。菜单中能调速度。建议真机连续看至少三轮，检查黑帧、突跳和发热。
+5. 图标源为 [Media/Icon.png](Media/Icon.png)，1024 × 1024 RGB 单朵黑白积云，主屏图标是静态的。脚本生成 AppIcon 目录，改源文件再打包。缩小观察轮廓和暗部层次。
+6. 正文和公式分开看。[StudyText](App/Study.swift) 的普通文本走原生排版，含数学表达式时局部加载本地 KaTeX。长公式、换行、字号和暗色分别检查。保持资料本地可读，别把整页旧 Web UI 搬回来。
+
+## 第六步　从本地检查到手机安装包
+
+### Windows 可跑的部分
+
+从 SL 根目录运行。项目现有构建使用 Node 24 和 Python 3。这里不需要启动旧后端、装 React 或安装 npm 依赖。
+
+```powershell
+node -v
+Push-Location Engine
+try {
+    node prepare.mjs
+    if ($LASTEXITCODE -ne 0) { throw '学习资源构建失败' }
+} finally {
+    Pop-Location
+}
+git diff --check
+```
+
+预期有两行关键信息。
+
+```text
+Verified all 350 answers and four FSRS review ratings
+Verified ZSB 1.0 content mapping
+```
+
+生成物位于 `build/Study.json` 与 `build/Grading.js`。这些文件每次都会重建。要更改内容或判分，改 Engine 中的源文件。下面这段可选自检用同一份生成脚本读取本指南的导入样本。在根目录运行，断言不通过时命令会报错。
+
+```powershell
+@'
+const fs = require('node:fs')
+const vm = require('node:vm')
+const assert = require('node:assert/strict')
+const api = vm.createContext({})
+vm.runInContext(fs.readFileSync('build/Grading.js','utf8'), api)
+const input = fs.readFileSync('Examples/one-question.zsb.json','utf8')
+const seed = JSON.parse(fs.readFileSync('build/Study.json','utf8'))
+const codes = Object.fromEntries(seed.subjects.map(x => [x.code, x.id]))
+const items = JSON.parse(api.zsbPackage(input, codes, {}))
+assert.equal(items.questions.length, 1)
+const question = items.questions[0]
+assert.equal(question.subject, codes.english)
+for (const [selected, expected] of [['A','wrong'],['B','correct']]) {
+  const result = JSON.parse(api.evaluateAnswer(question.rule, JSON.stringify({selected})))
+  assert.equal(result.grading_status, expected)
+}
+console.log('Sample import and grading OK')
+'@ | node
+```
+
+### 有 Mac 时
+
+安装好 Xcode 和 iOS 模拟器运行时，确保命令行当前使用完整的 Xcode。准备 XcodeGen、Node 24 和 Python 3。先在 SL 根目录运行下面这些命令。
+
+```bash
+xcodebuild -version
+xcodegen --version
+node -v
+xcrun simctl list runtimes
+bash tools/build.sh
+python3 tools/check_ipa.py build/SL-ios-unsigned.ipa
+bash tools/sim.sh
+```
+
+- [build.sh](tools/build.sh) 会准备资源和图标、运行 XcodeGen、编译 iPhone 真机 Release 二进制、制作 Payload 并计算 SHA-256。仅运行第一段学习检查不足以生成 Xcode 工程。
+- 若要单步调试，在生成后打开 `SL.xcodeproj`，选 SL scheme 和 iPhone 15 Pro 模拟器，使用 Run。工程配置改 [project.yml](project.yml)，再生成。不要手改自动生成的工程文件。
+- [sim.sh](tools/sim.sh) 每次创建测试模拟器，截图、执行内部检查并运行 XCUITest。这个脚本适合隔离测试。日常调布局可复用 Xcode 里已有的模拟器。升级读档测试要复用同一测试设备和容器。
+- [App/Check.swift](App/Check.swift) 的检查在 Debug 模拟器条件下运行。它会写入并恢复测试数据。不要拿用户真机的资料当测试样本。
+
+### 只有 Windows 时
+
+1. 本机先做上一节的 Node 检查。确认已获本次提交和上传授权，目标仓库显示 Private。只暂存本次改动的文件，查看 `git diff --cached --stat` 与 `git diff --cached --check`，排除个人文件、备份和密钥。
+2. 提交到当前授权分支并推送，记下 `git rev-parse HEAD` 的完整值。已有分支保留原来的工作。新开分支可用 `codex/任务短名`。本仓库的 [iphone.yml](.github/workflows/iphone.yml) 采用手动触发，普通推送不会自动打包。
+3. 进入 [SL iPhone 工作流](https://github.com/li2nengnai/SL/actions/workflows/iphone.yml)，点击 **Run workflow**，选择刚推送的分支，保留 **Run iPhone simulator checks**。运行开始后核对提交值，避免拿另一个工作流的包。
+4. 等到 **Build arm64 application** 和 **Check iPhone experience** 都成功。前一步完成时 IPA 可能已经上传，后面的交互检查仍会失败。查看本次运行的日志和两个产物。
+5. 下载 `SL-iphone` 和 `SL-checks` 两个压缩包。把前者解压到本次构建专用目录，让 IPA 和同名 .sha256 相邻。把后者解压到单独的检查目录。使用同一提交的源文件做校验，尤其是视频和静帧。
+6. 以下命令假设已经将本次的 IPA 和校验文件解压到 `build`。本机若只有 Python Launcher，把 python 换成 `py -3`。
+
+```powershell
+python tools/check_ipa.py build/SL-ios-unsigned.ipa
+Get-FileHash -Algorithm SHA256 -LiteralPath .\build\SL-ios-unsigned.ipa
+```
+
+[check_ipa.py](tools/check_ipa.py) 检查 ZIP 完整性、iPhoneOS arm64、标识、资源、数量、签名状态和摘要。更换素材后用旧包跑校验可能失败。先核对构建提交，别删校验来绕过报错。
+
+## 第七步　验收时对照证据
+
+| 要回答的问题 | 去哪里看 | 通过表现 |
+| --- | --- | --- |
+| 是否真的跑了目标机型 | `device.txt` | 显示 iPhone 15 Pro 模拟器 |
+| 界面是否能操作 | [SLUITests.swift](Tests/SLUITests.swift) 和 `ui.txt` | `testSpaceAndStudy` 显示 passed |
+| 是否实际写入、解码、恢复 | `checks.txt`、[Check.swift](App/Check.swift) | 判分、错题、FSRS、四科交卷、重读、导入和恢复的断言完成 |
+| 页面布局 | home、cloud、night、practice、cards、exam、knowledge 对应的 PNG | 日夜都清晰、云层发生变化、主动作可见、正文没有被悬浮按钮压住 |
+| 真机效果 | 用户设备上签名安装后的操作记录 | 实际启动，触感、播放流畅、内存和功耗另测 |
+
+**接手者可以亲手重做的五次操作**
+
+1. 日常打开学习，底部刷题。内测 4 首题是英语单选，选 A，提交，看见「正确」。退出重启再看学习记录。未来替换第一题时连同测试样本一起核实。
+2. 翻开一张卡，点「良好」。检查待背数量和该卡下一次到期状态。进模考答一题，关掉页面再进入，检查作答和计时。
+3. 新建空间，把一个入口拖到中下部，改三种尺寸，完成并重启。再拖动后取消，对照上次完成时的位置。
+4. 新建中文随手记，输入两行，保存。检查「继续」和资料库搜索。换空间再回来检查相互独立的最近列表。
+5. 断网刷题、查看含公式的解析、背卡。再试深浅色、减弱动态效果、后台返回、键盘收起。发现问题记录机型、系统、复现步骤、前后截图和提交值。
+
+**失败时先找第一条真正的错误**
+
+| 现象 | 优先定位 |
+| --- | --- |
+| `stripTypeScriptTypes` 不存在 | 确认终端实际使用的 Node 版本。此项目 CI 使用 24 |
+| 新页点开回到总览 | 对照 Tool.id、value 和 StudyPage 的 switch。确认代码文件进入生成的目标 |
+| 拖动跟手差 | 看 DragGesture 的坐标空间，核对编辑前后同一控件的中心位置与可移动边界 |
+| 关闭重开后恢复默认 | 查原始 JSON 是否能解码和是否出现只读提示。先留副本，再定位新增字段或类型 |
+| simulator 步骤失败 | 找第一条 error、失败测试行、失败截图及 `build/uitest.log`。缺 checks.txt 时先看 Debug 启动和断言。模拟器不可用时先查运行时列表 |
+| 图标仍是旧的 | 看 Media/Icon.png、AppIcon 生成目录、本次提交、包内编译资源和设备构建号。先不要卸载有数据的应用 |
+| IPA 打不开 | 先区分下载到的是 Actions 压缩包、真实 IPA 还是 GitHub 登录页。校验通过后再查签名和设备安装状态 |
+
+## 第八步　私有发布与回退
+
+1. 用户只让开发时，到本地或已授权的验证范围即可。得到发包授权后，确认目标仍为 `li2nengnai/SL` 且可见性为 Private。不要把构建放进父项目、公共网盘或其他外部服务。
+2. 进入 [SL Releases](https://github.com/li2nengnai/SL/releases)，按构建编号给新包取独立标签，例如 `iphone-build-4` 已被占用。标签指向测试通过的确切提交。若分支有后续改动，先定位对应提交再建标签。
+3. 创建草稿，上传 `SL-ios-unsigned.ipa` 和 `SL-ios-unsigned.ipa.sha256`，写明系统最低版本、改动、测试范围、已知限制、SHA-256 和未签名状态。核对附件名字、大小、摘要，再作为预发布发布。私密性取决于仓库本身，预发布标记只说明阶段。
+4. 回读标签和附件，用登录过的账号验证下载地址。交付时给直接链接、本地文件、校验值、使用限制。当前 IPA 需用自己的签名工具签名安装。自签后的摘要会变化，发布摘要校验在签名前做。不要要求用户把 Apple 密码、证书或私钥发到对话里。
+5. 如果改坏了，先备份用户数据。在独立修复分支用 `git revert` 加具体提交号 生成可审查的回退，或只修复出错的那一处。验证兼容后发新编号。保留原发布和历史，勿强推。旧程序可能读不懂新版存档，未验证前不要直接降级覆盖。原 ZSB 使用独立标识，无需重装。
+6. 下次交接写明已交付的提交、构建号、证据和真机尚未验证项。维护 [PROJECT_MEMORY.md](PROJECT_MEMORY.md) 的文件索引，长期有效的信息放这里。不要将个人内容、原始日志或私钥放进文档。
+
+### 实际可用的基准
+
+内测 4 的应用代码为 [3917746](https://github.com/li2nengnai/SL/commit/3917746097e7d83ef508b1a4d9dbb0b6dc69d105)，[本次构建与测试](https://github.com/li2nengnai/SL/actions/runs/50200693288) 和 [私有发布页](https://github.com/li2nengnai/SL/releases/tag/iphone-build-4) 可交叉核对。当前指南、截图与示例随仓库单独提供，不会进入 App。
+
+- SL 1.0.0 (4)，`com.li2nengnai.sl`，iOS 17+，arm64，未签名，4,946,509 字节。
+- SHA-256 为 `5e5a941d520430b12bd7ee302aa7fefff8eb2a1079e20f85dca1e29cd563a2ce`。
+- 已通过原生编译、学习引擎、自检、iPhone 15 Pro 模拟器交互和包校验。尚无实体 iPhone 安装和能耗测试证据。

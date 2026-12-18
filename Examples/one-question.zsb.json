@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "meta": {
+    "title": "SL 导入测试"
+  },
+  "questions": [
+    {
+      "uid": "sl-demo-en-01",
+      "subject_code": "english",
+      "q_type": "single",
+      "stem_md": "Select the letter B.",
+      "options_json": {
+        "A": "A",
+        "B": "B"
+      },
+      "answer_json": {
+        "correct": "B"
+      }
+    }
+  ],
+  "flashcards": [],
+  "knowledge_notes": []
+}
