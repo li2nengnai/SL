@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C TZ=UTC HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_ASK=1
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo 'Expected the standard Apple ARM runner'; exit 2; }
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
    "${GITHUB_REPOSITORY:-}" == li2nengnai/SL && "${GITHUB_REPOSITORY_ID:-}" == 1501383691 &&
