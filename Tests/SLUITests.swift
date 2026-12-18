@@ -31,6 +31,9 @@ final class SLUITests: XCTestCase {
         tap("pin-/history")
         XCTAssertTrue(app.staticTexts["正确"].firstMatch.waitForExistence(timeout:10))
         tap("close-study")
+        let cardButton = app.buttons["pin-/flashcards"].firstMatch
+        XCTAssertTrue(cardButton.waitForExistence(timeout:10))
+        let initialY = cardButton.frame.midY
         tap("options")
         tap("arrange")
         let tile = app.descendants(matching:.any)["move-/flashcards"].firstMatch
@@ -42,7 +45,7 @@ final class SLUITests: XCTestCase {
         app.launch()
         let moved = app.buttons["pin-/flashcards"].firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout:10))
-        XCTAssertGreaterThan(moved.frame.midY,290)
+        XCTAssertEqual(moved.frame.midY - initialY, 180, accuracy: 10)
         tap("library")
         tap("tool-new")
         let editor = app.textViews["note-editor"].firstMatch

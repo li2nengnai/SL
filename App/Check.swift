@@ -32,6 +32,14 @@ extension Learning {
         let again = try importedContent(Data(package.utf8))
         precondition(again.skipped == 3 && question(-1)?.text == "Choose A")
         try restore(backup)
+        startStandardExam(limit:3)
+        for i in 0..<4 {
+            precondition(progress.exam?.currentPart == i && progress.exam?.range.count == 3)
+            submitSection()
+            if i < 3 { precondition(progress.exam?.waiting == true); startNextSection() }
+        }
+        precondition(progress.exams.first?.maximum == 500 && progress.exams.first?.score == 0)
+        try restore(backup)
         var home = Library()
         let desk = Space(name:"试验")
         home.spaces.append(desk)
@@ -42,7 +50,7 @@ extension Learning {
         precondition(decoded.active.pins.first?.id == "/practice" && decoded.active.recent == ["/practice"])
         home.remove(desk.id)
         precondition(home.active.id == "personal")
-        try "Practice, mistakes, FSRS, exam, disk persistence, ZSB import, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
+        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }
 }
 #endif

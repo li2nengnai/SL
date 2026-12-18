@@ -180,7 +180,7 @@ struct Home: View {
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("move-" + item.id)
-                    .gesture(DragGesture(minimumDistance: 3).onChanged { value in
+                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global).onChanged { value in
                         drag = pin.id
                         translation = value.translation
                     }.onEnded { value in

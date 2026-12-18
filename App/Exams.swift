@@ -4,23 +4,39 @@ struct Exams: View {
     @EnvironmentObject private var study: Learning
     @State private var subject = 0
     @State private var limit = 5
+    @State private var standard = false
     @State private var minutes = 20
+    @State private var endEarly = false
     @State private var confirm = false
     @State private var presentReport = false
 
     var body: some View {
         Group {
             if let paper = study.progress.exam, let q = study.question(paper.ids[paper.index]) {
-                exam(paper, q)
+                if paper.waiting {
+                    let part = paper.sections[paper.currentPart]
+                    VStack(spacing:20) {
+                        Text("上一科已交卷").foregroundStyle(.secondary)
+                        Text(study.seed.subject(part.subject)).font(.largeTitle.bold())
+                        Text("\(part.count) 道题 · \(part.minutes) 分钟 · \(part.points) 分")
+                        MainButton(title:"开始下一科",icon:"play.fill",action:study.startNextSection)
+                        Button("提前结束整卷",role:.destructive) { endEarly = true }.frame(height:44)
+                    }.padding(24).confirmationDialog("其余题目按未作答处理",isPresented:$endEarly,titleVisibility:.visible) {
+                        Button("结束整卷",role:.destructive) { study.finishExam(); presentReport = study.progress.exam == nil }
+                    }
+                } else { exam(paper, q) }
             } else {
                 List {
                     Section {
-                        HStack { Text("科目"); Spacer(); SubjectMenu(value:$subject,all:true) }
+                        Picker("模式",selection:$standard) {
+                            Text("自由组卷").tag(false)
+                            Text("四科 · 500 分").tag(true)
+                        }.pickerStyle(.segmented)
+                        if !standard { HStack { Text("科目"); Spacer(); SubjectMenu(value:$subject,all:true) } }
                         Stepper("每科最多 \(limit) 题",value:$limit,in:1...100)
-                        Stepper("考试时长 \(minutes) 分钟",value:$minutes,in:5...300,step:5)
-                        Button("四科综合 · 300 分钟") { subject = 0; minutes = 300; limit = 100 }
+                        if !standard { Stepper("考试时长 \(minutes) 分钟",value:$minutes,in:5...300,step:5) }
                     } header: { Text("新建模拟卷") } footer: {
-                        Text("从内置题库随机抽题，按题目分值合计。主观题交卷后可对照答案自评。")
+                        Text(standard ? "政治、英语各 60 分钟，高数、信息各 90 分钟。分科计时，交卷后锁定，四科按 100、100、150、150 分等权折算科内各题。" : "从当前题库随机抽题，按题目分值合计。主观题交卷后可对照答案自评。")
                     }
                     MainButton(title:"开始模考",icon:"timer",action:create)
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
@@ -39,7 +55,7 @@ struct Exams: View {
                     }
                 }.scrollContentBackground(.hidden)
             }
-        }.confirmationDialog("交卷后可以查看答案和解析",isPresented:$confirm,titleVisibility:.visible) {
+        }.confirmationDialog(study.progress.exam?.more == true ? "提交本学科后将不能返回修改" : "交卷后可以查看答案和解析",isPresented:$confirm,titleVisibility:.visible) {
             Button("确认交卷") { finish() }
         }
         .navigationDestination(isPresented:$presentReport) {
@@ -48,6 +64,7 @@ struct Exams: View {
     }
 
     private func create() {
+        if standard { study.startStandardExam(limit:limit); return }
         let ids = study.seed.subjects.filter { subject == 0 || $0.id == subject }.flatMap { part in
             study.questions.filter { $0.subject == part.id }.shuffled().prefix(limit).map(\.id)
         }
@@ -57,7 +74,7 @@ struct Exams: View {
     }
 
     private func finish() {
-        study.finishExam()
+        study.submitSection()
         presentReport = study.progress.exam == nil
     }
 
@@ -72,14 +89,14 @@ struct Exams: View {
                     Text(paper.deadline,style:.timer).monospacedDigit().fixedSize().foregroundStyle(Color.sea)
                     Button("交卷") { confirm = true }.frame(minHeight:44).padding(.leading)
                 }
-                ProgressView(value:Double(paper.answers.values.filter(\.answered).count), total:Double(paper.ids.count)).tint(Color.sea)
+                ProgressView(value:Double(paper.range.filter { paper.answers[paper.ids[$0]]?.answered == true }.count), total:Double(paper.range.count)).tint(Color.sea)
                 AnswerForm(question:q,answer:selection).id(q.id)
                 Text("答题卡").font(.headline)
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:42),spacing:8)],spacing:9) {
-                    ForEach(paper.ids.indices,id:\.self) { i in
+                    ForEach(paper.range,id:\.self) { i in
                         let done = paper.answers[paper.ids[i]]?.answered == true
                         Button { study.progress.exam?.index = i } label: {
-                            Text("\(i+1)").font(.subheadline.bold()).frame(maxWidth:.infinity,minHeight:44)
+                            Text("\(i+1-paper.range.lowerBound)").font(.subheadline.bold()).frame(maxWidth:.infinity,minHeight:44)
                                 .background(done ? Color.sea.opacity(0.17) : Color.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:12))
                                 .overlay(RoundedRectangle(cornerRadius:12).stroke(i == paper.index ? Color.sea : .clear))
                         }.buttonStyle(.plain)
@@ -89,11 +106,11 @@ struct Exams: View {
         }.id(paper.index)
         .safeAreaInset(edge:.bottom) {
             HStack {
-                Button("上一题") { study.progress.exam?.index -= 1 }.disabled(paper.index == 0)
+                Button("上一题") { study.progress.exam?.index -= 1 }.disabled(paper.index == paper.range.lowerBound)
                 Spacer()
-                Text("\(paper.index+1) / \(paper.ids.count)").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(paper.index+1-paper.range.lowerBound) / \(paper.range.count)").monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
-                if paper.index+1 == paper.ids.count { Button("交卷") { confirm = true } }
+                if paper.index+1 == paper.range.upperBound { Button("交卷") { confirm = true } }
                 else { Button("下一题") { study.progress.exam?.index += 1 } }
             }.font(.headline).padding(.horizontal,22).frame(height:58).background(.regularMaterial)
         }
@@ -114,6 +131,9 @@ struct Report: View {
                 Section {
                     Text(paper.title).foregroundStyle(.secondary)
                     Text(paper.summary).font(.title2.bold()).monospacedDigit()
+                    ForEach(paper.sections,id:\.start) { section in
+                        LabeledContent(study.seed.subject(section.subject),value:String(format:"%.1f / %d",paper.subtotal(section),section.points))
+                    }
                 }
                 Section("逐题复盘") {
                     ForEach(paper.results) { result in

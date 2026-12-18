@@ -48,6 +48,7 @@ struct ScoreLine: Codable, Identifiable {
 struct Seed: Decodable {
     let subjects: [Subject]
     let questions: [Question]
+    let exam_profiles: [ExamProfile]
     let flashcards: [Card]
     let notes: [Article]
     let knowledge_nodes: [Topic]
@@ -75,6 +76,20 @@ struct ResultItem: Codable, Identifiable {
     }
 }
 
+struct ExamProfile: Decodable {
+    struct Config: Decodable {
+        var subject_code: String
+        var full_score, duration_min: Int
+    }
+    var is_default: Bool
+    var subject_configs_json: [Config]
+}
+
+struct PaperPart: Codable {
+    var subject, start, count, minutes, points: Int
+    var range: Range<Int> { start..<(start + count) }
+}
+
 struct Paper: Codable, Identifiable {
     var id = UUID()
     var title: String
@@ -84,8 +99,35 @@ struct Paper: Codable, Identifiable {
     var answers = [Int:Response]()
     var results = [ResultItem]()
     var submitted: Date?
-    var score: Double { results.reduce(0) { $0 + $1.score } }
-    var maximum: Double { results.reduce(0) { $0 + $1.total } }
+    var sections = [PaperPart]()
+    var currentPart = 0
+    var waiting = false
+    var range: Range<Int> { sections.isEmpty ? ids.indices : sections[currentPart].range }
+    var more: Bool { currentPart + 1 < sections.count }
+    func subtotal(_ part: PaperPart) -> Double {
+        let values = results[part.range]
+        let sum = values.reduce(0.0) { $0 + $1.score / $1.total }
+        return sum * Double(part.points) / Double(part.count)
+    }
+    var score: Double {
+        if sections.isEmpty { return results.reduce(0) { $0 + $1.score } }
+        return sections.reduce(0) { $0 + subtotal($1) }
+    }
+    var maximum: Double {
+        if sections.isEmpty { return results.reduce(0) { $0 + $1.total } }
+        return Double(sections.reduce(0) { $0 + $1.points })
+    }
+    var validLayout: Bool {
+        guard ids.indices.contains(index) else { return false }
+        if sections.isEmpty { return !waiting }
+        guard sections.indices.contains(currentPart), sections.count <= 4 else { return false }
+        var cursor = 0
+        for part in sections {
+            guard part.start == cursor, (1...ids.count).contains(part.count), (1...300).contains(part.minutes), (1...500).contains(part.points) else { return false }
+            cursor += part.count
+        }
+        return cursor == ids.count && range.contains(index) && (submitted == nil || results.count == ids.count)
+    }
     var summary: String {
         let pending = results.filter { $0.status == "pending_review" }.count
         return String(format: "%.1f / %.1f", score, maximum) + (pending > 0 ? " · \(pending) 道待自评" : " 分")
@@ -209,6 +251,41 @@ struct ProgressData: Codable {
             + eligible.filter { due[$0.id] == nil }
     }
 
+    func startStandardExam(limit: Int) {
+        guard let config = seed.exam_profiles.first(where:\.is_default) else { return }
+        var ids = [Int]()
+        var parts = [PaperPart]()
+        for spec in config.subject_configs_json {
+            guard let subject = seed.subjects.first(where:{ $0.code == spec.subject_code }) else { return }
+            let group = questions.filter { $0.subject == subject.id }.shuffled().prefix(limit).map(\.id)
+            guard !group.isEmpty else { return }
+            parts.append(PaperPart(subject:subject.id,start:ids.count,count:group.count,minutes:spec.duration_min,points:spec.full_score))
+            ids.append(contentsOf:group)
+        }
+        guard let first = parts.first else { return }
+        progress.exam = Paper(title:"四科模考 · " + Date().formatted(date:.abbreviated,time:.shortened),
+                              ids:ids,deadline:Date().addingTimeInterval(Double(first.minutes * 60)),sections:parts)
+    }
+
+    func submitSection() {
+        guard var paper = progress.exam else { return }
+        if paper.more {
+            paper.currentPart += 1
+            paper.index = paper.range.lowerBound
+            paper.waiting = true
+            progress.exam = paper
+        } else {
+            finishExam()
+        }
+    }
+
+    func startNextSection() {
+        guard var paper = progress.exam, paper.waiting else { return }
+        paper.deadline = Date().addingTimeInterval(Double(paper.sections[paper.currentPart].minutes * 60))
+        paper.waiting = false
+        progress.exam = paper
+    }
+
     func finishExam() {
         guard var paper = progress.exam else { return }
         for id in paper.ids {
@@ -231,7 +308,7 @@ struct ProgressData: Codable {
               p.ratings.allSatisfy({ (1...4).contains($0.rating) }),
               seed.subjects.contains(where: { $0.id == p.subject }),
               (p.exams + [p.exam].compactMap { $0 }).allSatisfy({ paper in
-                  paper.ids.indices.contains(paper.index) && paper.ids.allSatisfy { byID[$0] != nil || p.additional[$0] != nil }
+                  paper.validLayout && paper.ids.allSatisfy { byID[$0] != nil || p.additional[$0] != nil }
               }) else { throw CocoaError(.fileReadCorruptFile) }
         try data.write(to:Self.file,options:.atomic)
         canSave = true
