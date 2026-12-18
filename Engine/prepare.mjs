@@ -32,3 +32,20 @@ for (const rating of [1,2,3,4]) {
 fs.mkdirSync("../build",{recursive:true})
 fs.writeFileSync("../build/Grading.js",script)
 console.log("Verified all 350 answers and four FSRS review ratings")
+const output = {
+  ...seed, questions:seed.questions.map(q=>{
+    const ans = q.answer_json
+    const solution = q.q_type === "judge" ? (ans.correct ? "正确":"错误") :
+      q.q_type === "multiple" ? ans.correct.join("、") :
+      q.q_type === "fill" ? ans.blanks.map(b=>b.acceptable.join(" / ")).join("；") :
+      ans.correct || ans.reference_md
+    return {
+      id:q.id, subject:q.subject_id, node:q.node_id, type:q.q_type, text:q.stem_md,
+      options:q.options_json || {}, solution, why:q.analysis_md, blanks:ans.blanks?.length || 1,
+      rubric:ans.scoring_points || [], tags:q.tags_json,
+      rule:JSON.stringify({q_type:q.q_type,answer_json:ans,scoring_points_json:q.scoring_points_json || []})
+    }
+  })
+}
+fs.writeFileSync("../build/Study.json",JSON.stringify(output))
+

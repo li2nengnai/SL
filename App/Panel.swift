@@ -1,0 +1,220 @@
+import SwiftUI
+
+struct Panel: View {
+    @EnvironmentObject private var desk: Desk
+    @Environment(\.dismiss) private var dismiss
+    let start: Page
+    let choose: (Tool) -> Void
+    let edit: () -> Void
+    @State private var query = ""
+    @State private var newItem: Tool?
+    @State private var rename = ""
+    @State private var showName = false
+    @State private var create = false
+    @State private var confirmRemove = false
+    @State private var reorder = false
+    @State private var primaryList = false
+
+    private var active: Space { desk.data.active }
+    private var mode: Page { primaryList ? .primary : start }
+    private var results: [Tool] {
+        let options = desk.data.catalog.filter { tool in
+            tool.id != active.id && (mode != .primary || tool.kind != .space) &&
+            (query.isEmpty || tool.name.localizedCaseInsensitiveContains(query) ||
+             (tool.kind != .study && tool.value.localizedCaseInsensitiveContains(query)))
+        }
+        if mode == .recent { return active.recent.compactMap { id in options.first { $0.id == id } } }
+        return options
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch mode {
+                case .options: options
+                case .spaces: spaces
+                default: catalog
+                }
+            }
+            .navigationTitle(mode.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }.accessibilityIdentifier("done")
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    if primaryList {
+                        Button("返回") { primaryList = false }
+                    } else if mode == .spaces {
+                        Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
+                    }
+                }
+            }
+        }
+        .sheet(item: $newItem) { item in
+            NavigationStack {
+                ToolEditor(item: item, pinNew: desk.data.tool(item.id) == nil) { saved in
+                    if mode == .primary { desk.data.active.primary = saved.id }
+                }
+            }.presentationDragIndicator(.visible)
+        }
+        .alert(create ? "新建空间" : "空间名称", isPresented: $showName) {
+            TextField("名称", text: $rename)
+            Button("取消", role:.cancel) {}
+            Button("保存") {
+                let title = rename.trimmingCharacters(in: .whitespacesAndNewlines)
+                if create {
+                    let space = Space(name: title)
+                    desk.data.spaces.append(space)
+                    desk.data.current = space.id
+                    dismiss()
+                } else { desk.data.active.name = title }
+            }.disabled(rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("删除空间",role:.destructive) { desk.data.remove(active.id); dismiss() }
+        }
+    }
+
+    private var spaces: some View {
+        List {
+            Section {
+                ForEach(desk.data.spaces) { space in
+                    Button {
+                        choose(space.link)
+                    } label: {
+                        HStack {
+                            Label(space.name, systemImage: space.icon)
+                            Spacer()
+                            if active.id == space.id { Image(systemName: "checkmark").fontWeight(.semibold) }
+                        }.frame(minHeight: 38).contentShape(Rectangle())
+                    }
+                }.onMove { src, dest in desk.data.spaces.move(fromOffsets: src, toOffset: dest) }
+            } footer: { Text("也可以在云海上左右轻扫切换空间。") }
+            Button { create = true; rename = ""; showName = true } label: {
+                Label("新建空间", systemImage:"plus").frame(minHeight: 36)
+            }.accessibilityIdentifier("new-space")
+        }.environment(\.editMode, .constant(reorder ? .active : .inactive))
+    }
+
+    private var options: some View {
+        Form {
+            Section {
+                Button(action: edit) { Label("布置桌面",systemImage:"rectangle.3.group") }
+                    .accessibilityIdentifier("arrange")
+                Button { primaryList = true } label: {
+                    HStack {
+                        Label("主按钮",systemImage:"capsule")
+                        Spacer()
+                        Text(desk.data.tool(active.primary)?.name ?? "").foregroundStyle(.secondary).lineLimit(1)
+                        Image(systemName:"chevron.right").font(.footnote)
+                    }
+                }
+                Toggle("显示上次打开的内容", isOn: $desk.data.active.resume)
+                Button { create = false; rename = active.name; showName = true } label: {
+                    Label("重命名空间",systemImage:"pencil")
+                }
+                if desk.data.spaces.count > 1 {
+                    Button("删除这个空间",role:.destructive) { confirmRemove = true }
+                }
+            } header: { Text(active.name) }
+            Section {
+                Picker("外观", selection: $desk.data.appearance) {
+                    Text("跟随系统").tag(0)
+                    Text("浅色").tag(1)
+                    Text("深色").tag(2)
+                }
+                Toggle("云海涌动",isOn:$desk.data.motion)
+                if desk.data.motion {
+                    Picker("速度",selection:$desk.data.speed) {
+                        Text("舒缓").tag(0.6)
+                        Text("自然").tag(1.0)
+                        Text("澎湃").tag(1.5)
+                    }
+                }
+            } footer: { Text("开启系统的「减弱动态效果」后，云海保持静止。") }
+            Section {
+                Button { choose(desk.data.tool("/import-export")!) } label: {
+                    Label("学习备份",systemImage:"archivebox")
+                }
+                LabeledContent("SL", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+            } footer: { Text("在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") }
+        }
+    }
+
+    private var catalog: some View {
+        List {
+            if mode == .library || mode == .add {
+                Section {
+                    Menu {
+                        Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
+                        Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
+                        Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
+                        Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
+                        Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
+                        Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
+                        Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
+                    } label: { Label("新建并放到桌面",systemImage:"plus.circle.fill").frame(minHeight: 34) }
+                    .accessibilityIdentifier("create-item")
+                    if mode == .library { Button(action:edit) { Label("布置桌面",systemImage:"rectangle.3.group") } }
+                }
+            }
+            if mode == .recent {
+                Section(active.name) {
+                    ForEach(results) { row($0) }
+                    if results.isEmpty { Text("这里会保留最近打开的内容。").foregroundStyle(.secondary) }
+                }
+                Section {
+                    if let history = desk.data.tool("/history") { Button("查看学习记录") { choose(history) } }
+                    if !active.recent.isEmpty { Button("清空最近列表",role:.destructive) { desk.data.active.recent = [] } }
+                }
+            } else {
+                let matches = results
+                Section("个人") { ForEach(matches.filter { $0.kind != .study && $0.kind != .space }) { row($0) } }
+                Section("学习") { ForEach(matches.filter { $0.kind == .study }) { row($0) } }
+                if mode != .primary {
+                    Section("空间") { ForEach(matches.filter { $0.kind == .space }) { row($0) } }
+                }
+                if matches.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
+    }
+
+    private func row(_ item: Tool) -> some View {
+        let pinned = active.pins.contains { $0.id == item.id }
+        return HStack {
+            Button {
+                switch mode {
+                case .primary:
+                    desk.data.active.primary = item.id
+                    dismiss()
+                case .add:
+                    if !pinned { desk.data.addPin(item) }
+                    dismiss()
+                default:
+                    choose(item)
+                }
+            } label: {
+                Label(item.name,systemImage:item.icon).lineLimit(2)
+                    .frame(maxWidth: .infinity,minHeight: 40,alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("tool-" + item.id)
+            if mode == .primary {
+                if active.primary == item.id { Image(systemName: "checkmark") }
+            } else {
+                Button {
+                    if pinned { desk.data.active.pins.removeAll { $0.id == item.id } }
+                    else { desk.data.addPin(item) }
+                } label: {
+                    Image(systemName:pinned ? "checkmark.circle.fill":"plus.circle")
+                        .font(.title3).frame(width: 44,height: 44)
+                }.buttonStyle(.plain).accessibilityLabel(pinned ? "从桌面移除" : "放到桌面")
+            }
+        }
+        .swipeActions {
+            if desk.data.items.contains(where: { $0.id == item.id }) {
+                Button("编辑") { newItem = item }.tint(.indigo)
+            }
+        }
+    }
+}
