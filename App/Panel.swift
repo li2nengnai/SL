@@ -7,6 +7,7 @@ struct Panel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var composing = false
     let start: Page
+    let homePinArea: CGSize
     let choose: (Tool) -> Void
     let edit: () -> Void
     @State private var query = ""
@@ -17,6 +18,7 @@ struct Panel: View {
     @State private var confirmRemove = false
     @State private var reorder = false
     @State private var primaryList = false
+    @State private var placementNotice: String?
 
     private var active: Space { desk.data.active }
     private var mode: Page { primaryList ? .primary : start }
@@ -83,6 +85,14 @@ struct Panel: View {
                     dismiss()
                 } else { desk.data.active.name = title }
             }.disabled(composing || rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .alert("放到桌面", isPresented: Binding(
+            get: { placementNotice != nil },
+            set: { if !$0 { placementNotice = nil } }
+        )) {
+            Button("知道了", role: .cancel) { placementNotice = nil }
+        } message: {
+            Text(placementNotice ?? "")
         }
         .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("删除空间",role:.destructive) {
@@ -250,6 +260,24 @@ struct Panel: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
     }
 
+    @discardableResult
+    private func addToCurrentSpace(_ item: Tool) -> Bool {
+        if item.id != Tool.remoteDesktopID {
+            desk.data.addPin(item)
+            return true
+        }
+        guard homePinArea.width > 0, homePinArea.height > 0 else {
+            placementNotice = "桌面还没准备好。回到当前空间，再试一次。"
+            return false
+        }
+        guard let candidate = desk.data.remotePinInFreeCell(in: homePinArea) else {
+            placementNotice = "这个空间没有空位。可以先移除一个组件，或换到另一个空间。"
+            return false
+        }
+        desk.data.active.pins.append(candidate)
+        return true
+    }
+
     private func row(_ item: Tool) -> some View {
         let pinned = active.pins.contains { $0.id == item.id }
         let rowHeight: CGFloat = mode == .library && experienceUpdates.density == .spacious ? 56 : 40
@@ -260,8 +288,7 @@ struct Panel: View {
                     desk.data.active.primary = item.id
                     dismiss()
                 case .add:
-                    if !pinned { desk.data.addPin(item) }
-                    dismiss()
+                    if pinned || addToCurrentSpace(item) { dismiss() }
                 default:
                     choose(item)
                 }
@@ -297,7 +324,7 @@ struct Panel: View {
             } else {
                 Button {
                     if pinned { desk.data.active.pins.removeAll { $0.id == item.id } }
-                    else { desk.data.addPin(item) }
+                    else { addToCurrentSpace(item) }
                 } label: {
                     Image(systemName:pinned ? "checkmark.circle.fill":"plus.circle")
                         .font(.title3).frame(width: 44,height: 44)

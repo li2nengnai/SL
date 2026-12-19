@@ -57,6 +57,13 @@ struct Pin: Codable, Identifiable, Equatable {
     var x: Double
     var y: Double
     var size = 1
+
+    func frame(in area: CGSize) -> CGRect {
+        let w = min(area.width, size == 0 ? 52 : size == 1 ? area.width * 0.46 : area.width * 0.92)
+        let h = min(area.height, size == 2 ? 124.0 : 52.0)
+        return CGRect(x: min(x * area.width, area.width - w),
+                      y: min(y * area.height, area.height - h), width: w, height: h)
+    }
 }
 
 struct Space: Codable, Identifiable, Equatable {
@@ -127,6 +134,23 @@ struct Library: Codable {
             }
         }
         active.pins.append(Pin(id: item.id, x: 0.25, y: 0.45, size: size))
+    }
+
+    /// This particular tool never falls back to the overlapping legacy position.
+    func remotePinInFreeCell(in area: CGSize) -> Pin? {
+        guard area.width.isFinite, area.height.isFinite, area.width >= 96, area.height >= 52,
+              !active.pins.contains(where: { $0.id == Tool.remoteDesktopID }) else { return nil }
+        let occupied = active.pins.map { $0.frame(in: area) }
+        for row in 0...5 {
+            for column in [0.0, 0.54] {
+                let y = Double(row) * 0.16
+                guard y * area.height + 52 <= area.height else { continue }
+                let candidate = Pin(id: Tool.remoteDesktopID, x: column, y: y)
+                let margin = candidate.frame(in: area).insetBy(dx: -4, dy: -4)
+                if !occupied.contains(where: { margin.intersects($0) }) { return candidate }
+            }
+        }
+        return nil
     }
 
     mutating func remove(_ id: String) {

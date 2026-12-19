@@ -39,6 +39,7 @@ struct Home: View {
     @State private var pending: Tool?
     @State private var study: Tool?
     @State private var editing = false
+    @State private var homePinArea = CGSize.zero
     @State private var graph = false
     @State private var remotePreview = false
     @State private var drag: String?
@@ -70,7 +71,7 @@ struct Home: View {
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
         .sheet(item: $page, onDismiss: afterPanel) { selected in
-            Panel(start: selected, choose: { item in
+            Panel(start: selected, homePinArea: homePinArea, choose: { item in
                 pending = item
                 page = nil
             }, edit: {
@@ -146,6 +147,7 @@ struct Home: View {
                     .contextMenu {
                         Button("编排当前页面", systemImage: "rectangle.3.group") { layouts.requestedEditor = SLPageKey.home(active.id) }
                         Button("摆放桌面组件", systemImage: "rectangle.grid.2x2", action: beginEdit)
+                            .accessibilityIdentifier("sl-home-arrange-pins")
                     }
             }
         }
@@ -181,14 +183,14 @@ struct Home: View {
                     }
                 }
             }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(.opacity)
+                .onAppear { homePinArea = size }
+                .onChange(of: size) { _, updated in homePinArea = updated }
         }
     }
 
     private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
-        let w = min(size.width, pin.size == 0 ? 52 : pin.size == 1 ? size.width * 0.46 : size.width * 0.92)
-        let h = min(size.height, pin.size == 2 ? 124.0 : 52.0)
-        let x = min(pin.x * size.width, size.width - w)
-        let y = min(pin.y * size.height, size.height - h)
+        let frame = pin.frame(in: size)
+        let w = frame.width, h = frame.height, x = frame.minX, y = frame.minY
         let dragging = drag == pin.id
         let delta = dragging ? translation : .zero
         return Group {

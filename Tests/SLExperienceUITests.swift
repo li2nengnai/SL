@@ -36,8 +36,7 @@ final class SLExperienceUITests: XCTestCase {
         let options = app.buttons["options"]
         XCTAssertTrue(options.isHittable)
         options.press(forDuration: 0.8)
-        let edit = app.buttons["布置桌面"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        let edit = visible(app, "sl-home-arrange-pins")
         edit.tap()
         let moving = visible(app, "move-remote-desktop")
         let original = moving.frame
