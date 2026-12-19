@@ -1,6 +1,12 @@
 # SL 项目交接提示词
 
-## 本轮接手点（2026-12-19）
+## 当前接手点 · 目录与单窗候选
+
+正式根目录的 .local/SL-space-polish 现检出 codex/sl-window-picker。8892d5f 在 codex/sl-space-polish 撤下函数实验室，恢复旧主按钮，资料库分层，搜索仍跨目录。f8b9e38 在此基础上加入独立的原生单窗口查看候选。只取资料库更新可直接从 8892d5f 新建工作树。
+
+请读[单窗口说明](Docs/SL-Private-Remote-Viewing.zh-CN.md)。本轮 Windows 交互预览在 build/SL-Preview/index.html，窗口列表和画面全是合成示例。实际单窗采集用独立测试窗口验证。没有启用真实共享，不更改原服务、凭据或 Tailscale。用户没有授权本轮启用连接或升级权限。原生候选尚未编译、合入、打包或装机。
+
+## 上轮接手点（2026-12-19）
 
 当前工作树为正式根目录下的 `.local/SL-space-polish`，本地分支 `codex/sl-space-polish`。先看此处的 git status 和 git log，再读[开发指南](DEVELOPMENT.zh-CN.md)。主工程仍由工作树内的 project.yml 定义。正式根目录 main 和其他人的工作树保持原样。
 

@@ -1,5 +1,13 @@
 # SL 接手开发指南
 
+## 目录与单窗口工作分支
+
+正式项目的 .local/SL-space-polish 已切到 codex/sl-window-picker。资料库主版本为 8892d5f，单窗口源码为 f8b9e38。原 18751 与浏览器操控保持原样。打开 build/SL-Preview/index.html 可离线试用二级目录、搜索、模拟选择和切换电脑窗口。build 下文件只保存在本机。
+
+资料库首页固定「随手记」和「远程电脑」。个人项目与 AI 工坊归入「个人与创作」，其他学习工具归入「学习」，当前空间以外的空间归入「空间」。搜索结果可直接打开或摆放。删除原函数实验室后，加载旧布局只移除对应 ID 的引用，旧主按钮改回随手记，保留其他位置，不重建默认布局。已经移除的函数实验室测试由目录、主按钮、重开和旧数据回归替代。
+
+Windows 结构检查、52 项 Python 测试和原手势 9 项通过。单窗口使用本机已安装的 pywin32、OpenCV、NumPy、psutil 和现有私有查看依赖。详见[单窗口说明](Docs/SL-Private-Remote-Viewing.zh-CN.md)。模拟器、真机、端到端延迟和真实私网服务未验收。下文是上轮数据。
+
 ## 空间体验工作分支
 
 在正式项目的 .local/SL-space-polish 内使用 codex/sl-space-polish。当前 App 源码 722bbf8。基线 2ddd685 保留在 integration/sl-private-remote-view-r2-20261219。接手时本地 main 为 c6f6e2f，私库 main 为 0bef3d4。两者都不含该候选。未在私库找到候选提交、合并请求或对应的构建。原生产物未生成。
