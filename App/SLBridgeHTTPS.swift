@@ -27,6 +27,7 @@ enum SLBridgeHTTPS {
     }
 
     static func decodeResponse(_ data: Data) throws -> Data {
+        if data.isEmpty { throw SLBridgeProblem.unavailable }
         guard data.count <= maximumReply, let end = data.range(of: Data("\r\n\r\n".utf8)),
               end.lowerBound <= 2_048,
               let front = String(data: data[..<end.lowerBound], encoding: .ascii)
@@ -56,7 +57,17 @@ enum SLBridgeHTTPS {
 
     static func fetch(_ pair: SLBridgePair) async throws -> Data {
         _ = try pair.checked()
-        return try await fetchTLS(pair)
+        return try await retryingConnection { try await fetchTLS(pair) }
+    }
+
+    // A new connection can use the route Tailscale established during the first GET.
+    static func retryingConnection(_ request: () async throws -> Data) async throws -> Data {
+        do {
+            return try await request()
+        } catch SLBridgeProblem.timeout, SLBridgeProblem.unavailable {
+            try await Task.sleep(nanoseconds: 750_000_000)
+            return try await request()
+        }
     }
 
     #if DEBUG && os(macOS)
@@ -123,8 +134,11 @@ enum SLBridgeHTTPS {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 2_048) { [weak self] reply, _, finished, err in
                 guard let self, self.resulting == nil else { return }
                 if let reply { self.bytes.append(reply) }
-                if self.bytes.count > maximumReply || err != nil {
+                if self.bytes.count > maximumReply {
                     self.finish(.failure(SLBridgeProblem.http))
+                } else if let err {
+                    if case .tls = err { self.finish(.failure(SLBridgeProblem.invalidTLS)) }
+                    else { self.finish(.failure(SLBridgeProblem.unavailable)) }
                 } else if finished { self.finish(Result { try SLBridgeHTTPS.decodeResponse(self.bytes) }) }
                 else { self.receive() }
             }

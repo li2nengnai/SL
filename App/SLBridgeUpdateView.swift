@@ -92,8 +92,10 @@ final class SLBridgeUpdateState: ObservableObject {
                 case .old: message = "电脑给的是旧版本。"
                 case .conflicting: message = "电脑给了同版本号但不同的内容。"
                 case .disk: message = "无法保存经过验证的更新。"
-                case .format, .http: message = "电脑响应不符合此版 SL 的更新格式。"
-                default: message = "暂时连不上电脑。请确认电脑开机、Tailscale 连接后重试。"
+                case .http: message = "电脑没有返回完整的更新响应。请检查电脑端的 SL 服务。"
+                case .format: message = "更新内容不符合此版 SL 的格式或版本要求。"
+                case .timeout, .unavailable: message = "重试后仍连不上电脑。请确认电脑已唤醒，且两端 Tailscale 在线。"
+                default: message = error is DecodingError ? "无法读取电脑返回的更新内容。" : "未能完成电脑更新。"
                 }
                 report(message + " 未应用更新，保留上一版。")
             }
@@ -167,7 +169,7 @@ struct SLBridgeUpdateView: View {
                     Button("取消读取") { cancelRead(showNotice: true) }
                 }
                 if store.isChecking {
-                    ProgressView("正在连接电脑").accessibilityIdentifier("sl-bridge-checking")
+                    ProgressView("正在连接电脑，断线时会自动重试一次").accessibilityIdentifier("sl-bridge-checking")
                     Button("取消") { store.cancel() }.accessibilityIdentifier("sl-bridge-cancel")
                 }
                 if let message = store.status {

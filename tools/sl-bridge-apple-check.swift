@@ -45,6 +45,26 @@ struct SLBridgeAppleCheck {
             Data("HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(b.count)\r\nConnection: close\r\n\(tail)\r\n".utf8) + b
         }
         guard try SLBridgeHTTPS.decodeResponse(response()) == b else { throw SLBridgeProblem.http }
+        var calls = 0
+        let recovered = try await SLBridgeHTTPS.retryingConnection {
+            calls += 1
+            if calls == 1 { return try SLBridgeHTTPS.decodeResponse(Data()) }
+            return try SLBridgeHTTPS.decodeResponse(response())
+        }
+        guard recovered == b, calls == 2 else { throw SLBridgeProblem.http }
+        for failure in [SLBridgeProblem.invalidTLS, .http, .timeout, .unavailable] {
+            calls = 0
+            do {
+                _ = try await SLBridgeHTTPS.retryingConnection {
+                    calls += 1
+                    throw failure
+                }
+                throw SLBridgeProblem.disk
+            } catch let error as SLBridgeProblem {
+                let expected = failure == .timeout || failure == .unavailable ? 2 : 1
+                guard error == failure, calls == expected else { throw SLBridgeProblem.http }
+            }
+        }
         try mustFail { _ = try SLBridgeHTTPS.decodeResponse(response("302 Found","application/json","Location: https://example.invalid/\r\n")) }
         try mustFail { _ = try SLBridgeHTTPS.decodeResponse(response("200 OK","text/html")) }
         try mustFail { _ = try SLBridgeHTTPS.decodeResponse(response("200 OK","application/json","Content-Length: \(b.count)\r\n")) }
