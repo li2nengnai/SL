@@ -1,0 +1,167 @@
+import Foundation
+import ImageIO
+import Network
+import Security
+import SwiftUI
+import UniformTypeIdentifiers
+
+private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
+    enum Event: Sendable { case connected, frame(CGImage), ended(String) }
+
+    private static let maxBytes = 512 * 1024
+    private static let ack = Data("[\"ack\"]".utf8)
+    private let queue = DispatchQueue(label: "SL.PrivateRemoteViewer.WSS")
+    private let connection: NWConnection
+    private let callback: @Sendable (Event) -> Void
+    // All mutable socket state is owned by queue.
+    private var ended = false
+    private var connected = false
+    private var pendingFrame = false
+    private var started = DispatchTime.now()
+    private var lastFrame = DispatchTime.now()
+
+    init(_ pair: SLPrivateRemotePair, endpoint: URL, callback: @escaping @Sendable (Event) -> Void) {
+        self.callback = callback
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
+            complete(pair.validates(sec_trust_copy_ref(trust).takeRetainedValue()))
+        }, queue)
+        let websocket = NWProtocolWebSocket.Options()
+        websocket.autoReplyPing = true
+        websocket.maximumMessageSize = Self.maxBytes
+        websocket.setSubprotocols(["sl.remote.view.v1"])
+        let settings = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        settings.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
+        connection = NWConnection(to: .url(endpoint), using: settings)
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self, !self.ended else { return }
+            self.started = .now()
+            self.lastFrame = self.started
+            self.connection.stateUpdateHandler = { [weak self] state in
+                guard let self, !self.ended else { return }
+                switch state {
+                case .ready:
+                    guard !self.connected else { return }
+                    self.connected = true
+                    self.callback(.connected)
+                    self.receive()
+                case .failed(let error):
+                    if case .tls = error { self.finish("电脑证书不匹配或已失效，连接已关闭。") }
+                    else { self.finish("未连上电脑。请检查 Tailscale 和电脑是否已开启查看。") }
+                case .cancelled:
+                    self.finish("连接已关闭。")
+                default: break
+                }
+            }
+            self.connection.start(queue: self.queue)
+            self.checkTime()
+        }
+    }
+
+    func stop() { queue.async { self.finish("已断开。") } }
+
+    private func checkTime() {
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, !self.ended else { return }
+            let now = DispatchTime.now()
+            if now >= self.started + 3_600 { self.finish("这次查看已到时限，可手动再连接。") }
+            else if now >= self.lastFrame + 12 {
+                self.finish(self.connected ? "电脑画面已停止，连接已关闭。" : "没有连接到电脑，请检查电脑端后重试。")
+            } else { self.checkTime() }
+        }
+    }
+
+    private func receive() {
+        connection.receiveMessage { [weak self] data, context, complete, error in
+            guard let self, !self.ended else { return }
+            guard error == nil, complete,
+                  let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
+                    as? NWProtocolWebSocket.Metadata, meta.opcode == .binary,
+                  let data, (4...Self.maxBytes).contains(data.count), let image = Self.decode(data)
+            else { self.finish("画面传输已结束。"); return }
+            self.lastFrame = .now()
+            self.pendingFrame = true
+            self.callback(.frame(image))
+        }
+    }
+
+    func displayed() {
+        queue.async { [weak self] in
+            guard let self, !self.ended, self.pendingFrame else { return }
+            self.pendingFrame = false
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let context = NWConnection.ContentContext(identifier: "view-ack", metadata: [meta])
+            self.connection.send(content: Self.ack, contentContext: context, isComplete: true,
+                                 completion: .contentProcessed { [weak self] error in
+                guard let self, !self.ended else { return }
+                if error == nil { self.receive() } else { self.finish("电脑连接中断。") }
+            })
+        }
+    }
+
+    private func finish(_ text: String) {
+        guard !ended else { return }
+        ended = true
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        callback(.ended(text))
+    }
+
+    private static func decode(_ data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+              CGImageSourceGetCount(source) == 1, CGImageSourceGetStatus(source) == .statusComplete,
+              let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = p[kCGImagePropertyPixelWidth] as? Int, let height = p[kCGImagePropertyPixelHeight] as? Int,
+              (1...1_600).contains(width), (1...1_600).contains(height), width * height <= 1_440_000
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+}
+
+@MainActor
+final class SLPrivateRemoteViewerModel: ObservableObject {
+    @Published private(set) var image: CGImage?
+    @Published private(set) var running = false
+    @Published private(set) var status = ""
+    private var generation: UUID?
+    private var socket: SLPrivateRemoteViewerSocket?
+
+    func connect(_ profile: SLPrivateRemotePair) {
+        guard !running, let url = profile.endpoint else { return }
+        let id = UUID()
+        generation = id
+        running = true
+        status = "正在核对电脑"
+        let next = SLPrivateRemoteViewerSocket(profile, endpoint: url) { [weak self] event in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == id else { return }
+                switch event {
+                case .connected:
+                    self.status = "已核对，等待画面"
+                case .frame(let frame):
+                    self.image = frame
+                    if self.status != "已连接 · 仅查看" { self.status = "已连接 · 仅查看" }
+                    self.socket?.displayed()
+                case .ended(let reason):
+                    self.disconnect(reason)
+                }
+            }
+        }
+        socket = next
+        next.start()
+    }
+
+    func disconnect(_ reason: String = "") {
+        generation = nil
+        image = nil
+        socket?.stop()
+        socket = nil
+        running = false
+        status = reason
+    }
+}

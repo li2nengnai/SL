@@ -92,7 +92,8 @@ final class SLExperienceUITests: XCTestCase {
         remote.tap()
         XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
         let status = visible(app, "sl-remote-native-unavailable")
-        XCTAssertTrue(status.label.contains("App 内暂不能连接"))
+        XCTAssertTrue(status.label.contains("尚未核对电脑"))
+        XCTAssertFalse(app.buttons["sl-private-view-connect"].exists)
         XCTAssertFalse(app.buttons["sl-remote-preview-connect"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["sl-remote-preview-canvas"].exists)
         XCTAssertEqual(app.state, .runningForeground)
@@ -114,6 +115,35 @@ final class SLExperienceUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
         app.buttons["sl-remote-native-close"].tap()
         XCTAssertFalse(app.navigationBars["远程电脑"].exists)
+    }
+
+    @MainActor
+    func testPrivateRemoteInvalidPairDoesNotSaveOrEnableConnection() {
+        continueAfterFailure = false
+        let fixture = UUID()
+        var app = open(fixture: fixture)
+        visible(app, "library").tap()
+        visible(app, "tool-remote-desktop").tap()
+        visible(app, "sl-private-view-pair").tap()
+        let data = visible(app, "sl-private-view-pair-text")
+        data.tap()
+        data.typeText("{}")
+        let code = visible(app, "sl-private-view-pair-code")
+        code.tap()
+        code.typeText("123456abcdef")
+        visible(app, "sl-private-view-save").tap()
+        let message = visible(app, "sl-private-view-message")
+        XCTAssertTrue(message.label.contains("没有保存"))
+        XCTAssertFalse(app.buttons["sl-private-view-connect"].exists)
+        visible(app, "sl-private-view-cancel").tap()
+        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").label.contains("尚未核对"))
+        app.terminate()
+        app = open(fixture: fixture)
+        visible(app, "library").tap()
+        visible(app, "tool-remote-desktop").tap()
+        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").label.contains("尚未核对"))
+        XCTAssertFalse(app.buttons["sl-private-view-connect"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["sl-private-view-image"].exists)
     }
 
     @MainActor

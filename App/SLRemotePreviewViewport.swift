@@ -16,12 +16,12 @@ struct SLRemotePreviewViewport: Equatable {
         self.center = center
     }
 
-    func frame(in area: CGSize) -> CGRect {
-        sizedFrame(in: area, at: CGPoint(x: area.width / 2, y: area.height / 2))
+    func frame(in area: CGSize, source: CGSize = SLRemotePreviewViewport.sourceSize) -> CGRect {
+        sizedFrame(in: area, source: source, at: CGPoint(x: area.width / 2, y: area.height / 2))
     }
 
-    func scaled(to scale: CGFloat, at anchor: CGPoint, in area: CGSize) -> Self {
-        let before = frame(in: area)
+    func scaled(to scale: CGFloat, at anchor: CGPoint, in area: CGSize, source: CGSize = SLRemotePreviewViewport.sourceSize) -> Self {
+        let before = frame(in: area, source: source)
         guard before.width > 0, before.height > 0, scale.isFinite,
               anchor.x.isFinite, anchor.y.isFinite else { return self }
         let focused = CGPoint(
@@ -29,14 +29,14 @@ struct SLRemotePreviewViewport: Equatable {
             y: Self.limit((anchor.y - before.minY) / before.height, 0, 1)
         )
         var next = Self(zoom: Self.limit(scale, Self.minimum, Self.maximum), center: focused)
-        let after = next.sizedFrame(in: area, at: anchor)
+        let after = next.sizedFrame(in: area, source: source, at: anchor)
         next.center = Self.focus(of: after, in: area)
         return next
     }
 
-    func panned(by offset: CGSize, in area: CGSize) -> Self {
+    func panned(by offset: CGSize, in area: CGSize, source: CGSize = SLRemotePreviewViewport.sourceSize) -> Self {
         guard offset.width.isFinite, offset.height.isFinite else { return self }
-        let current = frame(in: area)
+        let current = frame(in: area, source: source)
         guard current.width > 0, current.height > 0 else { return self }
         let x = Self.origin(area.width, current.width, at: current.minX + offset.width)
         let y = Self.origin(area.height, current.height, at: current.minY + offset.height)
@@ -44,9 +44,10 @@ struct SLRemotePreviewViewport: Equatable {
         return Self(zoom: zoom, center: Self.focus(of: nextFrame, in: area))
     }
 
-    private func sizedFrame(in area: CGSize, at anchor: CGPoint) -> CGRect {
+    private func sizedFrame(in area: CGSize, source: CGSize, at anchor: CGPoint) -> CGRect {
         guard area.width.isFinite, area.height.isFinite, area.width > 0, area.height > 0 else { return .zero }
-        let original = Self.sourceSize
+        let original = source
+        guard original.width.isFinite, original.height.isFinite, original.width > 0, original.height > 0 else { return .zero }
         let fit = min(area.width / original.width, area.height / original.height)
         let width = original.width * fit * zoom
         let height = original.height * fit * zoom

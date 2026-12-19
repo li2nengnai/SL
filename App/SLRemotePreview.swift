@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Nothing opens a browser or reads a pairing from this connection-gated screen.
+/// Native private viewing is distinct from the explicitly offline zoom demonstration.
 struct SLRemoteDesktopEntry: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showsPreview = false
@@ -14,13 +14,7 @@ struct SLRemoteDesktopEntry: View {
                         .frame(width: 58, height: 58)
                         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
                         .accessibilityHidden(true)
-                    Text("App 内暂不能连接")
-                        .font(.title2.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("sl-remote-native-unavailable")
-                    Text("电脑还没有可在 SL 内安全打开的远程地址。已有的浏览器远控没有更改。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    if !showsPreview { SLPrivateRemotePanel() }
                     #if DEBUG && targetEnvironment(simulator)
                     if let profile = SLPrivateRemoteFixtureProfile.fromTestEnvironment() {
                         SLPrivateRemoteFixturePane(profile: profile)
