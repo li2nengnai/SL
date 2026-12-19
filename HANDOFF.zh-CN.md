@@ -1,6 +1,12 @@
 # SL 项目交接提示词
 
-## 最新接手点（交接给 Codex）· Build 25 已真机跑通，待重构远程页面视觉与操作逻辑
+## 最新接手点 · Build 25 之后的远程界面候选
+
+在 `.local/SL-space-polish` 的 `antigravity/sl-remote-inline-polish` 分支继续。基线 `3cad669` 的功能与真机 Build 25（`6bef63d`）相同。界面候选 `455159c` 仅在本地，未推送、未合入、未生成新 IPA。切勿把 Build 25 的 18 项模拟器结果当成本次验收。
+
+先读开发指南顶部。保留当前主屏幕原地展开、切后台保持、18756 常驻服务和已有配对。实况点顶部标题换源，底栏切换操控、单次右键、滚轮、键盘、缩放和横屏。全屏向系统请求横屏，仅此窗口生效。下一步需用 Xcode 验证编译、横竖屏进退和键盘，再在开启「按钮形状」的 iPhone 15 Pro 上验收。不要启动第二份服务或让用户重新配对。
+
+## 历史接手点 · Build 25 已真机跑通，待重构远程页面视觉与操作逻辑
 
 - **工作树与分支**：`E:\AI\AI_Storage\01_Projects\跨Agent\SL\.local\SL-space-polish`，分支 `antigravity/sl-remote-inline-polish`（基于 `codex/sl-window-picker` 的 `6258ab6`，已推至私有仓库 `li2nengnai/SL`，未合 `main`，未打 tag/Release）。
 - **最新功能提交**：`6bef63ddf4b1415abe771a7ab23697612ae46452`（[Run 50502463541](https://github.com/li2nengnai/SL/actions/runs/50502463541) Build 25，arm64 构建 + iPhone 15 Pro 模拟器 18/18 UI 测试 + `check_ipa.py` + `sl_device.prepare` 全部通过；IPA 已放桌面 `SL-Build25-b2ca8fe3012d.ipa` 并 Taildrop 推往 iPhone，历史归档在 `build/run-50502463541`）。

@@ -1,5 +1,15 @@
 # SL 接手开发指南
 
+## Build 25 后的远程控件候选 · 455159c
+
+同一工作树与分支。主屏幕和单窗口共用 App/SLRemoteConsole.swift。连接成功后收起待机胶囊，顶部标题菜单切换来源。大画面保留进入前的缩放位置，退出横屏回到原画布。App/SL.swift 仅注册方向代理，App/SLRemoteOrientation.swift 向当前窗口请求系统旋转，其他页面仍使用竖屏。系统拒绝旋转时保留竖屏全屏的退出操作。没有修改 project.yml、网络协议、配对、服务、学习数据或媒体。
+
+轻点与双击发给电脑。右键仅对下一次点中图像生效，空白区域不发点击。通常双指缩放、放大后单指平移。滚轮模式下上下滑动或点箭头滚动。键盘收起保留草稿，超过 512 字会提示分段。仅查看模式隐藏键盘、右键和滚轮。开启系统按钮形状时，次级按钮使用单层轮廓。
+
+Windows 离线预览为 build/SL-Preview/index.html，点「查看主屏幕」可查看合成布局，build/proof/remote-buttons.png 仅模拟按钮轮廓。旧预览适配源备份于 build/remote-before-3cad669。离线交互、结构检查、18 项合成远程测试和 9 项浏览器视口测试通过。新增原生用例及触点坐标检查尚未在 Apple 环境执行。未测试真实 18756 操作或延迟。
+
+在授权的隔离 Mac 模拟器跑 tools/experience-apple-check.sh，验证缩放还原、滚轮与仅查看互斥、右键复位、键盘、横屏和后台恢复。再实机检查灵动岛、安全区、按钮形状、输入法、首页组件和资料库两个入口，分别测试主屏幕与单窗口。需回看本轮之前的状态可从 3cad669 单独检出，勿重置或强推当前分支。
+
 ## Build 25 真机联通与交接 Codex 待修事项 · antigravity/sl-remote-inline-polish
 
 基于 `codex/sl-window-picker`（`6258ab6`）的分支 `antigravity/sl-remote-inline-polish` 已推进至功能提交 `6bef63d`（已推私有仓库 `li2nengnai/SL`，未合 `main`），完成 2 次私有 GitHub Actions 构建与 iPhone 15 Pro 模拟器全量验收：
