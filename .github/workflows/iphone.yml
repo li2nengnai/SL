@@ -1,15 +1,8 @@
 name: SL iPhone
 on:
-  workflow_dispatch:
-    inputs:
-      approved_head:
-        description: Exact reviewed private Build 8 checkout
-        type: string
-        required: true
-      approved_first_pack_sha:
-        description: SHA256 of the fixed existing signed bootstrap
-        type: string
-        required: true
+  push:
+    tags:
+      - sl-internal-build8-once-20261219-e7d4c25b
 permissions:
   contents: read
 concurrency:
@@ -18,22 +11,22 @@ concurrency:
 jobs:
   private_unsigned_build8:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.repository == 'li2nengnai/SL' &&
+      github.event_name == 'push' && github.repository == 'li2nengnai/SL' &&
       github.repository_id == '1501383691' && github.event.repository.private == true &&
-      github.ref == 'refs/heads/release/sl-private-native8-20261219-fbe2a018' &&
+      github.ref == 'refs/tags/sl-internal-build8-once-20261219-e7d4c25b' &&
+      github.event.ref == github.ref && github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.after == github.sha && github.event.created == true &&
+      github.event.deleted == false && github.event.forced == false &&
       github.actor == 'li2nengnai' && github.triggering_actor == 'li2nengnai' &&
-      github.run_attempt == '1' && inputs.approved_head == github.sha
+      github.run_attempt == '1'
     runs-on: macos-26
     timeout-minutes: 24
-    env:
-      APPROVED_HEAD: ${{ inputs.approved_head }}
-      APPROVED_FIRST_PACK_SHA: ${{ inputs.approved_first_pack_sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 2
       - name: Verify isolated native and existing pair experiences, then build unsigned IPA
         shell: bash
         run: bash tools/build_sl_private_native8_github.sh

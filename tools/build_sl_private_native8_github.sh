@@ -1,27 +1,41 @@
 #!/usr/bin/env bash
-# Only the approved private one-time Build 8 ref. No signing, releases, or credentials in output.
+# Only the approved owner's one-time private lightweight tag creation. No signing or releases.
 set -euo pipefail
 umask 077
 export LC_ALL=C TZ=UTC
 die() { printf '%s\n' "$*" >&2; exit 2; }
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || die 'Requires the standard Apple Silicon runner.'
-[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
+audited_parent='83a992666353b76e57e569aa0cae519c50c323a3'
+expected_ref='refs/tags/sl-internal-build8-once-20261219-e7d4c25b'
+APPROVED_FIRST_PACK_SHA='253d88f4a52e2983fe8a96dfcdb4325bf622eb244ccaa89e2e2420f62d6e264e'
+[[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == push &&
    "${GITHUB_REPOSITORY:-}" == li2nengnai/SL && "${GITHUB_REPOSITORY_ID:-}" == 1501383691 &&
-   "${GITHUB_REF:-}" == refs/heads/release/sl-private-native8-20261219-fbe2a018 &&
+   "${GITHUB_REF:-}" == "$expected_ref" && "${GITHUB_REF_TYPE:-}" == tag &&
    "${GITHUB_ACTOR:-}" == li2nengnai && "${GITHUB_TRIGGERING_ACTOR:-}" == li2nengnai &&
-   "${GITHUB_RUN_ATTEMPT:-}" == 1 ]] || die 'Unapproved private Build 8 invocation.'
-[[ "${APPROVED_HEAD:-}" =~ ^[a-f0-9]{40}$ &&
-   "${APPROVED_FIRST_PACK_SHA:-}" == 253d88f4a52e2983fe8a96dfcdb4325bf622eb244ccaa89e2e2420f62d6e264e &&
-   "$APPROVED_HEAD" == "${GITHUB_SHA:-}" && "${RUNNER_TEMP:-}" == /* && -d "$RUNNER_TEMP" ]] ||
+   "${GITHUB_RUN_ATTEMPT:-}" == 1 ]] || die 'Unapproved private Build 8 tag.'
+APPROVED_HEAD="${GITHUB_SHA:-}"
+[[ "$APPROVED_HEAD" =~ ^[a-f0-9]{40}$ && "${RUNNER_TEMP:-}" == /* && -d "$RUNNER_TEMP" ]] ||
   die 'Approved input not exact.'
 [[ "$(git rev-parse HEAD)" == "$APPROVED_HEAD" &&
-   -z "$(git --no-optional-locks status --porcelain=v1 --untracked-files=all)" ]] || die 'Checkout differs.'
-python3 -B - "$GITHUB_EVENT_PATH" <<'PY'
-import json,sys
-with open(sys.argv[1],encoding='utf-8') as f:
-    repo=json.load(f)['repository']
+   "$(git rev-parse --verify HEAD^)" == "$audited_parent" &&
+   "$(git show -s --format=%P HEAD)" == "$audited_parent" &&
+   -z "$(git --no-optional-locks status --porcelain=v1 --untracked-files=all)" ]] ||
+  die 'Checkout or the audited Build 8 source parent differs.'
+python3 -B - "$GITHUB_EVENT_PATH" "$expected_ref" "$APPROVED_HEAD" "$audited_parent" <<'PY'
+import json,subprocess,sys
+event_path,tag,commit,parent=sys.argv[1:]
+with open(event_path,encoding='utf-8') as f:
+    event=json.load(f)
+repo=event.get('repository',{})
 if repo.get('full_name')!='li2nengnai/SL' or repo.get('private') is not True or repo.get('id')!=1501383691:
     raise SystemExit('Private repository guard failed')
+if (event.get('ref')!=tag or event.get('before')!='0'*40 or event.get('after')!=commit
+        or event.get('created') is not True or event.get('deleted') is not False
+        or event.get('forced') is not False):
+    raise SystemExit('Only creation of this exact private lightweight tag is approved')
+changed=subprocess.check_output(['git','diff','--no-renames','--name-status','-z',parent,commit]).split(b'\0')
+if changed!=[b'M',b'.github/workflows/iphone.yml',b'M',b'tools/build_sl_private_native8_github.sh',b'']:
+    raise SystemExit('The Apple candidate differs outside the trigger-only authorization')
 PY
 
 for tool in node git xcrun xcodebuild; do command -v "$tool" >/dev/null || die "Missing required tool: $tool"; done
