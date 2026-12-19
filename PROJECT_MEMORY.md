@@ -1,5 +1,7 @@
 # SL 项目记忆
 
+2026-12-19 的空间打磨工作在 codex/sl-space-polish，App 源码 722bbf8，基于本地 2ddd685 原生只读远程候选。未合入、未发布、未签装。请先看[最新交接](HANDOFF.zh-CN.md)和[验证范围](DEVELOPMENT.zh-CN.md)。Windows 预览保持离线合成。下方为历史记录。
+
 用户确认手机可以看到 Windows 主屏，电脑勾选允许后可操控。初版窗口的手机画面回执约 100 到 300 毫秒，当时 Tailscale 直连约 33 毫秒。已按用户授权重启「SL 远程电脑」，启用 DXGI、手机跟手指针和慢网降画质。相同自动画质、每次采集后间隔 24 毫秒，本机 GDI 与 DXGI 采集加压缩中位数分别为 38.3 和 6.4 毫秒，不含网络和手机渲染。24 项 Python 测试和隔离回环测试通过。新版流畅度、外网切换和新资料库入口仍需独立验收。详见[开发指南](DEVELOPMENT.zh-CN.md)。
 
 2026-12-19 更新。独立工作树 `.local/SL-device-link` 接入了 Build 8 产品源码。本人真机已安装 Build 8 并成功从电脑更新。Windows 桌面「SL 开发助手」已验证私有 ZIP 与 IPA 得到同一份包，本人已确认 iPhone 收到 Taildrop 传送的 Build 8 IPA。同一 Wi-Fi 和外出网络未分别完成长期测试。iPhone 自动重试改动尚未编译或安装。当前交付方式见[开发指南](DEVELOPMENT.zh-CN.md)，下文内测 4 为历史记录。

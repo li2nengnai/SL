@@ -1,6 +1,14 @@
 # SL 项目交接提示词
 
-## 远程操控交接（先读）
+## 本轮接手点（2026-12-19）
+
+当前工作树为正式根目录下的 `.local/SL-space-polish`，本地分支 `codex/sl-space-polish`。先看此处的 git status 和 git log，再读[开发指南](DEVELOPMENT.zh-CN.md)。主工程仍由工作树内的 project.yml 定义。正式根目录 main 和其他人的工作树保持原样。
+
+基线是本地 integration/sl-private-remote-view-r2-20261219 的 2ddd685，包含原生远程只读候选。保留其页面、授权边界与合成演示。1559230 处理桌面占位与写入，adba9b5 调整设置和搜索，1b25c2c 隔离原生画布刷新，722bbf8 调整手势、随手记及函数实验室。均未合入 main，未上传、编译或签装。手机仍以已确认的 Build 8 为准。
+
+Windows 本轮预览在 build/SL-Preview/index.html。原 18751 继续读取正式根目录。已有布局保留，空桌面不能重新填默认组件。下一步是 Apple 隔离模拟器测试和本人真机验收。没有免费额度证据时不触发私库构建。
+
+## 浏览器远控旧交接（仅供追溯）
 
 请在 `E:\AI\AI_Storage\01_Projects\跨Agent\SL\.local\SL-device-link` 的 `codex/sl-device-link` 继续，先检查 `git status -sb` 和 `git log -3 --oneline`。正式根目录 main 保持原样。不要推送、打包、发版或更改配对、学习数据、云海。原 iPhone 是 iOS 26.7.1，已装 Build 8，原配对更新和 Taildrop 收件均由用户确认。远控走浏览器，内置资料库入口尚未经过 Xcode 编译。
 
