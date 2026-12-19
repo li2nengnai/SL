@@ -178,11 +178,11 @@ struct Mistakes: View {
         let items = model.errors.filter { query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) }
         List {
             if !items.isEmpty {
-                NavigationLink { Practice(fixed:items.map(\.id)) } label: {
+                NavigationLink { SLDetailLayout(key: "detail.mistakes.group", description: "按当前筛选重练错题。", icon: "arrow.clockwise") { Practice(fixed:items.map(\.id)) } } label: {
                     Label("重新练习这 \(items.count) 道题",systemImage:"arrow.clockwise").font(.headline)
                 }
                 ForEach(items) { q in
-                    NavigationLink { Practice(fixed:[q.id]) } label: {
+                    NavigationLink { SLDetailLayout(key: "detail.mistake." + String(q.id), description: "重练这一道错题。", icon: "arrow.clockwise") { Practice(fixed:[q.id]) } } label: {
                         VStack(alignment:.leading,spacing:8) {
                             Text(model.seed.subject(q.subject) + " · " + q.typeTitle).font(.caption).foregroundStyle(.secondary)
                             Text(q.text).lineLimit(3)

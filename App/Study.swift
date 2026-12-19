@@ -5,9 +5,10 @@ struct StudyView: View {
     @EnvironmentObject private var learning: Learning
     @Environment(\.dismiss) private var dismiss
     let start: String
+    @State private var composing = false
     var body: some View {
         NavigationStack {
-            StudyPage(route: start)
+            StudyPage(route: start, composing: $composing)
                 .toolbar {
                     ToolbarItem(placement:.topBarLeading) {
                         Button { dismiss() } label: { Label("返回空间",systemImage:"chevron.down") }
@@ -19,9 +20,10 @@ struct StudyView: View {
                                 NavigationLink(value:item.id) { Label(item.name,systemImage:item.icon) }
                             }
                         } label: { Image(systemName:"square.grid.2x2") }.accessibilityLabel("学习工具")
+                            .disabled(composing)
                     }
                 }
-                .navigationDestination(for: String.self) { route in StudyPage(route:route) }
+                .navigationDestination(for: String.self) { route in StudyPage(route: route, composing: $composing) }
         }
         .alert("学习记录", isPresented: Binding(get: { learning.storageError != nil }, set: { if !$0 { learning.storageError = nil } })) {
             Button("好") {}
@@ -33,22 +35,20 @@ struct StudyPage: View {
     let route: String
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
+    @Binding var composing: Bool
     var body: some View {
-        Group {
-            switch route {
-            case "/practice": Practice()
-            case "/flashcards": ReviewCards()
-            case "/mock-exam": Exams()
-            case "/history": History()
-            case "/wrong-book": Mistakes()
-            case "/knowledge": Knowledge()
-            case "/plan": Focus()
-            case "/policy": Schools()
-            case "/it-lab": BinaryLab()
-            case "/ai-tools": PromptLab()
-            case "/import-export": Backup()
-            case "/settings": StudySettings()
-            default: StudyIndex()
+        SLComposedPage(key: SLPageKey.study(route),
+                       titles: [.context: "页眉", .main: route == "/plan" ? "专注计时" : "本页工具", .actions: route == "/plan" ? "今日进度" : "快捷去处"], composing: $composing) { part in
+            switch part {
+            case .context:
+                SLRouteStrip(label: routeContext, icon: desk.data.tool(route)?.icon ?? "book")
+            case .main:
+                studyContent
+            case .actions:
+                if route == "/plan" { Focus(portion: .progress) } else {
+                    SLBoardLink(title: route == "/" ? "继续学习" : "学习总览",
+                                to: route == "/" ? landing : "/", icon: "arrow.up.right")
+                }
             }
         }
         .navigationTitle(desk.data.tool(route)?.name ?? "学习")
@@ -59,6 +59,47 @@ struct StudyPage: View {
             if ["/practice","/flashcards","/mock-exam","/knowledge"].contains(route) && learning.progress.lastTask != route {
                 learning.progress.lastTask = route
             }
+        }
+    }
+
+    private var landing: String {
+        let last = learning.progress.lastTask
+        return last == "/" || desk.data.tool(last) == nil ? "/practice" : last
+    }
+
+    private var routeContext: String {
+        switch route {
+        case "/practice": return "按自己的节奏练习。"
+        case "/flashcards": return "今天看见的，留给记忆一点时间。"
+        case "/mock-exam": return "计时、答题、交卷都在这里。"
+        case "/history": return "回看已经做过的练习和模考。"
+        case "/wrong-book": return "把错过的知识再捡起来。"
+        case "/knowledge": return "读笔记，翻章节，连回相关练习。"
+        case "/plan": return "给这一段时间一个清晰的目标。"
+        case "/policy": return "内置院校资料仅供参考。"
+        case "/it-lab": return "亲手试一遍，比只看更直观。"
+        case "/ai-tools": return "准备好问题，再带到你常用的 AI。"
+        case "/import-export": return "先检查，再导入或恢复。"
+        case "/settings": return "这里是你的学习偏好。"
+        default: return "从一个工具开始。"
+        }
+    }
+
+    @ViewBuilder private var studyContent: some View {
+        switch route {
+        case "/practice": Practice()
+        case "/flashcards": ReviewCards()
+        case "/mock-exam": Exams()
+        case "/history": History()
+        case "/wrong-book": Mistakes()
+        case "/knowledge": Knowledge()
+        case "/plan": Focus(portion: .timer)
+        case "/policy": Schools()
+        case "/it-lab": BinaryLab()
+        case "/ai-tools": PromptLab()
+        case "/import-export": Backup()
+        case "/settings": StudySettings()
+        default: StudyIndex()
         }
     }
 }

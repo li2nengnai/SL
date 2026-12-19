@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>SL · 原生体验预览</title>
+<link rel="stylesheet" href="preview.css">
+<script src="preview.js" defer></script>
+</head>
+<body>
+<main class="workspace">
+  <aside aria-label="预览工作台" class="side">
+    <p class="eyebrow">SL / Windows 本机预览</p>
+    <h1>随心变换，<br>自由生长。</h1>
+    <p class="description">看布局如何落位，以及专注倒计时如何在界面中延续。</p>
+    <p class="notice">浏览器交互预览，不是真机或模拟器。只用示例数据，不连接 GitHub，不写 SL 的学习记录。</p>
+    <div class="controls">
+      <label for="route">打开页面</label><select id="route"></select>
+      <label for="device">预览尺寸</label><select id="device"><option value="regular">393 × 852 · iPhone 15 Pro</option><option value="small">375 × 667 · 小屏</option></select>
+      <label class="toggle"><input id="night" type="checkbox"> 夜间</label>
+      <label class="toggle"><input id="large" type="checkbox"> 大字号</label>
+      <label class="toggle"><input id="motion" type="checkbox"> 减弱动效</label>
+      <label class="toggle"><input id="opaque" type="checkbox"> 降低透明度</label>
+    </div>
+  </aside>
+  <div class="stage">
+    <div class="stage-caption" aria-hidden="true"><span>预览 / <span id="resolution">393 × 852</span></span><span>仅本机</span></div>
+    <section id="phone" class="phone" aria-label="SL 手机尺寸预览器">
+      <div id="wall" class="wall" aria-hidden="true"></div>
+      <div class="safe-top">
+        <span class="sample-clock" aria-hidden="true">9:41</span>
+        <a class="island" href="#main-region" id="island" aria-label="灵动岛界面占位">
+          <span id="island-label"></span>
+        </a>
+        <span class="charge" aria-hidden="true">▰</span>
+      </div>
+      <nav aria-label="SL 页面" id="appnav">
+        <button id="back" class="glass icon" type="button" aria-label="返回首页">‹</button>
+        <p id="navname">学习空间</p>
+        <button id="begin-edit" class="glass edit" type="button">编排</button>
+      </nav>
+      <div id="editor" hidden></div>
+      <section id="regions" aria-label="页面组件"></section>
+      <div class="home-indicator" aria-hidden="true"></div>
+      <div id="speak" role="status" aria-live="polite" class="sr-only"></div>
+    </section>
+    <p class="stage-foot">预览中的灵动岛仅示意；实际位置和显示由 iOS 决定。</p>
+  </div>
+</main>
+</body>
+</html>

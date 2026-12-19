@@ -5,12 +5,17 @@ struct SLApp: App {
     @StateObject private var desk = Desk()
     @StateObject private var learning = Learning()
     @StateObject private var experienceUpdates = ExperienceUpdates()
+    @StateObject private var focusActivities = SLFocusActivities()
+    @StateObject private var layouts = SLPageLayouts()
     var body: some Scene {
         WindowGroup {
             Home()
+                .modifier(SLFocusLifecycle())
                 .environmentObject(desk)
                 .environmentObject(learning)
                 .environmentObject(experienceUpdates)
+                .environmentObject(focusActivities)
+                .environmentObject(layouts)
                 .preferredColorScheme(desk.data.appearance == 0 ? nil : desk.data.appearance == 1 ? .light : .dark)
                 .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
                 .tint(.primary)
@@ -24,6 +29,7 @@ enum Page: String, Identifiable {
 }
 
 struct Home: View {
+    @EnvironmentObject private var layouts: SLPageLayouts
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -41,13 +47,17 @@ struct Home: View {
 
     private var active: Space { desk.data.active }
     private var main: Tool { desk.data.tool(active.primary) ?? Tool.builtins[0] }
-    private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
+    private var motion: Animation? { SLMotion.settle(reduced: reduce) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            canvas
-            footer
+        SLComposedPage(key: SLPageKey.home(active.id),
+                       titles: [.context: "空间抬头", .main: "桌面组件", .actions: "主操作"],
+                       toolbarButton: false) { part in
+            switch part {
+            case .context: header
+            case .main: canvas
+            case .actions: footer
+            }
         }
         .padding(.horizontal, 21)
         .padding(.top, 12)
@@ -126,11 +136,15 @@ struct Home: View {
                 }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
                 Spacer(minLength: 8)
                 Button { page = .recent } label: {
-                    Image(systemName: "clock.arrow.circlepath").frame(width: 46, height: 46)
-                }.accessibilityLabel("最近")
+                    Image(systemName: "clock.arrow.circlepath").frame(width: 46, height: 46).slGlass(Circle(), interactive: true)
+                }.accessibilityLabel("最近").padding(.trailing, 8)
                 Button { page = .options } label: {
-                    Image(systemName: "slider.horizontal.3").frame(width: 44, height: 46)
+                    Image(systemName: "slider.horizontal.3").frame(width: 46, height: 46).slGlass(Circle(), interactive: true)
                 }.accessibilityLabel("空间设置").accessibilityIdentifier("options")
+                    .contextMenu {
+                        Button("编排当前页面", systemImage: "rectangle.3.group") { layouts.requestedEditor = SLPageKey.home(active.id) }
+                        Button("摆放桌面组件", systemImage: "rectangle.grid.2x2", action: beginEdit)
+                    }
             }
         }
         .buttonStyle(.plain)
@@ -164,7 +178,7 @@ struct Home: View {
                         pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
                     }
                 }
-            }.id(active.id).transition(.opacity)
+            }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(.opacity)
         }
     }
 
@@ -182,15 +196,19 @@ struct Home: View {
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("move-" + item.id)
-                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global).onChanged { value in
+                    .accessibilityAction(named: Text("向左移动")) { nudge(pin.id, dx: -20, dy: 0, in: size, width: w, height: h) }
+                    .accessibilityAction(named: Text("向右移动")) { nudge(pin.id, dx: 20, dy: 0, in: size, width: w, height: h) }
+                    .accessibilityAction(named: Text("向上移动")) { nudge(pin.id, dx: 0, dy: -20, in: size, width: w, height: h) }
+                    .accessibilityAction(named: Text("向下移动")) { nudge(pin.id, dx: 0, dy: 20, in: size, width: w, height: h) }
+                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("sl-home-grid")).onChanged { value in
                         drag = pin.id
                         translation = value.translation
                     }.onEnded { value in
                         guard let index = active.pins.firstIndex(where: { $0.id == pin.id }) else { return }
                         var pins = active.pins
                         var moved = pins.remove(at: index)
-                        moved.x = max(0, min(size.width-w, x + value.translation.width)) / size.width
-                        moved.y = max(0, min(size.height-h, y + value.translation.height)) / size.height
+                        moved.x = snapped(x + value.translation.width, extent: size.width, item: w)
+                        moved.y = snapped(y + value.translation.height, extent: size.height, item: h)
                         pins.append(moved)
                         withAnimation(motion) {
                             desk.data.active.pins = pins
@@ -236,12 +254,31 @@ struct Home: View {
         .offset(x: x + delta.width, y: y + delta.height)
     }
 
+    private func snapped(_ coordinate: CGFloat, extent: CGFloat, item: CGFloat) -> Double {
+        guard extent > 0, coordinate.isFinite else { return 0 }
+        let limit = max(0, extent - item)
+        let clamped = max(0, min(limit, coordinate))
+        let guide = (clamped / 20).rounded() * 20
+        let target = abs(guide - clamped) <= 7 ? max(0, min(limit, guide)) : clamped
+        return Double(target / extent)
+    }
+
+    private func nudge(_ id: String, dx: CGFloat, dy: CGFloat, in size: CGSize, width: CGFloat, height: CGFloat) {
+        guard editing, let index = active.pins.firstIndex(where: { $0.id == id }) else { return }
+        let pin = active.pins[index]
+        let x = min(pin.x * size.width, max(0, size.width - width))
+        let y = min(pin.y * size.height, max(0, size.height - height))
+        withAnimation(motion) {
+            desk.data.active.pins[index].x = snapped(x + dx, extent: size.width, item: width)
+            desk.data.active.pins[index].y = snapped(y + dy, extent: size.height, item: height)
+        }
+    }
     private var footer: some View {
         VStack(spacing: 14) {
             if editing {
                 Text("拖动摆放，右下角切换大小")
                     .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
+                    .slGlass(Capsule(), interactive: true)
             } else if active.resume, let last = active.recent.first, last != main.id,
                       let item = desk.data.tool(last), item.kind != .space {
                 Button { launch(item) } label: {
@@ -250,7 +287,7 @@ struct Home: View {
                         Text("继续 · " + item.name).lineLimit(1)
                         Image(systemName: "chevron.right").font(.caption2.bold())
                     }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
-                        .background(.regularMaterial, in: Capsule())
+                        .slGlass(Capsule(), interactive: true)
                 }.buttonStyle(SoftPress()).accessibilityIdentifier("resume")
             }
             HStack(spacing: 12) {
@@ -269,8 +306,7 @@ struct Home: View {
                 Button { page = editing ? .add : .library } label: {
                     Image(systemName: editing ? "plus" : "square.grid.2x2")
                         .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
-                        .background(.regularMaterial, in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.35)))
+                        .slGlass(Circle(), interactive: true)
                 }.accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
             }.buttonStyle(SoftPress()).shadow(color: .black.opacity(0.12),radius: 14,y: 5)
         }.frame(maxWidth: .infinity).padding(.top, 14)
@@ -325,6 +361,6 @@ struct SoftPress: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduce ? 0.954 : 1)
             .opacity(configuration.isPressed ? 0.78 : 1)
-            .animation(reduce ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .animation(SLMotion.press(reduced: reduce), value: configuration.isPressed)
     }
 }

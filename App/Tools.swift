@@ -5,7 +5,6 @@ struct PinFace: View {
     let item: Tool
     let size: Int
     @State private var photo: UIImage?
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     var body: some View {
         Group {
             if item.kind == .photo, let photo {
@@ -33,9 +32,8 @@ struct PinFace: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == 0 ? .center : .leading)
-        .background(opaque ? AnyShapeStyle(Color(uiColor: .secondarySystemBackground)) : AnyShapeStyle(.thinMaterial))
         .clipShape(RoundedRectangle(cornerRadius: size == 2 ? 26 : 25, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).strokeBorder(.primary.opacity(0.08)))
+        .slGlass(RoundedRectangle(cornerRadius: size == 2 ? 26 : 25, style: .continuous), interactive: item.kind != .photo)
         .task(id: item.date) {
             if item.kind == .photo { photo = UIImage(contentsOfFile: Desk.photo(item.id).path) }
         }
@@ -73,6 +71,7 @@ struct ToolEditor: View {
     @State private var failed = false
     @State private var confirmDelete = false
     @FocusState private var focus: Bool
+    @State private var composing = false
     private var saved: Bool { desk.data.items.contains { $0.id == item.id } }
     private var valid: Bool {
         if item.kind == .memo { return !item.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -86,6 +85,7 @@ struct ToolEditor: View {
     }
 
     var body: some View {
+        SLDetailLayout(key: "detail.tool-editor." + item.kind.rawValue, description: "保存前只有你能看见编辑内容。", icon: item.icon, composing: $composing) {
         Group {
             if item.kind == .memo {
                 VStack(spacing: 12) {
@@ -140,16 +140,18 @@ struct ToolEditor: View {
                 }
             }
         }
+        }
         .navigationTitle(item.kind == .memo ? "随手记" : "编辑工具")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存", action: save).disabled(!valid).accessibilityIdentifier("save-tool")
+                Button("保存", action: save).disabled(composing || !valid).accessibilityIdentifier("save-tool")
             }
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
         }
         .interactiveDismissDisabled(valid && item.kind == .memo)
         .onAppear { focus = item.kind == .memo && item.value.isEmpty }
+        .onChange(of: composing) { _, editing in if editing { focus = false } }
         .task(id: selection) {
             guard let selection else { return }
             guard let bytes = try? await selection.loadTransferable(type: Data.self),
@@ -160,6 +162,7 @@ struct ToolEditor: View {
         .alert("无法存储照片，请重新选择。", isPresented: $failed) { Button("好") {} }
         .confirmationDialog("从所有空间删除这个项目？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
+                guard !composing else { return }
                 desk.data.remove(item.id)
                 if item.kind == .photo { try? FileManager.default.removeItem(at: Desk.photo(item.id)) }
                 dismiss()
@@ -174,6 +177,7 @@ struct ToolEditor: View {
     }
 
     private func save() {
+        guard !composing else { return }
         if item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             item.name = String(item.value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(18))
         }
@@ -200,6 +204,7 @@ struct GraphLab: View {
     private var slope: Double { wave ? cos(point) : point }
     var body: some View {
         NavigationStack {
+            SLDetailLayout(key: "lab.graph", description: "拖动切点，观察斜率。", icon: "waveform.path.ecg") {
             VStack(alignment: .leading, spacing: 24) {
                 Picker("函数", selection: $wave) {
                     Text("y = x² / 2").tag(false)
@@ -238,7 +243,8 @@ struct GraphLab: View {
                     Text("斜率 " + String(format:"%.2f", slope)).foregroundStyle(.teal)
                 }.font(.title3.monospacedDigit().bold())
                 Slider(value: $point, in: -2.2...2.2).tint(.teal).accessibilityLabel("移动切点")
-            }.padding(24).navigationTitle("函数实验室").toolbar {
+            }.padding(24)
+            }.navigationTitle("函数实验室").toolbar {
                 Button("完成") { dismiss() }
             }
         }

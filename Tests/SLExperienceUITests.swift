@@ -1,0 +1,119 @@
+import XCTest
+
+final class SLExperienceUITests: XCTestCase {
+    @MainActor
+    private func open(_ path: String? = nil, fixture: UUID) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["SL_EXPERIENCE_UI_FIXTURE"] = fixture.uuidString
+        if let path { app.launchEnvironment["SL_CHECK_PATH"] = path }
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    @discardableResult
+    private func visible(_ app: XCUIApplication, _ id: String,
+                         file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let element = app.descendants(matching: .any)[id].firstMatch
+        XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing \(id)", file: file, line: line)
+        return element
+    }
+
+    @MainActor
+    func testAllStudyPagesHaveLiveLayoutEntry() {
+        let fixture = UUID()
+        let paths = ["/", "/practice", "/flashcards", "/mock-exam", "/history",
+                     "/wrong-book", "/knowledge", "/plan", "/policy", "/it-lab",
+                     "/ai-tools", "/import-export", "/settings"]
+        for path in paths {
+            let app = open(path, fixture: fixture)
+            visible(app, "page-layout-start").tap()
+            visible(app, "layout-select-main")
+            visible(app, "layout-select-context")
+            visible(app, "layout-select-actions")
+            visible(app, "page-layout-cancel").tap()
+            XCTAssertFalse(app.descendants(matching: .any)["layout-select-main"].exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testLibraryDragSizeUndoRelaunchAndPageIsolation() {
+        let fixture = UUID()
+        var app = open(fixture: fixture)
+        visible(app, "options").tap()
+        visible(app, "home-layout-start").tap()
+        visible(app, "page-layout-cancel").tap()
+        visible(app, "library").tap()
+        visible(app, "page-layout-start").tap()
+        let action = visible(app, "layout-select-actions")
+        let center = action.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.12, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -80)))
+        XCTAssertLessThan(visible(app, "layout-select-actions").frame.minY,
+                          visible(app, "layout-select-main").frame.minY)
+        visible(app, "layout-size").tap()
+        app.buttons["适中"].tap()
+        visible(app, "page-layout-save").tap()
+        app.terminate()
+        app = open(fixture: fixture)
+        visible(app, "library").tap()
+        visible(app, "page-layout-start").tap()
+        XCTAssertLessThan(visible(app, "layout-select-actions").frame.minY,
+                          visible(app, "layout-select-main").frame.minY)
+        visible(app, "layout-select-actions").tap()
+        visible(app, "layout-move-up").tap()
+        visible(app, "layout-undo").tap()
+        XCTAssertGreaterThan(visible(app, "layout-select-actions").frame.minY,
+                             visible(app, "layout-select-context").frame.minY)
+        visible(app, "page-layout-cancel").tap()
+        app.terminate()
+
+        app = open("/knowledge", fixture: fixture)
+        visible(app, "page-layout-start").tap()
+        XCTAssertGreaterThan(visible(app, "layout-select-actions").frame.minY,
+                             visible(app, "layout-select-main").frame.minY)
+        visible(app, "page-layout-cancel").tap()
+    }
+
+    @MainActor
+    func testBusinessSaveAndTextFocusAreBlockedOnlyWhileComposing() {
+        let fixture = UUID()
+        let app = open(fixture: fixture)
+        visible(app, "library").tap()
+        visible(app, "tool-new").tap()
+        let editor = app.textViews["note-editor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        editor.tap()
+        editor.typeText("SL-layout-uncommitted")
+        XCTAssertTrue(visible(app, "save-tool").isEnabled)
+        let hadSoftwareKeyboard = app.keyboards.firstMatch.exists
+        visible(app, "page-layout-start").tap()
+        visible(app, "page-layout-cancel")
+        XCTAssertFalse(visible(app, "save-tool").isEnabled)
+        if hadSoftwareKeyboard {
+            let keyboardGone = NSPredicate(format: "exists == false")
+            expectation(for: keyboardGone, evaluatedWith: app.keyboards.firstMatch)
+            waitForExpectations(timeout: 5)
+        }
+        visible(app, "page-layout-cancel").tap()
+        XCTAssertTrue(visible(app, "save-tool").isEnabled)
+        XCTAssertTrue((editor.value as? String)?.contains("SL-layout-uncommitted") == true)
+        visible(app, "save-tool").tap()
+        XCTAssertTrue(visible(app, "resume").exists)
+    }
+
+    @MainActor
+    func testFocusPersistsInAppAndCanStopEvenWithoutLiveActivityAppearance() {
+        let fixture = UUID()
+        var app = open("/plan", fixture: fixture)
+        visible(app, "focus-start").tap()
+        visible(app, "focus-countdown")
+        app.terminate()
+        app = open("/plan", fixture: fixture)
+        visible(app, "focus-countdown")
+        visible(app, "focus-stop").tap()
+        visible(app, "focus-start")
+        XCTAssertFalse(app.descendants(matching: .any)["focus-countdown"].exists)
+    }
+}

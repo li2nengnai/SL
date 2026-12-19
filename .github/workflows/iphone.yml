@@ -3,28 +3,28 @@ on:
   workflow_dispatch:
     inputs:
       approved_head:
-        description: Exact Build 7 private release checkout
+        description: Exact reviewed private Build 8 checkout
         type: string
         required: true
       approved_first_pack_sha:
-        description: SHA256 of the exact already-signed compatibility bootstrap
+        description: SHA256 of the fixed existing signed bootstrap
         type: string
         required: true
 permissions:
   contents: read
 concurrency:
-  group: sl-build7-fixed-compatible-unsigned-private-once
+  group: sl-build8-native-private-unsigned-once
   cancel-in-progress: false
 jobs:
-  private_unsigned_build7:
+  private_unsigned_build8:
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'li2nengnai/SL' &&
       github.repository_id == '1501383691' && github.event.repository.private == true &&
-      github.ref == 'refs/heads/release/sl-private-pair7-20261218-8d03b25e' &&
+      github.ref == 'refs/heads/release/sl-private-native8-20261219-fbe2a018' &&
       github.actor == 'li2nengnai' && github.triggering_actor == 'li2nengnai' &&
       github.run_attempt == '1' && inputs.approved_head == github.sha
-    runs-on: macos-15
-    timeout-minutes: 18
+    runs-on: macos-26
+    timeout-minutes: 24
     env:
       APPROVED_HEAD: ${{ inputs.approved_head }}
       APPROVED_FIRST_PACK_SHA: ${{ inputs.approved_first_pack_sha }}
@@ -34,16 +34,16 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 1
-      - name: Test pair import, build and audit unsigned Build 7
+      - name: Verify isolated native and existing pair experiences, then build unsigned IPA
         shell: bash
-        run: bash tools/build_sl_private_bridge7_github.sh
-      - name: Keep only the private unsigned archive and hash
+        run: bash tools/build_sl_private_native8_github.sh
+      - name: Keep only the private IPA and SHA for one day
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: SL-Build7-private-unsigned
+          name: SL-Build8-private-unsigned
           path: |
-            ${{ runner.temp }}/sl-private-build7-approved-artifact/SL-ios-unsigned.ipa
-            ${{ runner.temp }}/sl-private-build7-approved-artifact/SL-ios-unsigned.ipa.sha256
+            ${{ runner.temp }}/sl-private-build8-approved-artifact/SL-ios-unsigned.ipa
+            ${{ runner.temp }}/sl-private-build8-approved-artifact/SL-ios-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 1
           compression-level: 0

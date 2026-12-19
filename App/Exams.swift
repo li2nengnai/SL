@@ -127,6 +127,7 @@ struct Report: View {
     let id: UUID
     var body: some View {
         if let paper = study.progress.exams.first(where: { $0.id == id }) {
+            SLDetailLayout(key: "detail.exam." + id.uuidString, description: "先看总览，再逐题复盘。", icon: "chart.bar.xaxis") {
             List {
                 Section {
                     Text(paper.title).foregroundStyle(.secondary)
@@ -157,6 +158,7 @@ struct Report: View {
                         }
                     }
                 }
+            }
             }.navigationTitle("模考报告")
         }
     }
@@ -178,6 +180,7 @@ struct History: View {
                 ForEach(study.progress.practice) { r in
                     if let q = study.question(r.question) {
                         NavigationLink {
+                            SLDetailLayout(key: "detail.answer." + String(q.id), description: "查看自己的答案和解析。", icon: "checklist") {
                             ScrollView {
                                 VStack(spacing:18) {
                                     AnswerForm(question:q,answer:.constant(r.response),locked:true)
@@ -189,8 +192,9 @@ struct History: View {
                                             study.progress.practice[i] = next
                                         }
                                     }
-                                    NavigationLink("再做一次") { Practice(fixed:[q.id]) }
+                                    NavigationLink("再做一次") { SLDetailLayout(key: "detail.repeat." + String(q.id), description: "重练这一道题。", icon: "arrow.clockwise") { Practice(fixed:[q.id]) } }
                                 }.padding(20)
+                            }
                             }.navigationTitle("答题详情")
                         } label: { row(q.text,r.label,r.date) }
                     }
