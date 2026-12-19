@@ -1,4 +1,4 @@
-"""Private Build 8 archive gate. The old Build 7 entry and its nested-code ban stay intact."""
+"""Verify SL releases with the focus Widget. Build 8 remains the default."""
 from __future__ import annotations
 
 import argparse
@@ -47,12 +47,12 @@ def bundle_members(members):
                 raise strict.AuditError("unexpected content or extension in PlugIns")
 
 
-def bundle_plists(main, widget, trust):
+def bundle_plists(main, widget, trust, build=BUILD):
     host, actual = content.base_info(main)
-    if (actual != BUILD or host.get("CFBundleShortVersionString") != "1.0.0"
+    if (actual != build or host.get("CFBundleShortVersionString") != "1.0.0"
             or host.get("NSSupportsLiveActivities") is not True
             or {k: v for k, v in host.items() if k.startswith("SLContent")} != trust[0]):
-        raise strict.AuditError("wrong Build 8 host, Live Activities entitlement flag, or trust config")
+        raise strict.AuditError("wrong host build, Live Activities flag, or trust config")
     try:
         extension = plistlib.loads(widget)
     except (ValueError, TypeError, plistlib.InvalidFileException, OverflowError) as exc:
@@ -61,7 +61,7 @@ def bundle_plists(main, widget, trust):
             or extension.get("CFBundleIdentifier") != content.BUNDLE_ID + ".focus"
             or extension.get("CFBundlePackageType") != "XPC!"
             or extension.get("CFBundleExecutable") != "SLFocusWidget"
-            or extension.get("CFBundleVersion") != str(BUILD)
+            or extension.get("CFBundleVersion") != str(build)
             or extension.get("CFBundleShortVersionString") != "1.0.0"
             or extension.get("CFBundleSupportedPlatforms") != ["iPhoneOS"]
             or extension.get("NSExtension") != {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}
@@ -77,7 +77,7 @@ def binary(name, stream):
         raise strict.AuditError("unexpected nested executable")
 
 
-def audit(path, trust):
+def audit(path, trust, build=BUILD):
     if not 22 <= path.stat().st_size < legacy.MAX_OUTPUT - 1024:
         raise strict.AuditError("unexpected private ZIP file length")
     with ZipFile(path) as archive:
@@ -107,16 +107,16 @@ def audit(path, trust):
                 raise strict.AuditError("unexpected Info.plist size")
         if WIDGET_PKG in archive.namelist() and archive.getinfo(WIDGET_PKG).file_size != 8:
             raise strict.AuditError("unexpected PkgInfo length")
-        bundle_plists(archive.read(strict.PLIST), archive.read(WIDGET_INFO), trust)
+        bundle_plists(archive.read(strict.PLIST), archive.read(WIDGET_INFO), trust, build)
     return strict.hash_file(path)
 
 
-def build_archive(app, output, trust):
+def build_archive(app, output, trust, *, build=BUILD):
     paths = strict.stage_files(app)
     bundle_members((name, False) for name, _ in paths)
-    main = content.merge_info(content.read_bytes(app / "Info.plist", MAX_PLIST), trust, BUILD)
+    main = content.merge_info(content.read_bytes(app / "Info.plist", MAX_PLIST), trust, build)
     widget = content.read_bytes(app / "PlugIns/SLFocusWidget.appex/Info.plist", MAX_PLIST)
-    bundle_plists(main, widget, trust)
+    bundle_plists(main, widget, trust, build)
     for name, path in paths:
         with path.open("rb") as stream:
             binary(name, stream)
@@ -134,12 +134,12 @@ def build_archive(app, output, trust):
                         shutil.copyfileobj(source, target, 1024 * 1024)
 
 
-def verified(ipa, trust, packet, openssl, expected=None):
-    digest = audit(ipa, trust)
+def verified(ipa, trust, packet, openssl, expected=None, *, build=BUILD):
+    digest = audit(ipa, trust, build)
     if expected is not None and digest != strict.valid_digest(expected):
-        raise strict.AuditError("approved Build 8 IPA hash mismatch")
-    if content.verify_ipa(ipa, trust, packet, BUILD, openssl) != legacy.EXPECTED_RELEASE:
-        raise strict.AuditError("original signed feed not verified against native Build 8")
+        raise strict.AuditError("approved IPA hash mismatch")
+    if content.verify_ipa(ipa, trust, packet, build, openssl) != legacy.EXPECTED_RELEASE:
+        raise strict.AuditError("original signed feed not verified against native app")
     return digest
 
 
@@ -152,26 +152,29 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--ipa", type=Path)
     parser.add_argument("--ipa-sha")
+    parser.add_argument("--build", type=int, default=BUILD)
     args = parser.parse_args()
+    if not BUILD <= args.build < 2**32:
+        parser.error("expected a build number from 8 to 4294967295")
     try:
         if args.action == "precheck":
             strict.guard_checkout(args.checkout, legacy.SOURCE, legacy.CONFIG)
         elif subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != strict.valid_checkout(args.checkout):
             raise strict.AuditError("wrong checkout")
         trust, packet = checked_source(legacy.SOURCE, legacy.CONFIG, args.openssl)
-        status = {"checkout": args.checkout, "build": BUILD, "widget": content.BUNDLE_ID + ".focus"}
+        status = {"checkout": args.checkout, "build": args.build, "widget": content.BUNDLE_ID + ".focus"}
         if args.action == "pack":
             if args.app is None or args.output is None or args.output.is_symlink() or args.output.exists():
                 raise strict.AuditError("new output directory and fresh native app required")
             with TemporaryDirectory(prefix="sl-build8-", dir=args.output.parent.resolve(strict=True)) as work:
                 stage = Path(work) / strict.IPA
-                build_archive(args.app, stage, trust)
-                digest = verified(stage, trust, packet, args.openssl)
+                build_archive(args.app, stage, trust, build=args.build)
+                digest = verified(stage, trust, packet, args.openssl, build=args.build)
                 args.output.mkdir(exist_ok=False)
                 dest = args.output / strict.IPA
                 with stage.open("rb") as src, dest.open("xb") as dst:
                     shutil.copyfileobj(src, dst)
-                if verified(dest, trust, packet, args.openssl, digest) != digest:
+                if verified(dest, trust, packet, args.openssl, digest, build=args.build) != digest:
                     raise strict.AuditError("staging/output digest mismatch")
                 content.write_new(args.output / (strict.IPA + ".sha256"),
                                   f"{digest}  {strict.IPA}\n".encode("ascii"))
@@ -179,10 +182,10 @@ def main():
         elif args.action == "verify":
             if args.ipa is None or args.ipa_sha is None:
                 raise strict.AuditError("both IPA and exact hash are required")
-            status["ipa_sha256"] = verified(args.ipa, trust, packet, args.openssl, args.ipa_sha)
+            status["ipa_sha256"] = verified(args.ipa, trust, packet, args.openssl, args.ipa_sha, build=args.build)
         print(json.dumps(status, sort_keys=True))
     except (strict.AuditError, content.ReleaseError, subprocess.SubprocessError, BadZipFile, OSError, ValueError) as exc:
-        parser.exit(1, f"Build 8 blocked: {exc}\n")
+        parser.exit(1, f"Build {args.build} blocked: {exc}\n")
     return 0
 
 

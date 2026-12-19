@@ -1,5 +1,7 @@
 # SL 项目记忆
 
+2026-12-19 更新。独立工作树 `.local/SL-device-link` 接入了 Build 8 产品源码。本人真机已安装 Build 8 并成功从电脑更新。Windows 桌面「SL 开发助手」已验证私有 ZIP 与 IPA 得到同一份包，本人已确认 iPhone 收到 Taildrop 传送的 Build 8 IPA。同一 Wi-Fi 和外出网络未分别完成长期测试。iPhone 自动重试改动尚未编译或安装。当前交付方式见[开发指南](DEVELOPMENT.zh-CN.md)，下文内测 4 为历史记录。
+
 SL 想让个人、学习和创作共用一个可以自由布置的空间。Sharkode 是质感参考。SL 拥有独立的页面和交互。用户指定使用 v5 亮色循环云海，名称为 SL。
 
 ## 工作目录

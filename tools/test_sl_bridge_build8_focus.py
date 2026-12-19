@@ -79,6 +79,23 @@ class FocusArchive(unittest.TestCase):
         with self.assertRaisesRegex(strict.AuditError, "configuration"):
             focus.checked_source(self.source, self.config, self.openssl, self.pins)
 
+    def test_transfer_checks_both_build_numbers_without_changing_build8_gate(self):
+        host = content.merge_info(plistlib.dumps({**self.host_plist, "CFBundleVersion": "9"}), self.trust, 9)
+        widget = plistlib.dumps({**self.widget_plist, "CFBundleVersion": "9"})
+        focus.bundle_plists(host, widget, self.trust, 9)
+        with self.assertRaises(strict.AuditError):
+            focus.bundle_plists(host, widget, self.trust)
+        with self.assertRaises(strict.AuditError):
+            focus.bundle_plists(host, plistlib.dumps(self.widget_plist), self.trust, 9)
+        self.host_plist["CFBundleVersion"] = self.widget_plist["CFBundleVersion"] = "9"
+        self.set_plists()
+        path = self.d / "next.ipa"
+        focus.build_archive(self.app, path, self.trust, build=9)
+        digest = focus.verified(path, self.trust, self.packet, self.openssl, build=9)
+        self.assertEqual(digest, strict.hash_file(path))
+        with self.assertRaises(strict.AuditError):
+            focus.verified(path, self.trust, self.packet, self.openssl)
+
     def test_bad_app_build_and_live_flag(self):
         self.host_plist["CFBundleVersion"] = "7"
         self.set_plists()
