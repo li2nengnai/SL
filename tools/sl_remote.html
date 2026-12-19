@@ -136,7 +136,7 @@ const view = $('view'), stage = $('stage'), img = $('screen'), input = document.
 const context = img.getContext('2d',{alpha:false})
 let decodeMs = 0, lastFrame = 0
 let socket, retry, attempts = 0, wanted = true, control = false, info
-let viewport, expanded = false, normalView, screenGesture
+let viewport, expanded = false, normalView, screenGesture, gesture
 const clamp = (v,min,max) => Math.max(min,Math.min(max,v))
 
 // Contain at 1×. All other scales and screen coordinates are measured against
@@ -218,10 +218,18 @@ function keyboard(open) {
   if (open) input.focus()
   else { input.blur(); input.value = '' }
 }
+function cancelInputGestures() {
+  const pointer = gesture?.initial.pointerId
+  screenGesture = gesture = null
+  const pad = $('pad')
+  if (pointer !== undefined && pad.hasPointerCapture(pointer)) pad.releasePointerCapture(pointer)
+}
 function update() {
   const ready = !stage.hidden
   updateViewportButtons()
-  control = ready && !!info.control
+  const nextControl = ready && !!info.control
+  if (nextControl !== control) cancelInputGestures()
+  control = nextControl
   document.body.classList.toggle('live',ready)
   for (const id of ['left','right','keyboard']) $(id).disabled = !control
   if (!control) keyboard(false)
@@ -260,7 +268,7 @@ function disconnect() {
   $('zoomLevel').textContent = '1×'
   $('notice').hidden = false
   img.width = 0
-  gesture = null
+  cancelInputGestures()
   update()
   $('power').textContent = '连接'
   $('notice').textContent = '点「连接」重新查看电脑'
@@ -290,6 +298,8 @@ function connect() {
       if (socket !== ws || id <= painted) return
       const resized = img.width !== bitmap.width || img.height !== bitmap.height
       if (resized) {
+        // The old contact was made against a different screen geometry.
+        cancelInputGestures()
         img.width = bitmap.width
         img.height = bitmap.height
       }
@@ -361,7 +371,7 @@ view.addEventListener('touchstart',e => {
   if (stage.hidden || !viewport) return
   const [a,b] = Array.from(e.touches)
   if (b) screenGesture = startPinch(a,b)
-  else if (a) screenGesture = startDrag(a,e.timeStamp,true)
+  else if (a) screenGesture = startDrag(a,e.timeStamp,control)
 },{passive:true})
 view.addEventListener('touchmove',e => {
   const g = screenGesture
@@ -388,7 +398,7 @@ view.addEventListener('touchend',e => {
   if (!g || !viewport || stage.hidden) return
   const [a,b] = Array.from(e.touches)
   screenGesture = b ? startPinch(a,b) : a ? startDrag(a,e.timeStamp,false) : null
-  if (a || g.pinch || g.dragged || !g.tappable) return
+  if (a || g.pinch || g.dragged || !g.tappable || !control) return
   const ended = touchByID(e.changedTouches,g.id)
   if (!ended || distance(g.start,ended) >= 7) return
   const r = stage.getBoundingClientRect()
@@ -397,7 +407,6 @@ view.addEventListener('touchend',e => {
     act(e.timeStamp-g.time>500 ? 'context' : 'tap',u,v)
 },{passive:true})
 view.addEventListener('touchcancel',() => screenGesture = null,{passive:true})
-let gesture
 $('pad').onpointerdown = e => {
   if (!control || !e.isPrimary) return
   $('pad').setPointerCapture(e.pointerId)

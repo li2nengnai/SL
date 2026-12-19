@@ -19,7 +19,11 @@ class ClassSet {
 }
 function node() {
   return { disabled:false,hidden:false,textContent:'',style:{setProperty(){}},
-    handlers:{},attrs:{},addEventListener(name,action){this.handlers[name]=action},
+    handlers:{},attrs:{},captures:new Set(),
+    setPointerCapture(id){this.captures.add(id)},
+    hasPointerCapture(id){return this.captures.has(id)},
+    releasePointerCapture(id){this.captures.delete(id)},
+    addEventListener(name,action){this.handlers[name]=action},
     setAttribute(name,value){this.attrs[name]=value},
     getAttribute(name){return this.attrs[name]},
     getBoundingClientRect(){return {left:14,top:58}}
@@ -58,12 +62,19 @@ function setup({width=365,normalHeight=218,bigHeight=575}={}) {
   const get=code=>vm.runInContext(code,globals)
   const fire=(type,touches,changedTouches=[],timeStamp=0)=>el.view.handlers[type]({touches,changedTouches,timeStamp})
   const touch=(id,x,y)=>({identifier:id,clientX:x+14,clientY:y+58})
+  const permission=control=>dummySocket.onmessage({data:JSON.stringify({
+    control,cursor:[.5,.5],route:'合成',quality:'auto'
+  })})
+  const picture=(w,h)=>dummySocket.onmessage({data:{size:3,slice(){return {w,h}}}})
   const listen=async(control=true,w=1440,h=810)=>{
-    await dummySocket.onmessage({data:JSON.stringify({control,cursor:[.5,.5],route:'合成',quality:'auto'})})
-    await dummySocket.onmessage({data:{size:3,slice(){return {w,h}}}})
+    await permission(control)
+    await picture(w,h)
     assert.equal(el.stage.hidden,false)
   }
-  return {el,sent,drawn,get,fire,touch,listen,layout:()=>observing(),
+  const pad=(stage,{id=23,x=200,y=250,time=0}={})=>el.pad['onpointer'+stage]({
+    isPrimary:true,pointerId:id,clientX:x,clientY:y,timeStamp:time,target:el.pad
+  })
+  return {el,sent,drawn,get,fire,touch,listen,permission,picture,pad,layout:()=>observing(),
     frame:()=>get('({...viewport})'), feeds:()=>sent.filter(([id])=>id==='tap'||id==='context')}
 }
 
@@ -169,4 +180,52 @@ test('view-only does not send input, disconnected controls reset; ACK still only
   assert.equal(s.el.expand.getAttribute('aria-pressed'),'false')
   assert.equal(s.el.zoomLevel.textContent,'1×')
   assert.equal(s.el.expand.disabled,true)
+})
+
+test('frame geometry change cannot release an old screen contact or a captured trackpad contact',async()=>{
+  const s=setup()
+  await s.listen(true,1440,810)
+  const a=s.touch(8,280,126)
+  s.fire('touchstart',[a],[],20); s.pad('down',{time:20})
+  assert.equal(s.el.pad.hasPointerCapture(23),true)
+  await s.picture(1280,960)
+  s.fire('touchend',[],[a],60); s.pad('move',{x:221,time:55}); s.pad('up',{time:60})
+  assert.deepEqual(s.sent,[['ack'],['ack']])
+  assert.equal(s.el.pad.hasPointerCapture(23),false)
+  // Another frame of the same dimensions does not invalidate a fresh contact.
+  const fresh=s.touch(8,181,108)
+  s.fire('touchstart',[fresh],[],100)
+  await s.picture(1280,960)
+  s.fire('touchend',[],[fresh],150)
+  assert.equal(s.feeds().length,1)
+})
+
+test('controls enabled during a contact do not promote viewing to clicking',async()=>{
+  const s=setup()
+  await s.listen(false)
+  const a=s.touch(8,180,108)
+  s.fire('touchstart',[a],[],20); s.pad('down',{time:21})
+  await s.permission(true)
+  s.fire('touchend',[],[a],60); s.pad('up',{time:61})
+  assert.deepEqual(s.sent,[['ack']])
+  s.fire('touchstart',[a],[],100); s.fire('touchend',[],[a],140)
+  assert.equal(s.feeds().length,1)
+})
+
+test('revoking and re-enabling control clears both old gestures; view-only enlargement still works',async()=>{
+  const s=setup()
+  await s.listen(true)
+  const a=s.touch(8,180,108), b=s.touch(8,200,129)
+  s.fire('touchstart',[a],[],20); s.pad('down',{time:21})
+  await s.permission(false)
+  assert.equal(s.el.pad.hasPointerCapture(23),false)
+  await s.permission(true)
+  s.fire('touchend',[],[a],60); s.pad('up',{time:61})
+  assert.deepEqual(s.sent,[['ack']])
+  await s.permission(false)
+  s.el.expand.onclick()
+  const f=s.frame()
+  s.fire('touchstart',[a],[],80); s.fire('touchmove',[b],[],100); s.fire('touchend',[],[b],130)
+  assert.ok(s.frame().x>f.x)
+  assert.deepEqual(s.sent,[['ack']])
 })
