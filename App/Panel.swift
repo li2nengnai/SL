@@ -266,8 +266,31 @@ struct Panel: View {
                     choose(item)
                 }
             } label: {
-                Label(item.name,systemImage:item.icon).lineLimit(2)
-                    .frame(maxWidth: .infinity,minHeight: rowHeight,alignment: .leading).contentShape(Rectangle())
+                if item.id == "remote-desktop" && mode != .add && mode != .primary {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.icon)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.name)
+                            Text("在系统浏览器打开")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, minHeight: max(rowHeight, 44), alignment: .leading)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .combine)
+                } else {
+                    Label(item.name,systemImage:item.icon).lineLimit(2)
+                        .frame(maxWidth: .infinity,minHeight: rowHeight,alignment: .leading).contentShape(Rectangle())
+                }
             }.buttonStyle(.plain).accessibilityIdentifier("tool-" + item.id)
             if mode == .primary {
                 if active.primary == item.id { Image(systemName: "checkmark") }

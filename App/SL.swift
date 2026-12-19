@@ -337,7 +337,11 @@ struct Home: View {
             if let url = item.url {
                 openURL(url) { success in
                     if success { desk.data.touch(item.id) }
-                    else { desk.problem = "打不开这个地址，请检查链接或快捷指令。" }
+                    else {
+                        desk.problem = item.id == "remote-desktop"
+                            ? "没能打开远程电脑。确认手机已连接 Tailscale，且电脑上的共享窗口已开启。"
+                            : "打不开这个地址，请检查链接或快捷指令。"
+                    }
                 }
             } else if item.id == "remote-desktop" {
                 desk.problem = "请先在设置的「电脑更新」中配对，再在电脑上开启共享。"

@@ -33,14 +33,20 @@ button:disabled{opacity:.47}
 #screen{width:100%;height:100%;display:block}
 #pointer{position:absolute;width:17px;height:22px;stroke:#13181b;fill:white;filter:drop-shadow(0 1px 2px #0009)}
 #notice{padding:20px;text-align:center;color:var(--muted);line-height:1.7}
-nav{min-height:44px;color:var(--muted);font-size:14px}
-nav button{background:transparent;padding:0;width:44px;border:0}
-#expand{width:auto;padding:0 10px;background:var(--surface)}
+nav{display:grid;gap:5px;color:var(--muted);font-size:13px}
+.viewport-controls,.view-options{display:flex;align-items:center;gap:5px;min-width:0}
+.viewport-controls button{min-width:44px;min-height:44px;height:44px;padding:0 9px;border-radius:12px}
+#expand{margin-left:auto;padding:0 14px;color:var(--mint)}
+#zoomLevel{font-variant-numeric:tabular-nums;text-align:center;min-width:37px;color:inherit}
+#zoomDown,#zoomUp{font-size:21px;font-weight:500;padding:0}
+#mode{color:var(--mint)}
+.view-options{justify-content:space-between}
+.view-options select{height:44px}
 @media(orientation:portrait){
-  main.expanded #view{aspect-ratio:auto;max-height:none;flex:1}
+  main.expanded #view{aspect-ratio:auto;max-height:none;flex:1;min-height:70px}
   main.expanded #pad{display:none}
 }
-#mode{color:var(--mint)}
+button:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
 select{padding:0 10px;height:44px}
 #pad{flex:1;min-height:96px;display:flex;position:relative;touch-action:none;border-radius:24px;border:1px solid #ffffff1f;
   background:radial-gradient(circle,#d9fbff1c 1px,transparent 1.4px) center/17px 17px,linear-gradient(130deg,#282f32,#1c2023)}
@@ -56,14 +62,18 @@ footer button{flex:1;height:56px;border-radius:19px;background:linear-gradient(#
 input{flex:1;min-width:0;font-size:16px;user-select:text;-webkit-user-select:text}
 @media(max-height:690px){main{gap:6px}header{padding:0}footer button{height:46px}}
 @media(orientation:landscape) and (max-height:600px){
-  main{display:grid;grid-template-columns:minmax(0,1fr) 150px;grid-template-rows:auto auto 1fr auto;gap:6px}
+  main{display:grid;grid-template-columns:minmax(0,1fr) minmax(152px,24%);grid-template-rows:auto auto minmax(0,1fr) auto;gap:6px}
   #view{grid-area:1/1/5/2;aspect-ratio:auto;max-height:none}
   header,nav,footer{gap:4px;padding:0}
-  header>svg,strong,#reset svg,footer svg,#scroll{display:none}
+  header>svg,strong,footer svg,#scroll{display:none}
   #status{margin:0;font-size:11px}
-  #power,select,nav{padding:0 3px;font-size:12px}
-  nav{gap:2px;white-space:nowrap}
-  #reset{display:none}#expand{padding:0 5px}select{max-width:72px}
+  #power,select,nav{font-size:12px}
+  #power,select{padding:0 5px}
+  .viewport-controls{display:grid;grid-template-columns:44px minmax(30px,1fr) 44px;gap:4px}
+  #zoomDown{grid-area:1/1}#zoomLevel{grid-area:1/2;min-width:0}#zoomUp{grid-area:1/3}
+  #reset{grid-area:2/1}#expand{grid-area:2/2/3/4;width:100%;padding:0 4px}
+  .view-options{gap:2px}#quality{max-width:82px}
+  main.expanded #pad{display:none}
   #pad{min-height:48px}#track svg{display:none}#track{font-size:12px;padding:0 8px}
   footer button{height:44px;padding:0;font-size:13px}
   #keyboard{flex:1}
@@ -86,16 +96,23 @@ body.typing #keys{position:static;padding:0}
 <div><strong>我的电脑</strong><small id="status" role="status">连接中</small></div>
 <button id="power">取消</button>
 </header>
-<section id="view" aria-label="电脑屏幕，双指缩放，放大后拖动画面">
+<section id="view" aria-label="电脑屏幕。双指缩放，放大后单指拖动画面。">
 <div id="notice">正在连接电脑…</div>
 <div id="stage" hidden><canvas id="screen" aria-label="电脑主屏幕"></canvas>
 <svg id="pointer" viewBox="0 0 17 22"><path d="M1 1l15 12-7 .5L6 20Z"/></svg></div>
 </section>
-<nav>
+<nav aria-label="画面设置">
+<div class="viewport-controls">
+<button type="button" id="reset" aria-label="适屏并回中" disabled>适屏</button>
+<button type="button" id="zoomDown" aria-label="缩小画面" disabled>−</button>
+<output id="zoomLevel" aria-label="画面缩放比例" aria-live="off">1×</output>
+<button type="button" id="zoomUp" aria-label="放大画面" disabled>+</button>
+<button type="button" id="expand" aria-pressed="false" disabled>大画面</button>
+</div>
+<div class="view-options">
 <span id="mode">等待连接</span>
-<button id="expand" aria-pressed="false">放大</button>
-<button id="reset" aria-label="画面复位"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
 <select id="quality" aria-label="画质"><option value="auto">自动画质</option><option value="light">省流</option><option value="detail">高清</option></select>
+</div>
 </nav>
 <div id="pad">
 <div id="track"><svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6l3 3-3 3"/></svg><span id="hint">触控板</span></div>
@@ -119,36 +136,79 @@ const view = $('view'), stage = $('stage'), img = $('screen'), input = document.
 const context = img.getContext('2d',{alpha:false})
 let decodeMs = 0, lastFrame = 0
 let socket, retry, attempts = 0, wanted = true, control = false, info
-let zoom = 1, x = 0, y = 0, width, height
+let viewport, expanded = false, normalView, screenGesture
 const clamp = (v,min,max) => Math.max(min,Math.min(max,v))
 
-function layout() {
+// Contain at 1×. All other scales and screen coordinates are measured against
+// that fitted rectangle, never against the decoded JPEG pixels or a CSS transition.
+const maxZoom = 5
+const fitRatio = (w,h,sw,sh) => Math.min(w/sw,h/sh)
+function screenFrame(w,h,sw,sh,scale,u=.5,v=.5,ax=w/2,ay=h/2) {
+  if (Math.min(w,h,sw,sh) <= 0) return
+  const zoom = clamp(scale,1,maxZoom), fit = fitRatio(w,h,sw,sh)
+  const width = sw*fit*zoom, height = sh*fit*zoom
+  const pos = (max,length,anchor,point) => length <= max ? (max-length)/2 : clamp(anchor-point*length,max-length,0)
+  return {w,h,width,height,x:pos(w,width,ax,u),y:pos(h,height,ay,v),zoom}
+}
+function viewAnchor(frame, x=frame.w/2, y=frame.h/2) {
+  return [clamp((x-frame.x)/frame.width,0,1),clamp((y-frame.y)/frame.height,0,1)]
+}
+function setViewport(scale,u=.5,v=.5,ax,ay) {
   if (stage.hidden) return
   const w = view.clientWidth, h = view.clientHeight
-  const ratio = img.width / img.height
-  width = Math.min(w,h*ratio)*zoom
-  height = width/ratio
-  x = width <= w ? (w-width)/2 : clamp(x,w-width,0)
-  y = height <= h ? (h-height)/2 : clamp(y,h-height,0)
+  const next = screenFrame(w,h,img.width,img.height,scale,u,v,ax,ay)
+  if (!next) return
+  viewport = next
+  const {x,y,width,height,zoom} = next
   Object.assign(stage.style,{left:x+'px',top:y+'px',width:width+'px',height:height+'px'})
+  const label = String(+(Math.round(zoom*10)/10).toFixed(1))+'×'
+  if ($('zoomLevel').textContent !== label) $('zoomLevel').textContent = label
+  updateViewportButtons()
+}
+function updateViewportButtons() {
+  const ready = !stage.hidden && !!viewport
+  $('expand').disabled = !ready
+  $('reset').disabled = !ready || viewport.zoom <= 1
+  $('zoomDown').disabled = !ready || viewport.zoom <= 1
+  $('zoomUp').disabled = !ready || viewport.zoom >= maxZoom
+}
+function layout() {
+  if (stage.hidden) return
+  const previous = viewport
+  setViewport(previous?.zoom ?? 1,...(previous ? viewAnchor(previous) : [.5,.5]))
+}
+function zoomStep(direction) {
+  if (!viewport || stage.hidden) return
+  screenGesture = null
+  const step = direction > 0 ? 1.35 : 1/1.35
+  const next = viewport.zoom*step
+  setViewport(next < 1.05 ? 1 : next,...viewAnchor(viewport))
 }
 function expand(on) {
-  const u = stage.hidden ? .5 : (view.clientWidth/2-x)/width
-  const v = stage.hidden ? .5 : (view.clientHeight/2-y)/height
+  if (on && !viewport) return
+  screenGesture = null
+  if (on) normalView = { zoom:viewport.zoom, anchor:viewAnchor(viewport) }
+  expanded = on
   view.closest('main').classList.toggle('expanded',on)
-  $('expand').textContent = on ? '还原' : '放大'
+  $('expand').textContent = on ? '退出大画面' : '大画面'
   $('expand').setAttribute('aria-pressed',String(on))
-  zoom = on ? 2 : 1
-  layout()
-  if (on) {
-    x = view.clientWidth/2-u*width
-    y = view.clientHeight/2-v*height
-    layout()
+  if (stage.hidden) { viewport = normalView = null; return }
+  if (!on) {
+    const restore = normalView
+    normalView = null
+    setViewport(restore?.zoom ?? 1,...(restore?.anchor ?? [.5,.5]))
+    return
   }
+  const w = view.clientWidth, h = view.clientHeight
+  const fit = fitRatio(w,h,img.width,img.height)
+  const scale = clamp(h/(img.height*fit),1.35,2.2)
+  setViewport(Math.max(normalView.zoom,scale),...normalView.anchor)
 }
-$('expand').onclick = () => expand($('expand').getAttribute('aria-pressed') !== 'true')
-$('reset').onclick = () => expand(false)
-new ResizeObserver(layout).observe(view)
+$('expand').onclick = () => expand(!expanded)
+$('reset').onclick = () => { screenGesture = null; setViewport(1) }
+$('zoomDown').onclick = () => zoomStep(-1)
+$('zoomUp').onclick = () => zoomStep(1)
+new ResizeObserver(() => { screenGesture = null; layout() }).observe(view)
 window.visualViewport?.addEventListener('resize',() => {
   document.body.style.setProperty('--keyboard-height',visualViewport.height+'px')
 })
@@ -160,7 +220,7 @@ function keyboard(open) {
 }
 function update() {
   const ready = !stage.hidden
-  $('expand').disabled = !ready
+  updateViewportButtons()
   control = ready && !!info.control
   document.body.classList.toggle('live',ready)
   for (const id of ['left','right','keyboard']) $(id).disabled = !control
@@ -197,6 +257,7 @@ function disconnect() {
   old?.close()
   stage.hidden = true
   expand(false)
+  $('zoomLevel').textContent = '1×'
   $('notice').hidden = false
   img.width = 0
   gesture = null
@@ -283,47 +344,59 @@ document.querySelector('form').onsubmit = e => {
   input.focus()
 }
 
-// Keep the same screen point under the centre of a pinch.
+// Keep the source point under the pinch centre. After a pinch, a remaining
+// finger can keep dragging but can never be reinterpreted as a remote tap.
 const distance = (a,b) => Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)
-let start, pinch, last, startTime
-view.ontouchstart = e => {
-  if (stage.hidden) return
-  startTime = e.timeStamp
-  const [a,b] = e.touches
-  start = last = a
-  pinch = null
-  if (b) {
+const midpoint = (a,b,rect) => [(a.clientX+b.clientX)/2-rect.left,(a.clientY+b.clientY)/2-rect.top]
+const touchByID = (list,id) => Array.from(list).find(t => t.identifier === id)
+function startDrag(a,time,tappable) {
+  return {id:a.identifier,start:a,last:a,time,tappable,dragged:false}
+}
+function startPinch(a,b) {
+  const rect = view.getBoundingClientRect()
+  const [x,y] = midpoint(a,b,rect)
+  return {pinch:[a.identifier,b.identifier],distance:Math.max(1,distance(a,b)),zoom:viewport.zoom,at:viewAnchor(viewport,x,y)}
+}
+view.addEventListener('touchstart',e => {
+  if (stage.hidden || !viewport) return
+  const [a,b] = Array.from(e.touches)
+  if (b) screenGesture = startPinch(a,b)
+  else if (a) screenGesture = startDrag(a,e.timeStamp,true)
+},{passive:true})
+view.addEventListener('touchmove',e => {
+  const g = screenGesture
+  if (!g || !viewport || stage.hidden) return
+  if (g.pinch) {
+    const a = touchByID(e.touches,g.pinch[0]), b = touchByID(e.touches,g.pinch[1])
+    if (!a || !b) return
     const rect = view.getBoundingClientRect()
-    const left = rect.left, top = rect.top
-    pinch = {left,top,d:distance(a,b),zoom,u:((a.clientX+b.clientX)/2-left-x)/width,
-             v:((a.clientY+b.clientY)/2-top-y)/height}
-    start = null
+    const [x,y] = midpoint(a,b,rect)
+    setViewport(g.zoom*distance(a,b)/g.distance,...g.at,x,y)
+    return
   }
-}
-view.ontouchmove = e => {
-  const [a,b] = e.touches, p = pinch
-  if (p && b) {
-    const scale = clamp(p.zoom*distance(a,b)/p.d,1,5)
-    x = (a.clientX+b.clientX)/2-p.left-p.u*width*scale/zoom
-    y = (a.clientY+b.clientY)/2-p.top-p.v*height*scale/zoom
-    zoom = scale
-  } else if (start) {
-    x += a.clientX-last.clientX
-    y += a.clientY-last.clientY
-    last = a
-  }
-  layout()
-}
-view.ontouchend = e => {
-  const a = e.changedTouches[0]
-  if (!stage.hidden && start && distance(start,a)<7) {
-    const r = stage.getBoundingClientRect()
-    const u = (a.clientX-r.left)/width, v = (a.clientY-r.top)/height
-    if (u>=0 && u<=1 && v>=0 && v<=1)
-      act(e.timeStamp-startTime>500 ? 'context' : 'tap',u,v)
-  }
-  pinch = start = null
-}
+  const a = touchByID(e.touches,g.id)
+  if (!a) return
+  if (!g.dragged && distance(g.start,a) < 7) return
+  g.dragged = true
+  const dx = a.clientX-g.last.clientX, dy = a.clientY-g.last.clientY
+  g.last = a
+  const {w,h,zoom} = viewport
+  setViewport(zoom,...viewAnchor(viewport),w/2+dx,h/2+dy)
+},{passive:true})
+view.addEventListener('touchend',e => {
+  const g = screenGesture
+  if (!g || !viewport || stage.hidden) return
+  const [a,b] = Array.from(e.touches)
+  screenGesture = b ? startPinch(a,b) : a ? startDrag(a,e.timeStamp,false) : null
+  if (a || g.pinch || g.dragged || !g.tappable) return
+  const ended = touchByID(e.changedTouches,g.id)
+  if (!ended || distance(g.start,ended) >= 7) return
+  const r = stage.getBoundingClientRect()
+  const u = (ended.clientX-r.left)/viewport.width, v = (ended.clientY-r.top)/viewport.height
+  if (u>=0 && u<=1 && v>=0 && v<=1)
+    act(e.timeStamp-g.time>500 ? 'context' : 'tap',u,v)
+},{passive:true})
+view.addEventListener('touchcancel',() => screenGesture = null,{passive:true})
 let gesture
 $('pad').onpointerdown = e => {
   if (!control || !e.isPrimary) return

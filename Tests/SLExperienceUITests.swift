@@ -21,6 +21,19 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteDesktopLibraryEntryLabelsExternalBrowserWithoutOpening() {
+        let app = open(fixture: UUID())
+        visible(app, "library").tap()
+        let entry = app.buttons["tool-remote-desktop"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 8))
+        XCTAssertTrue(entry.label.contains("远程电脑"))
+        XCTAssertTrue(entry.label.contains("在系统浏览器打开")
+                      || entry.staticTexts["在系统浏览器打开"].exists)
+        XCTAssertTrue(entry.isHittable)
+        // Do not touch a real saved pairing or open a browser during this test.
+    }
+
+    @MainActor
     func testAllStudyPagesHaveLiveLayoutEntry() {
         let fixture = UUID()
         let paths = ["/", "/practice", "/flashcards", "/mock-exam", "/history",
