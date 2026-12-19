@@ -84,7 +84,9 @@ final class SLExperienceUITests: XCTestCase {
         var app = open(fixture: fixture)
         XCTAssertFalse(app.buttons["pin-remote-desktop"].exists)
         visible(app, "pin-learn").tap()
-        visible(app, "pin-/flashcards")
+        visible(app, "pin-/flashcards").tap()
+        visible(app, "close-study").tap()
+        XCTAssertTrue(visible(app, "pin-/flashcards").exists)
         visible(app, "library").tap()
         visible(app, "pin-toggle-remote-desktop").tap()
         visible(app, "done").tap()
@@ -107,6 +109,14 @@ final class SLExperienceUITests: XCTestCase {
         let restored = visible(app, "pin-remote-desktop").frame
         XCTAssertEqual(restored.minX, saved.minX, accuracy: 4)
         XCTAssertEqual(restored.minY, saved.minY, accuracy: 4)
+        visible(app, "pin-remote-desktop").tap()
+        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").exists)
+        visible(app, "sl-remote-device").tap()
+        visible(app, "sl-remote-device-close").tap()
+        visible(app, "sl-remote-native-close").tap()
+        let collapsed = visible(app, "pin-remote-desktop").frame
+        XCTAssertEqual(collapsed.minX, restored.minX, accuracy: 4)
+        XCTAssertEqual(collapsed.minY, restored.minY, accuracy: 4)
     }
 
     @MainActor

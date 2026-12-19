@@ -41,6 +41,7 @@ struct Home: View {
     @State private var editing = false
     @State private var homePinArea = CGSize.zero
     @State private var remotePreview = false
+    @State private var homeTool: Tool?
     @State private var layoutBeforeEdit: Space?
     @State private var blocked = false
     @ScaledMetric private var headerSize = 36.0
@@ -63,7 +64,7 @@ struct Home: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background {
-            Sky(active: page == nil && editor == nil && study == nil && !remotePreview && !editing,
+            Sky(active: homeTool == nil && page == nil && editor == nil && study == nil && !remotePreview && !editing,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -81,7 +82,23 @@ struct Home: View {
             .presentationCornerRadius(32)
         }
         .sheet(item: $editor) { item in
-            NavigationStack { ToolEditor(item: item) }.presentationDragIndicator(.visible)
+            NavigationStack { ToolEditor(item: item) }
+                .presentationDetents(item.kind == .memo ? [.medium, .large] : [.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(32)
+        }
+        .sheet(item: $homeTool) { item in
+            Group {
+                if item.id == Tool.remoteDesktopID {
+                    SLRemoteDesktopEntry()
+                } else {
+                    StudyView(start: item.value)
+                        .interactiveDismissDisabled()
+                }
+            }
+            .presentationDetents([.fraction(0.84), .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(34)
         }
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
@@ -226,7 +243,7 @@ struct Home: View {
                         commitPin(moved, in: size)
                     })
             } else {
-                Button { launch(item) } label: {
+                Button { launch(item, fromHome: true) } label: {
                     PinFace(item: item, size: pin.size).frame(width: w, height: h).contentShape(Rectangle())
                 }.buttonStyle(SoftPress()).accessibilityLabel(item.name).accessibilityIdentifier("pin-" + item.id)
                     .contextMenu {
@@ -292,7 +309,7 @@ struct Home: View {
                     }
                     if active.resume, let last = active.recent.first, last != main.id,
                        let item = desk.data.tool(last), item.kind != .space {
-                        Button { launch(item) } label: {
+                        Button { launch(item, fromHome: true) } label: {
                             Label("继续 · " + item.name, systemImage: "arrow.uturn.forward").lineLimit(1)
                                 .padding(.horizontal, 16).frame(height: 44).slGlass(Capsule(), interactive: true)
                         }.accessibilityIdentifier("resume")
@@ -306,7 +323,7 @@ struct Home: View {
             HStack(spacing: 12) {
                 Button {
                     if editing { page = .primary }
-                    else { launch(main) }
+                    else { launch(main, fromHome: true) }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: editing ? "slider.horizontal.3" : main.icon)
@@ -351,7 +368,11 @@ struct Home: View {
     private func afterPanel() {
         if let item = pending { pending = nil; launch(item) }
     }
-    private func launch(_ item: Tool) {
+    private func launch(_ item: Tool, fromHome: Bool = false) {
+        if fromHome && (item.id == Tool.remoteDesktopID || item.kind == .study) {
+            homeTool = item
+            return
+        }
         if item.id == Tool.remoteDesktopID {
             remotePreview = true
             return

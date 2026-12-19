@@ -14,43 +14,38 @@ struct SLRemoteDesktopEntry: View {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: large ? 7 : 16) {
-                            if !large {
-                                Image(systemName: "display")
-                                    .font(.system(size: 27, weight: .medium))
-                                    .frame(width: 58, height: 58)
-                                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
-                                    .accessibilityHidden(true)
-                            }
                             if !showsPreview {
                                 SLPrivateRemotePanel(viewer: viewer, large: large, apertureHeight:
                                     SLPrivateRemoteViewingLayout.apertureHeight(available: available.size.height,
-                                        large: large, accessibility: typeSize.isAccessibilitySize))
+                                        large: large, accessibility: typeSize.isAccessibilitySize),
+                                    landingHeight: available.size.height, example: { showsPreview = true })
                             }
                             #if DEBUG && targetEnvironment(simulator)
                             if !viewer.running, let profile = SLPrivateRemoteFixtureProfile.fromTestEnvironment() {
                                 SLPrivateRemoteFixturePane(profile: profile)
                             }
                             #endif
-                            if !viewer.running { offlineExample }
                         }
                         .id("sl-remote-entry-top")
-                        .padding(large ? 0 : 20)
-                        .background {
-                            if !large {
-                                RoundedRectangle(cornerRadius: 24).fill(Color(uiColor: .secondarySystemBackground))
-                            }
-                        }
-                        .padding(.horizontal, large ? 10 : 16)
-                        .padding(.vertical, large ? 5 : 16)
+                        .padding(.horizontal, large ? 10 : 22)
+                        .padding(.vertical, large ? 5 : 12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .onChange(of: large) { _, _ in scroll.scrollTo("sl-remote-entry-top", anchor: .top) }
                 }
             }
+            .background(Color.paper.ignoresSafeArea())
             .navigationTitle(large ? "仅查看" : "远程电脑")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !viewer.running {
+                        Text("SL").font(.system(size: 29, weight: .bold, design: .serif)).italic()
+                            .accessibilityHidden(true)
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     if viewer.running && viewer.image != nil {
                         Button(large ? "退出大画面" : "大画面") {
@@ -71,26 +66,6 @@ struct SLRemoteDesktopEntry: View {
             }
             .onChange(of: viewer.running) { _, now in if !now { large = false } }
             .fullScreenCover(isPresented: $showsPreview) { SLRemotePreview() }
-        }
-    }
-
-    private var offlineExample: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Divider()
-            Button {
-                showsPreview = true
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("体验缩放", systemImage: "viewfinder")
-                        .font(.subheadline.weight(.semibold))
-                    Text("只看离线示例，不连接电脑")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("sl-remote-native-example")
         }
     }
 }
