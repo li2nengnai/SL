@@ -21,6 +21,37 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testNoteUndoDiscardAndDirectGraphGesture() {
+        continueAfterFailure = false
+        let app = open(fixture: UUID())
+        visible(app, "main-action").tap()
+        let note = visible(app, "note-editor")
+        note.tap()
+        note.typeText("SL-123")
+        app.buttons["清空"].tap()
+        app.buttons["撤销清空"].tap()
+        XCTAssertEqual(note.value as? String, "SL-123")
+        app.buttons["取消"].firstMatch.tap()
+        app.buttons["继续编辑"].firstMatch.tap()
+        XCTAssertEqual(note.value as? String, "SL-123")
+        visible(app, "save-tool").tap()
+        visible(app, "pin-make").tap()
+        visible(app, "pin-graph").tap()
+        let plot = visible(app, "graph-plot")
+        let slider = visible(app, "graph-point")
+        let left = plot.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let right = plot.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        left.press(forDuration: 0.1, thenDragTo: right)
+        let rightValue = slider.value as? String
+        right.press(forDuration: 0.1, thenDragTo: left)
+        XCTAssertNotEqual(slider.value as? String, rightValue)
+        visible(app, "close-graph").tap()
+        visible(app, "return-home").tap()
+        visible(app, "resume").tap()
+        XCTAssertEqual(visible(app, "note-editor").value as? String, "SL-123")
+    }
+
+    @MainActor
     func testSpaceSettingsSearchReturnAndRelaunch() {
         continueAfterFailure = false
         let fixture = UUID()

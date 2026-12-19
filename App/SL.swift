@@ -42,8 +42,6 @@ struct Home: View {
     @State private var homePinArea = CGSize.zero
     @State private var graph = false
     @State private var remotePreview = false
-    @State private var drag: String?
-    @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
     @State private var blocked = false
     @ScaledMetric private var headerSize = 36.0
@@ -183,7 +181,7 @@ struct Home: View {
                 }
                 ForEach(active.pins) { pin in
                     if let item = desk.data.tool(pin.id) {
-                        pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
+                        pinView(item, pin: pin, in: size)
                     }
                 }
             }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(reduce ? .identity : .opacity)
@@ -195,8 +193,6 @@ struct Home: View {
     private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
         let frame = pin.frame(in: size)
         let w = frame.width, h = frame.height, x = frame.minX, y = frame.minY
-        let dragging = drag == pin.id
-        let delta = dragging ? translation : .zero
         return Group {
             if editing {
                 PinFace(item: item, size: pin.size)
@@ -208,19 +204,6 @@ struct Home: View {
                     .accessibilityAction(named: Text("向右移动")) { nudge(pin.id, dx: 20, dy: 0, in: size, width: w, height: h) }
                     .accessibilityAction(named: Text("向上移动")) { nudge(pin.id, dx: 0, dy: -20, in: size, width: w, height: h) }
                     .accessibilityAction(named: Text("向下移动")) { nudge(pin.id, dx: 0, dy: 20, in: size, width: w, height: h) }
-                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("sl-home-grid")).onChanged { value in
-                        if drag != pin.id { drag = pin.id; blocked = false }
-                        translation = value.translation
-                    }.onEnded { value in
-                        var moved = pin
-                        moved.x = snapped(x + value.translation.width, extent: size.width, item: w)
-                        moved.y = snapped(y + value.translation.height, extent: size.height, item: h)
-                        withAnimation(motion) {
-                            commitPin(moved, in: size)
-                            drag = nil
-                            translation = .zero
-                        }
-                    })
                     .overlay(alignment: .topLeading) {
                         Button { withAnimation(motion) { desk.data.active.pins.removeAll { $0.id == pin.id } } } label: {
                             Image(systemName: "minus.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white,.black)
@@ -238,6 +221,12 @@ struct Home: View {
                                 .foregroundStyle(.black,.white).font(.title3).frame(width: 44,height: 44)
                         }.offset(x: 15, y: 14).accessibilityLabel("调整大小")
                     }
+                    .modifier(PinDrag { delta in
+                        var moved = pin
+                        moved.x = snapped(x + delta.width, extent: size.width, item: w)
+                        moved.y = snapped(y + delta.height, extent: size.height, item: h)
+                        commitPin(moved, in: size)
+                    })
             } else {
                 Button { launch(item) } label: {
                     PinFace(item: item, size: pin.size).frame(width: w, height: h).contentShape(Rectangle())
@@ -256,8 +245,7 @@ struct Home: View {
                     }
             }
         }
-        .scaleEffect(dragging && !reduce ? 1.04 : 1)
-        .offset(x: x + delta.width, y: y + delta.height)
+        .offset(x: x, y: y)
     }
 
     private func commitPin(_ pin: Pin, in area: CGSize) {
@@ -335,6 +323,18 @@ struct Home: View {
                         .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
                         .slGlass(Circle(), interactive: true)
                 }.accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+                    .accessibilityHint(editing ? "" : "长按可切换空间或打开设置")
+                    .contextMenu {
+                        if !editing {
+                            ForEach(desk.data.spaces) { space in
+                                Button(space.name, systemImage: space.id == active.id ? "checkmark" : space.icon) {
+                                    switchSpace(space.id)
+                                }.disabled(space.id == active.id)
+                            }
+                            Divider()
+                            Button("空间设置", systemImage: "slider.horizontal.3") { page = .options }
+                        }
+                    }
             }.buttonStyle(SoftPress()).shadow(color: .black.opacity(0.12),radius: 14,y: 5)
         }.frame(maxWidth: .infinity).padding(.top, 14)
     }
@@ -348,7 +348,7 @@ struct Home: View {
         withAnimation(motion) { editing = true }
     }
     private func finishEdit() {
-        withAnimation(motion) { editing = false; drag = nil; translation = .zero }
+        withAnimation(motion) { editing = false }
     }
     private func afterPanel() {
         if let item = pending { pending = nil; launch(item) }
@@ -385,6 +385,22 @@ struct Home: View {
             desk.data.touch(item.id)
             editor = item
         }
+    }
+}
+
+private struct PinDrag: ViewModifier {
+    let drop: (CGSize) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @GestureState private var translation = CGSize.zero
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(translation != .zero && !reduce ? 1.04 : 1)
+            .offset(translation)
+            .zIndex(translation == .zero ? 0 : 1)
+            .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .named("sl-home-grid"))
+                .updating($translation) { value, delta, _ in delta = value.translation }
+                .onEnded { drop($0.translation) })
     }
 }
 

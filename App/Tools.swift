@@ -6,6 +6,7 @@ struct PinFace: View {
     let item: Tool
     let size: Int
     @State private var photo: UIImage?
+    @State private var photoMissing = false
     var body: some View {
         Group {
             if item.kind == .photo, let photo {
@@ -13,6 +14,9 @@ struct PinFace: View {
                     Image(uiImage: photo).resizable().scaledToFill()
                         .frame(width: box.size.width, height: box.size.height).clipped()
                 }
+            } else if photoMissing {
+                Label("照片不可用", systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 12)
             } else if size == 0 {
                 Image(systemName: item.icon).font(.title3)
             } else {
@@ -39,7 +43,10 @@ struct PinFace: View {
         .clipShape(RoundedRectangle(cornerRadius: size == 2 ? 26 : 25, style: .continuous))
         .slGlass(RoundedRectangle(cornerRadius: size == 2 ? 26 : 25, style: .continuous), interactive: item.kind != .photo)
         .task(id: item.date) {
-            if item.kind == .photo { photo = UIImage(contentsOfFile: Desk.photo(item.id).path) }
+            if item.kind == .photo {
+                photo = UIImage(contentsOfFile: Desk.photo(item.id).path)
+                photoMissing = photo == nil
+            }
         }
     }
 
@@ -75,6 +82,8 @@ struct ToolEditor: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var confirmDelete = false
+    @State private var confirmDiscard = false
+    @State private var clearedNote = ""
     @FocusState private var focus: Bool
     @State private var composing = false
     private var saved: Bool { desk.data.items.contains { $0.id == item.id } }
@@ -108,7 +117,11 @@ struct ToolEditor: View {
                         Text("\(item.value.count) 字").font(.footnote).foregroundStyle(.secondary)
                         Spacer()
                         if saved { deleteButton }
-                        else { Button("清空") { item.value = "" }.disabled(item.value.isEmpty) }
+                        else if item.value.isEmpty && !clearedNote.isEmpty {
+                            Button("撤销清空") { item.value = clearedNote; clearedNote = "" }
+                        } else {
+                            Button("清空") { clearedNote = item.value; item.value = "" }.disabled(item.value.isEmpty)
+                        }
                     }
                 }.padding(.horizontal, 20)
             } else {
@@ -156,9 +169,21 @@ struct ToolEditor: View {
                     Button("保存", action: save).disabled(!valid).accessibilityIdentifier("save-tool")
                 }
             }
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") {
+                    let original = desk.data.items.first { $0.id == item.id }
+                    if item.kind == .memo && (item.value != (original?.value ?? "") ||
+                        item.name != (original?.name ?? "") || !clearedNote.isEmpty) {
+                        confirmDiscard = true
+                    } else { dismiss() }
+                }
+            }
         }
-        .interactiveDismissDisabled(valid && item.kind == .memo)
+        .interactiveDismissDisabled(item.kind == .memo && (saved || !item.value.isEmpty || !item.name.isEmpty || !clearedNote.isEmpty))
+        .confirmationDialog("放弃未保存的随手记修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) { dismiss() }
+            Button("继续编辑", role: .cancel) {}
+        }
         .onAppear { focus = item.kind == .memo && item.value.isEmpty }
         .onChange(of: composing) { _, editing in if editing { focus = false } }
         .task(id: selection) {
@@ -212,10 +237,15 @@ struct ToolEditor: View {
 
 struct GraphLab: View {
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("SL.slope") private var point = 0.7
+    @AppStorage("SL.slope") private var savedPoint = 0.7
+    @GestureState private var movingPoint: Double? = nil
+    private var point: Double { movingPoint ?? savedPoint }
     @AppStorage("SL.wave") private var wave = false
     private func value(_ x: Double) -> Double { wave ? sin(x) : x*x/2 }
     private var slope: Double { wave ? cos(point) : point }
+    private func coordinate(_ x: CGFloat, width: CGFloat) -> Double {
+        min(2.2, max(-2.2, Double(x / max(1, width)) * 6 - 3))
+    }
     var body: some View {
         NavigationStack {
             SLDetailLayout(key: "lab.graph", description: "拖动切点，观察斜率。", icon: "waveform.path.ecg") {
@@ -250,16 +280,33 @@ struct GraphLab: View {
                     context.stroke(line, with:.color(.teal), lineWidth: 2)
                     let dot = p(point,y)
                     context.fill(Path(ellipseIn:CGRect(x:dot.x-6,y:dot.y-6,width:12,height:12)), with:.color(.teal))
-                }.clipped()
-                HStack {
-                    Text("x = " + String(format:"%.2f", point))
-                    Spacer()
-                    Text("斜率 " + String(format:"%.2f", slope)).foregroundStyle(.teal)
-                }.font(.title3.monospacedDigit().bold())
-                Slider(value: $point, in: -2.2...2.2).tint(.teal).accessibilityLabel("移动切点")
+                }.clipped().overlay {
+                    GeometryReader { plot in
+                        Color.clear.contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0)
+                                .updating($movingPoint) { input, value, _ in
+                                    value = coordinate(input.location.x, width: plot.size.width)
+                                }
+                                .onEnded { savedPoint = coordinate($0.location.x, width: plot.size.width) })
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("函数图像")
+                .accessibilityHint("用下方滑块移动切点")
+                .accessibilityIdentifier("graph-plot")
+                let x = Text("x = " + String(format:"%.2f", point))
+                let tangent = Text("斜率 " + String(format:"%.2f", slope)).foregroundStyle(Color.sea)
+                ViewThatFits(in: .horizontal) {
+                    HStack { x.fixedSize(); Spacer(); tangent.fixedSize() }
+                    VStack(alignment: .leading, spacing: 4) { x; tangent }
+                }
+                .font(.title3.monospacedDigit().bold())
+                Slider(value: $savedPoint, in: -2.2...2.2).tint(Color.sea).accessibilityLabel("移动切点")
+                    .accessibilityValue(String(format: "x %.2f，斜率 %.2f", point, slope))
+                    .accessibilityIdentifier("graph-point")
             }.padding(24)
             }.navigationTitle("函数实验室").toolbar {
-                Button("完成") { dismiss() }
+                Button("完成") { dismiss() }.accessibilityIdentifier("close-graph")
             }
         }
     }
