@@ -21,6 +21,35 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testSpaceSettingsSearchReturnAndRelaunch() {
+        continueAfterFailure = false
+        let fixture = UUID()
+        var app = open(fixture: fixture)
+        visible(app, "pin-make").tap()
+        visible(app, "options").tap()
+        visible(app, "choose-primary").tap()
+        visible(app, "tool-graph").tap()
+        visible(app, "done").tap()
+        XCTAssertTrue(visible(app, "main-action").label.contains("函数实验室"))
+        visible(app, "library").tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        search.typeText("999999")
+        visible(app, "clear-search").tap()
+        visible(app, "pin-toggle-graph").tap()
+        visible(app, "done").tap()
+        visible(app, "return-home").tap()
+        XCTAssertTrue(visible(app, "main-action").label.contains("随手记"))
+        app.terminate()
+        app = open(fixture: fixture)
+        visible(app, "pin-make").tap()
+        visible(app, "pin-/ai-tools")
+        XCTAssertFalse(app.buttons["pin-graph"].exists)
+        XCTAssertTrue(visible(app, "main-action").label.contains("函数实验室"))
+    }
+
+    @MainActor
     func testRemoteTileCanBePlacedAndMovedInChosenSpace() {
         continueAfterFailure = false
         let fixture = UUID()
