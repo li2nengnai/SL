@@ -33,7 +33,6 @@ struct Home: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
     @Environment(\.accessibilityReduceMotion) private var reduce
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
     @State private var page: Page?
     @State private var editor: Tool?
@@ -334,7 +333,6 @@ struct Home: View {
                     .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
                     .foregroundStyle(Color(uiColor: .systemBackground))
                     .background(.primary, in: Capsule())
-                    .slSmoothPill(prominent: true, scheme: scheme)
                 }.accessibilityIdentifier("main-action")
                 Button { page = editing ? .add : .library } label: {
                     Image(systemName: editing ? "plus" : "square.grid.2x2")

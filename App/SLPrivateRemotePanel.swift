@@ -25,10 +25,10 @@ struct SLPrivateRemotePanel: View {
         (viewer.running && !windows) || viewer.inlineError != nil
     }
     private var cardSurface: Color {
-        scheme == .dark ? Color(white: 0.14) : Color(white: 1.0)
+        scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.118) : Color(white: 1.0)
     }
     private var cardBorder: Color {
-        scheme == .dark ? .white.opacity(0.11) : .black.opacity(0.07)
+        scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
     }
     private var ribbonHeight: CGFloat {
         max(168, min(370, landingHeight - 348))
@@ -179,20 +179,31 @@ struct SLPrivateRemotePanel: View {
                     connect(pair, windows: false)
                 }
             } label: {
-                HStack(spacing: 7) {
-                    if mainActive && viewer.running {
-                        Circle().fill(Color.sea).frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
+                Group {
+                    if mainActive {
+                        HStack(spacing: 7) {
+                            if viewer.running {
+                                Circle().fill(Color.sea).frame(width: 7, height: 7)
+                                    .accessibilityHidden(true)
+                            } else {
+                                Image(systemName: "display")
+                            }
+                            Text("断开主屏幕").lineLimit(1)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .foregroundStyle(Color.paper)
+                        .background(Color.primary, in: Capsule())
                     } else {
-                        Image(systemName: "display")
+                        HStack(spacing: 7) {
+                            Image(systemName: "display")
+                            Text("查看主屏幕").lineLimit(1)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .slGlass(Capsule(), interactive: true)
                     }
-                    Text(mainActive ? "断开主屏幕" : "查看主屏幕").lineLimit(1)
                 }
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 16).frame(minHeight: 44)
-                .foregroundStyle(mainActive ? Color.paper : Color.primary)
-                .background(mainActive ? Color.primary : cardSurface.opacity(scheme == .dark ? 0.86 : 0.86), in: Capsule())
-                .slSmoothPill(prominent: mainActive, scheme: scheme)
             }
             .accessibilityIdentifier("sl-private-view-connect")
         } else {
@@ -213,7 +224,6 @@ struct SLPrivateRemotePanel: View {
             }
             .font(.headline).padding(.horizontal, 24).frame(minHeight: 54)
             .foregroundStyle(Color.paper).background(Color.primary, in: Capsule())
-            .slSmoothPill(prominent: true, scheme: scheme)
         }
         .accessibilityIdentifier(pair == nil ? "sl-private-view-pair" : "sl-window-picker")
         Button(action: example) {
@@ -262,8 +272,8 @@ struct SLPrivateRemotePanel: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+                .background(cardSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.5))
                 Text("使用 Tailscale 私网和远程专用配对，不能用「电脑更新」配对。请先在电脑开启对应共享。单窗口模式只列出允许的窗口。")
                     .font(.footnote).foregroundStyle(.secondary).lineSpacing(4)
                     .padding(.horizontal, 4)
@@ -394,7 +404,6 @@ struct SLPrivateRemotePanel: View {
                             .padding(.horizontal, 22).frame(minHeight: 46)
                             .foregroundStyle(Color.paper)
                             .background(Color.primary, in: Capsule())
-                            .slSmoothPill(prominent: true, scheme: scheme)
                     }
                     .accessibilityIdentifier("sl-private-view-retry")
                 }
@@ -519,10 +528,10 @@ private struct SLWindowPicker: View {
     @State private var query = ""
 
     private var cardSurface: Color {
-        scheme == .dark ? Color(white: 0.14) : Color(white: 1.0)
+        scheme == .dark ? Color(red: 0.11, green: 0.11, blue: 0.118) : Color(white: 1.0)
     }
     private var cardBorder: Color {
-        scheme == .dark ? .white.opacity(0.11) : .black.opacity(0.07)
+        scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
     }
 
     var body: some View {
@@ -618,8 +627,8 @@ private struct SLWindowPicker: View {
             }
         }
         .padding(.horizontal, 16)
-        .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(cardBorder, lineWidth: 0.5))
     }
 }
 

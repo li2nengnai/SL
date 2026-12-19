@@ -35,34 +35,19 @@ private struct SLGlassSurface<S: InsettableShape>: ViewModifier {
     private func legacy(_ content: Content) -> some View {
         let rim = LinearGradient(
             colors: scheme == .dark
-                ? [Color.white.opacity(0.28), Color.white.opacity(0.08)]
-                : [Color.white.opacity(0.88), Color.black.opacity(0.06)],
-            startPoint: .top, endPoint: .bottom
+                ? [Color.white.opacity(0.32), Color.white.opacity(0.08), Color.white.opacity(0.22)]
+                : [Color.white.opacity(0.92), Color.black.opacity(0.05), Color.white.opacity(0.55)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
         )
         return content
             .background(.regularMaterial, in: shape)
-            .overlay(shape.strokeBorder(rim, lineWidth: 0.8).allowsHitTesting(false))
-            .shadow(color: Color.black.opacity(scheme == .dark ? 0.28 : 0.08), radius: 10, x: 0, y: 4)
+            .overlay(shape.strokeBorder(rim, lineWidth: 0.75).allowsHitTesting(false))
+            .shadow(color: Color.black.opacity(scheme == .dark ? 0.30 : 0.07), radius: 10, x: 0, y: 3)
     }
 }
 
 extension View {
     func slGlass<S: InsettableShape>(_ shape: S, interactive: Bool = false) -> some View {
         modifier(SLGlassSurface(shape: shape, interactive: interactive))
-    }
-
-    func slSmoothPill(prominent: Bool = false, scheme: ColorScheme) -> some View {
-        let rim = LinearGradient(
-            colors: prominent
-                ? [Color.white.opacity(scheme == .dark ? 0.45 : 0.22), Color.clear]
-                : (scheme == .dark
-                    ? [Color.white.opacity(0.24), Color.white.opacity(0.06)]
-                    : [Color.white.opacity(0.9), Color.black.opacity(0.07)]),
-            startPoint: .top, endPoint: .bottom
-        )
-        return self
-            .overlay(Capsule().strokeBorder(rim, lineWidth: 0.8).allowsHitTesting(false))
-            .shadow(color: Color.black.opacity(prominent ? (scheme == .dark ? 0.24 : 0.16) : (scheme == .dark ? 0.22 : 0.07)),
-                    radius: prominent ? 12 : 8, x: 0, y: prominent ? 5 : 3)
     }
 }
