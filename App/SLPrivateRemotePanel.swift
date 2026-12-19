@@ -125,7 +125,7 @@ struct SLPrivateRemotePanel: View {
             }
         }
         .fullScreenCover(isPresented: $landscapeFullScreen) {
-            SLRemoteConsole(viewer: viewer, large: false, fullscreen: true,
+            SLRemoteConsole(viewer: viewer, large: false, fullscreen: true, covered: false,
                             controlEnabled: $controlEnabled, draft: $draft, runOnDesktop: runOnDesktop) {
                 landscapeFullScreen = false
             }
@@ -336,7 +336,7 @@ struct SLPrivateRemotePanel: View {
 
     @ViewBuilder private var inlineStage: some View {
         if viewer.hasFrame {
-            SLRemoteConsole(viewer: viewer, large: large, fullscreen: false,
+            SLRemoteConsole(viewer: viewer, large: large, fullscreen: false, covered: landscapeFullScreen,
                             controlEnabled: $controlEnabled, draft: $draft, runOnDesktop: runOnDesktop) {
                 landscapeFullScreen = true
             }

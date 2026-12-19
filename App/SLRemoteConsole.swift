@@ -4,6 +4,7 @@ struct SLRemoteConsole: View {
     @ObservedObject var viewer: SLPrivateRemoteViewerModel
     let large: Bool
     let fullscreen: Bool
+    let covered: Bool
     @Binding var controlEnabled: Bool
     @Binding var draft: String
     let runOnDesktop: () -> Void
@@ -29,6 +30,16 @@ struct SLRemoteConsole: View {
     @FocusState private var typing: Bool
 
     var body: some View {
+        // Keep the inline viewport alive without a second renderer or hidden input targets.
+        if covered, let image = viewer.image {
+            Image(decorative: image, scale: 1).resizable().scaledToFit()
+                .accessibilityHidden(true).allowsHitTesting(false)
+        } else {
+            liveConsole
+        }
+    }
+
+    private var liveConsole: some View {
         GeometryReader { bounds in
             VStack(spacing: fullscreen ? 2 : 6) {
                 canvas
