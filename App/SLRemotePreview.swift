@@ -10,6 +10,8 @@ struct SLRemotePreview: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var camera = SLRemotePreviewViewport()
+    @State private var largeScreen = false
+    @State private var regularCamera: SLRemotePreviewViewport?
     @GestureState private var liveCamera: SLRemotePreviewViewport?
     @State private var openingBrowser = false
     @State private var connectionIssue: String?
@@ -17,40 +19,54 @@ struct SLRemotePreview: View {
     var body: some View {
         NavigationStack {
             GeometryReader { available in
-                let sideBySide = !typeSize.isAccessibilitySize
-                    && available.size.width > max(620, available.size.height * 1.44)
-                let gutter: CGFloat = sideBySide ? 18 : 16
-                let aperture = CGSize(
-                    width: max(100, available.size.width - gutter * 2 - (sideBySide ? 238 : 0)),
-                    height: min(560, max(182, available.size.height * (sideBySide ? 0.87 : 0.53)))
-                )
+                let metrics = layout(in: available.size, large: largeScreen)
                 ScrollView {
                     Group {
-                        if sideBySide {
+                        if metrics.side {
                             HStack(alignment: .top, spacing: 18) {
-                                display(aperture)
-                                VStack(alignment: .leading, spacing: 15) {
-                                    heading
-                                    actions(aperture)
-                                    footnote
-                                    connectButton
-                                }.frame(width: 220)
+                                display(metrics.aperture)
+                                VStack(alignment: .leading, spacing: largeScreen ? 9 : 15) {
+                                    if largeScreen { offlineBadge }
+                                    else { heading }
+                                    actions(metrics.aperture)
+                                    if !largeScreen {
+                                        connectButton
+                                        footnote
+                                    }
+                                }.frame(width: metrics.sidebar)
                             }
                         } else {
-                            VStack(alignment: .leading, spacing: 14) {
-                                heading
-                                display(aperture)
-                                actions(aperture)
-                                footnote
-                                connectButton
+                            VStack(alignment: .leading, spacing: largeScreen ? 7 : 14) {
+                                if largeScreen { offlineBadge }
+                                else { heading }
+                                display(metrics.aperture)
+                                actions(metrics.aperture)
+                                if !largeScreen {
+                                    connectButton
+                                    footnote
+                                }
                             }
                         }
                     }
-                    .padding(.horizontal, gutter)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, metrics.gutter)
+                    .padding(.vertical, largeScreen ? 6 : 12)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .id(largeScreen)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(largeScreen ? "退出大画面" : "大画面") {
+                            switchPresentation(using: available.size)
+                        }
+                        .accessibilityHint(largeScreen ? "回到预览和连接按钮" : "收起说明并扩大预览区域")
+                        .accessibilityIdentifier("sl-remote-preview-large")
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }
+                            .accessibilityIdentifier("sl-remote-preview-close")
+                    }
+                }
             }
             .background(Color(uiColor: .systemBackground))
             .navigationTitle("远程电脑")
@@ -63,22 +79,66 @@ struct SLRemotePreview: View {
             } message: {
                 Text(connectionIssue ?? "")
             }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .accessibilityIdentifier("sl-remote-preview-close")
-                }
-            }
         }
+    }
+
+    private struct PreviewLayout {
+        let aperture: CGSize
+        let side: Bool
+        let gutter: CGFloat
+        let sidebar: CGFloat
+    }
+
+    private func layout(in available: CGSize, large: Bool) -> PreviewLayout {
+        let side = !typeSize.isAccessibilitySize
+            && available.width > max(620, available.height * 1.44)
+        let gutter: CGFloat = side ? 18 : (large ? 10 : 16)
+        let sidebar: CGFloat = large ? 188 : 220
+        let width = max(100, available.width - gutter * 2 - (side ? sidebar + 18 : 0))
+        let height: CGFloat
+        if large {
+            // The visible badge and zoom controls stay outside the aperture.
+            // Very large type can scroll rather than losing either control.
+            let controls: CGFloat = typeSize.isAccessibilitySize ? 160 : 120
+            height = min(780, max(150, available.height - (side ? 15 : controls)))
+        } else {
+            height = min(560, max(182, available.height * (side ? 0.87 : 0.53)))
+        }
+        return PreviewLayout(aperture: CGSize(width: width, height: height), side: side,
+                             gutter: gutter, sidebar: sidebar)
+    }
+
+    private func switchPresentation(using available: CGSize) {
+        let expanded = !largeScreen
+        let next: SLRemotePreviewViewport
+        if expanded {
+            regularCamera = camera
+            let larger = layout(in: available, large: true).aperture
+            let fit = SLRemotePreviewViewport().frame(in: larger).height
+            let scale = fit > 0 ? max(1.35, min(2.2, larger.height / fit)) : 1
+            next = camera.scaled(to: max(camera.zoom, scale),
+                                 at: CGPoint(x: larger.width / 2, y: larger.height / 2), in: larger)
+        } else {
+            next = regularCamera ?? SLRemotePreviewViewport()
+            regularCamera = nil
+        }
+        withAnimation(reduced ? nil : .easeOut(duration: 0.23)) {
+            largeScreen = expanded
+            camera = next
+        }
+    }
+
+    private var offlineBadge: some View {
+        Label("离线示例", systemImage: "rectangle.dashed")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.thinMaterial, in: Capsule())
     }
 
     private var heading: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Label("离线示例", systemImage: "rectangle.dashed")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.thinMaterial, in: Capsule())
+            offlineBadge
             Text("先看看画面")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)

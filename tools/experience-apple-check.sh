@@ -49,7 +49,7 @@ xcodebuild -project SL.xcodeproj -scheme SL -configuration Debug \
   -only-testing:SLUITests/SLExperienceUITests -only-testing:SLUITests/SLUITests/testSpaceAndStudy \
   -only-testing:SLUITests/SLBridgePairImportUITests \
   -resultBundlePath "$model/Experience.xcresult" test | tee "$model/test.log"
-for t in testAllStudyPagesHaveLiveLayoutEntry testLibraryDragSizeUndoRelaunchAndPageIsolation testBusinessSaveAndTextFocusAreBlockedOnlyWhileComposing testFocusPersistsInAppAndCanStopEvenWithoutLiveActivityAppearance; do
+for t in testAllStudyPagesHaveLiveLayoutEntry testLibraryDragSizeUndoRelaunchAndPageIsolation testBusinessSaveAndTextFocusAreBlockedOnlyWhileComposing testFocusPersistsInAppAndCanStopEvenWithoutLiveActivityAppearance testUnifiedRemoteEntryPreviewsBeforeAnyExplicitConnection testUnifiedRemoteLargeCanvasExpandsAndRestoresViewport; do
   grep -F "SLExperienceUITests $t]' passed" "$model/test.log" >/dev/null ||
   grep -F "SLExperienceUITests.$t()" "$model/test.log" | grep -F "passed" >/dev/null
 done

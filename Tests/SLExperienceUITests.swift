@@ -61,6 +61,42 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testUnifiedRemoteLargeCanvasExpandsAndRestoresViewport() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = open(fixture: UUID())
+        visible(app, "library").tap()
+        visible(app, "tool-remote-desktop").tap()
+        XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
+        let canvas = visible(app, "sl-remote-preview-canvas")
+        let normalFrame = canvas.frame
+        XCTAssertGreaterThan(normalFrame.height, 100)
+        app.buttons["sl-remote-preview-plus"].tap()
+        XCTAssertEqual(canvas.value as? String, "130%")
+
+        let mode = app.buttons["sl-remote-preview-large"]
+        XCTAssertTrue(mode.isHittable)
+        mode.tap()
+        let expandedCanvas = visible(app, "sl-remote-preview-canvas")
+        XCTAssertGreaterThan(expandedCanvas.frame.height, normalFrame.height + 60)
+        XCTAssertGreaterThanOrEqual(expandedCanvas.frame.width, normalFrame.width)
+        XCTAssertTrue(app.staticTexts["离线示例"].exists)
+        XCTAssertTrue(app.buttons["sl-remote-preview-fit"].exists)
+        XCTAssertFalse(app.buttons["sl-remote-preview-connect"].exists)
+        app.buttons["sl-remote-preview-fit"].tap()
+        XCTAssertEqual(expandedCanvas.value as? String, "100%")
+        XCTAssertEqual(mode.label, "退出大画面")
+
+        mode.tap()
+        let restored = visible(app, "sl-remote-preview-canvas")
+        XCTAssertEqual(restored.frame.height, normalFrame.height, accuracy: 3)
+        XCTAssertEqual(restored.frame.width, normalFrame.width, accuracy: 3)
+        XCTAssertEqual(restored.value as? String, "130%")
+        XCTAssertTrue(app.buttons["sl-remote-preview-connect"].exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
     func testAllStudyPagesHaveLiveLayoutEntry() {
         let fixture = UUID()
         let paths = ["/", "/practice", "/flashcards", "/mock-exam", "/history",
