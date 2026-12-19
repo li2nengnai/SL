@@ -18,6 +18,11 @@ class DeviceTests(unittest.TestCase):
             state["Peer"]["one"] = {**ios, **change}
             with self.assertRaises(device.Notice):
                 device.phone_address(state, pin)
+            if change == dict(Online=False):
+                self.assertEqual(device.phone_address(state, pin, require_online=False), "100.64.0.2")
+            else:
+                with self.assertRaises(device.Notice):
+                    device.phone_address(state, pin, require_online=False)
 
     def test_private_zip_and_standalone_file(self):
         with TemporaryDirectory() as temp:

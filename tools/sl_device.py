@@ -28,14 +28,14 @@ def command(*args, timeout=10):
                           creationflags=subprocess.CREATE_NO_WINDOW).stdout.decode("utf-8", "replace")
 
 
-def phone_address(state, phone_id):
+def phone_address(state, phone_id, *, require_online=True):
     me = state["Self"]
     if state["BackendState"] != "Running" or not me["Online"]:
         raise Notice("电脑的 Tailscale 未连接，请先打开它。")
     for peer in state["Peer"].values():
         if (peer["OS"] == "iOS" and me["UserID"] == peer["UserID"] and
                 hashlib.sha256(peer["ID"].encode()).hexdigest() == phone_id):
-            if not peer["Online"] or peer.get("Expired"):
+            if peer.get("Expired") or (require_online and not peer["Online"]):
                 raise Notice("这台 iPhone 离线，请打开手机的 Tailscale 并连接。")
             return next(ip for ip in peer["TailscaleIPs"] if ip.startswith("100."))
     raise Notice("未找到绑定的 iPhone。不会改配对或发往其他设备。")

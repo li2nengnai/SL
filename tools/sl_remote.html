@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101416">
+<title>SL · 远程电脑</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+body{margin:0;background:#101416;color:#f6f5ef;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --muted:#acb5b7;--mint:#9ae9cf;--surface:#24292c;color-scheme:dark;overscroll-behavior:none}
+main{display:flex;flex-direction:column;gap:12px;max-width:1100px;margin:auto;
+  height:100vh;height:100dvh;padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right))
+  max(16px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));user-select:none;-webkit-user-select:none}
+header,nav,footer,form,.row,button{display:flex;align-items:center;gap:9px}
+header{padding:3px 2px 6px;gap:13px}
+strong{font-size:19px;font-weight:600}
+small{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+#status:before{content:"";display:inline-block;margin-right:6px;width:7px;height:7px;border-radius:50%;background:#efc384}
+.live #status:before{background:var(--mint)}
+svg{height:21px;width:21px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header>svg{height:32px;width:32px;color:var(--mint)}
+button,select,input{font:inherit;color:inherit;background:var(--surface);border:1px solid #ffffff12;border-radius:15px;height:46px;padding:0 14px;touch-action:manipulation}
+button{justify-content:center;white-space:nowrap;cursor:pointer}
+button:active{background:#414b4c}
+button:disabled{opacity:.47}
+#power,select{margin-left:auto;font-size:14px;border-radius:24px}
+#power{color:var(--mint)}
+.live #power{color:#ffb4aa}
+#view{position:relative;display:grid;place-items:center;background:#060809;border-radius:16px;box-shadow:0 0 0 1px #ffffff1a;
+  overflow:hidden;touch-action:none;flex:none;aspect-ratio:1.6;max-height:40dvh}
+#stage{position:absolute;transform-origin:0 0;pointer-events:none}
+#screen{width:100%;height:100%;display:block}
+#pointer{position:absolute;width:17px;height:22px;stroke:#13181b;fill:white;filter:drop-shadow(0 1px 2px #0009)}
+#notice{padding:20px;text-align:center;color:var(--muted);line-height:1.7}
+nav{min-height:44px;color:var(--muted);font-size:14px}
+nav button{background:transparent;padding:0;width:44px;border:0}
+#mode{color:var(--mint)}
+select{padding:0 10px;height:44px}
+#pad{flex:1;min-height:96px;display:flex;position:relative;touch-action:none;border-radius:24px;border:1px solid #ffffff1f;
+  background:radial-gradient(circle,#d9fbff1c 1px,transparent 1.4px) center/17px 17px,linear-gradient(130deg,#282f32,#1c2023)}
+#track,#scroll{display:grid;place-content:center;text-align:center;color:var(--muted);gap:5px;font-size:14px}
+#track{flex:1}
+#track svg{margin:auto;width:27px;height:27px}
+#scroll{width:15%;border-left:1px solid #ffffff17;letter-spacing:2px;writing-mode:vertical-rl;font-size:12px}
+footer button{flex:1;height:56px;border-radius:19px;background:linear-gradient(#32383b,#252a2d)}
+#keyboard,form button{background:var(--mint);color:#112721;flex:none}
+#keys{padding-bottom:4px}
+.row{overflow:auto;margin-bottom:10px}
+.row button{min-width:45px;padding:0 10px;flex:1}
+input{flex:1;min-width:0;font-size:16px;user-select:text;-webkit-user-select:text}
+@media(max-height:690px){main{gap:6px}header{padding:0}footer button{height:46px}}
+@media(orientation:landscape) and (max-height:600px){
+  main{display:grid;grid-template-columns:minmax(0,1fr) 150px;grid-template-rows:auto auto 1fr auto;gap:6px}
+  #view{grid-area:1/1/5/2;aspect-ratio:auto;max-height:none}
+  header,nav,footer{gap:4px;padding:0}
+  header>svg,strong,#reset svg,footer svg,#scroll{display:none}
+  #status{margin:0;font-size:11px}
+  #power,select,nav{padding:0 3px;font-size:12px}
+  nav{gap:2px;white-space:nowrap}
+  #reset{width:26px}#reset:after{content:"1×"}
+  #pad{min-height:48px}#track svg{display:none}#track{font-size:12px;padding:0 8px}
+  footer button{height:44px;padding:0;font-size:13px}
+  #keyboard{flex:1}
+  #keys{position:fixed;bottom:0;left:0;right:0;padding:10px max(16px,env(safe-area-inset-left));background:#101416f5}
+}
+body.typing #pad,body.typing footer,body.typing nav{display:none}
+body.typing main{display:flex;height:var(--keyboard-height,100dvh)}
+body.typing #view{flex:1;min-height:65px;aspect-ratio:auto;max-height:none}
+body.typing #keys{position:static;padding:0}
+@media(prefers-color-scheme:light){
+  body{background:#f4f4ef;color:#182724;--muted:#536661;--surface:#e5e9e6;--mint:#156654;color-scheme:light}
+  #notice{color:#d9e3e0}#pad{background:radial-gradient(circle,#164b3a22 1px,transparent 1.4px) center/17px 17px,#e3e9e6}
+  #scroll{border-color:#1d463e25}footer button{background:#e1e6e3}
+  #keyboard,form button{color:white}.live #power{color:#9a352e}#keys{background:#f4f4ef}
+}
+</style>
+<main>
+<header>
+<svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M8 21h8m-4-4v4M6 12l4-4 3 3 2-2 3 3"/></svg>
+<div><strong>我的电脑</strong><small id="status" role="status">连接中</small></div>
+<button id="power">取消</button>
+</header>
+<section id="view" aria-label="电脑屏幕，双指缩放，放大后拖动画面">
+<div id="notice">正在连接电脑…</div>
+<div id="stage" hidden><img id="screen" alt="电脑主屏幕" draggable="false">
+<svg id="pointer" viewBox="0 0 17 22"><path d="M1 1l15 12-7 .5L6 20Z"/></svg></div>
+</section>
+<nav>
+<span id="mode">等待连接</span>
+<button id="reset" aria-label="画面复位"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+<select id="quality" aria-label="画质"><option value="auto">自动画质</option><option value="light">省流</option><option value="detail">高清</option></select>
+</nav>
+<div id="pad">
+<div id="track"><svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3m14-6l3 3-3 3"/></svg><span id="hint">触控板</span></div>
+<div id="scroll">滚动</div>
+</div>
+<footer>
+<button id="left" disabled><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M5 10h14M12 2v8M9 6v1" stroke-width="2"/></svg>左键</button>
+<button id="right" disabled>右键</button>
+<button id="keyboard" disabled><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>键盘</button>
+</footer>
+<div id="keys" hidden>
+<div class="row">
+<button data-key="Escape">Esc</button><button data-key="Tab">Tab</button><button data-key="Left">←</button><button data-key="Right">→</button><button data-key="Up">↑</button><button data-key="Down">↓</button><button data-key="Backspace">删除</button><button data-key="Enter">回车</button>
+</div>
+<form><input maxlength="512" autocomplete="off" autocorrect="off" placeholder="输入文字，不自动回车" aria-label="发送文字"><button>发送</button><button type="button" id="done">收起</button></form>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const view = $('view'), stage = $('stage'), img = $('screen'), input = document.querySelector('input')
+let socket, retry, attempts = 0, wanted = true, control = false, info
+let zoom = 1, x = 0, y = 0, width, height
+const clamp = (v,min,max) => Math.max(min,Math.min(max,v))
+
+function layout() {
+  if (stage.hidden) return
+  const w = view.clientWidth, h = view.clientHeight
+  const ratio = img.naturalWidth / img.naturalHeight
+  width = Math.min(w,h*ratio)*zoom
+  height = width/ratio
+  x = width <= w ? (w-width)/2 : clamp(x,w-width,0)
+  y = height <= h ? (h-height)/2 : clamp(y,h-height,0)
+  Object.assign(stage.style,{left:x+'px',top:y+'px',width:width+'px',height:height+'px'})
+}
+$('reset').onclick = () => { zoom = 1; layout() }
+new ResizeObserver(layout).observe(view)
+window.visualViewport?.addEventListener('resize',() => {
+  document.body.style.setProperty('--keyboard-height',visualViewport.height+'px')
+})
+function keyboard(open) {
+  document.body.classList.toggle('typing',open)
+  $('keys').hidden = !open
+  if (open) input.focus()
+  else { input.blur(); input.value = '' }
+}
+function update() {
+  const ready = !stage.hidden
+  control = ready && !!info.control
+  document.body.classList.toggle('live',ready)
+  for (const id of ['left','right','keyboard']) $(id).disabled = !control
+  if (!control) keyboard(false)
+  $('hint').textContent = control ? '触控板 · 轻点左键，长按右键' : ready ? '操控需在电脑端勾选允许' : '触控板'
+  $('mode').textContent = !ready ? '未连接' : control ? '可操控' : '仅查看'
+  if (!ready) return
+  $('status').textContent = info.route + (info.delay ? '  ·  '+info.delay+' ms' : '') +
+    (info.quality === 'light' ? '  ·  省流' : '')
+  $('pointer').style.left = info.cursor[0]*100+'%'
+  $('pointer').style.top = info.cursor[1]*100+'%'
+}
+function send(...args) {
+  if (socket?.readyState === 1) socket.send(JSON.stringify(args))
+}
+function act(...args) { if (control) send(...args) }
+function disconnect() {
+  clearTimeout(retry)
+  const old = socket
+  socket = null
+  old?.close()
+  stage.hidden = true
+  $('notice').hidden = false
+  img.removeAttribute('src')
+  update()
+  $('power').textContent = '连接'
+  $('notice').textContent = '点「连接」重新查看电脑'
+  $('status').textContent = '已断开'
+}
+function connect() {
+  if (!wanted || document.hidden || socket) return
+  clearTimeout(retry)
+  $('power').textContent = '断开'
+  $('status').textContent = attempts ? '重新连接中' : '连接中'
+  $('notice').textContent = '正在连接电脑…'
+  const ws = socket = new WebSocket('ws://'+location.host+'/live')
+  const timeout = setTimeout(() => ws.close(), 12000)
+  ws.onopen = () => send('quality',$('quality').value)
+  let rendering = Promise.resolve()
+  ws.onmessage = ({data}) => {
+    if (socket !== ws) return
+    if (typeof data === 'string') {
+      info = JSON.parse(data)
+      update()
+      return
+    }
+    rendering = rendering.then(async () => {
+      if (socket !== ws) return
+      const url = URL.createObjectURL(data)
+      try {
+        img.src = url
+        await img.decode()
+        if (socket !== ws) return
+        clearTimeout(timeout)
+        attempts = 0
+        stage.hidden = false
+        $('notice').hidden = true
+        layout()
+        update()
+        send('ack')
+      } finally { URL.revokeObjectURL(url) }
+    }).catch(() => ws.close())
+  }
+  ws.onclose = () => {
+    clearTimeout(timeout)
+    if (socket !== ws) return
+    disconnect()
+    $('notice').textContent = '请检查两端 Tailscale 和电脑共享窗口'
+    if (wanted && !document.hidden && attempts < 5) {
+      const seconds = Math.min(8,2**attempts++)
+      $('status').textContent = seconds+' 秒后重连'
+      retry = setTimeout(connect,1000*seconds)
+    }
+  }
+}
+$('power').onclick = () => {
+  wanted = !socket
+  attempts = 0
+  wanted ? connect() : disconnect()
+}
+$('quality').onchange = e => send('quality',e.target.value)
+document.onvisibilitychange = () => document.hidden ? disconnect() : connect()
+window.onpagehide = disconnect
+window.onpageshow = connect
+$('left').onclick = () => act('click')
+$('right').onclick = () => act('right')
+$('keyboard').onclick = () => keyboard(true)
+$('done').onclick = () => keyboard(false)
+for (const button of document.querySelectorAll('[data-key]'))
+  button.onclick = () => act('key',button.dataset.key)
+document.querySelector('form').onsubmit = e => {
+  e.preventDefault()
+  if (input.value) act('text',input.value)
+  input.value = ''
+  input.focus()
+}
+
+// Keep the same screen point under the centre of a pinch.
+const distance = (a,b) => Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)
+let start, pinch, last, startTime
+view.ontouchstart = e => {
+  if (stage.hidden) return
+  startTime = e.timeStamp
+  const [a,b] = e.touches
+  start = last = a
+  pinch = null
+  if (b) {
+    const rect = view.getBoundingClientRect()
+    const left = rect.left, top = rect.top
+    pinch = {left,top,d:distance(a,b),zoom,u:((a.clientX+b.clientX)/2-left-x)/width,
+             v:((a.clientY+b.clientY)/2-top-y)/height}
+    start = null
+  }
+}
+view.ontouchmove = e => {
+  const [a,b] = e.touches, p = pinch
+  if (p && b) {
+    const scale = clamp(p.zoom*distance(a,b)/p.d,1,5)
+    x = (a.clientX+b.clientX)/2-p.left-p.u*width*scale/zoom
+    y = (a.clientY+b.clientY)/2-p.top-p.v*height*scale/zoom
+    zoom = scale
+  } else if (start) {
+    x += a.clientX-last.clientX
+    y += a.clientY-last.clientY
+    last = a
+  }
+  layout()
+}
+view.ontouchend = e => {
+  const a = e.changedTouches[0]
+  if (!stage.hidden && start && distance(start,a)<7) {
+    const r = stage.getBoundingClientRect()
+    const u = (a.clientX-r.left)/width, v = (a.clientY-r.top)/height
+    if (u>=0 && u<=1 && v>=0 && v<=1)
+      act(e.timeStamp-startTime>500 ? 'context' : 'tap',u,v)
+  }
+  pinch = start = null
+}
+let gesture
+$('pad').onpointerdown = e => {
+  if (!control || !e.isPrimary) return
+  $('pad').setPointerCapture(e.pointerId)
+  gesture = {initial:e,prev:e,scroll:e.target === $('scroll'),steps:0,moved:false}
+}
+$('pad').onpointermove = e => {
+  if (!gesture || !e.isPrimary) return
+  const g = gesture, dx = e.clientX-g.prev.clientX, dy = e.clientY-g.prev.clientY
+  g.prev = e
+  if (!g.moved && distance(e,g.initial)<3) return
+  g.moved = true
+  if (g.scroll) {
+    g.steps -= dy/14
+    const steps = clamp(Math.trunc(g.steps),-8,8)
+    if (steps) { act('wheel',steps); g.steps -= steps }
+  } else {
+    const speed = Math.min(5,1+Math.hypot(dx,dy)/3)
+    act('move',clamp(dx*speed,-500,500),clamp(dy*speed,-500,500))
+  }
+}
+$('pad').onpointerup = e => {
+  if (!gesture || !e.isPrimary) return
+  if (!gesture.moved && !gesture.scroll) act(e.timeStamp-gesture.initial.timeStamp>500 ? 'right' : 'click')
+  gesture = null
+}
+$('pad').onpointercancel = () => gesture = null
+connect()
+</script>
+</html>

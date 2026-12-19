@@ -339,6 +339,8 @@ struct Home: View {
                     if success { desk.data.touch(item.id) }
                     else { desk.problem = "打不开这个地址，请检查链接或快捷指令。" }
                 }
+            } else if item.id == "remote-desktop" {
+                desk.problem = "请先在设置的「电脑更新」中配对，再在电脑上开启共享。"
             }
         case .graph:
             desk.data.touch(item.id)

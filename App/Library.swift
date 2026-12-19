@@ -18,6 +18,7 @@ struct Tool: Identifiable, Codable, Equatable {
     static let builtins: [Tool] = [
         Tool(id: "new", name: "随手记", icon: "square.and.pencil", kind: .compose),
         Tool(id: "graph", name: "函数实验室", icon: "waveform.path.ecg", kind: .graph),
+        Tool(id: "remote-desktop", name: "远程电脑", icon: "display", kind: .link),
         .study("/practice", "刷题", "pencil.line"),
         .study("/flashcards", "背卡", "rectangle.stack"),
         .study("/mock-exam", "模考", "timer"),
@@ -34,6 +35,10 @@ struct Tool: Identifiable, Codable, Equatable {
     ]
 
     var url: URL? {
+        if id == "remote-desktop" {
+            guard let pair = try? SLBridgeLocalStore().load().pair.checked() else { return nil }
+            return URL(string: "http://\(pair.host):18755/")
+        }
         if kind == .shortcut {
             var parts = URLComponents(string: "shortcuts://run-shortcut")
             parts?.queryItems = [URLQueryItem(name: "name", value: value)]
