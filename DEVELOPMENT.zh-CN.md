@@ -9,7 +9,7 @@
 
 仅在本人已连接的 Tailscale 私网使用。页面和 WebSocket 走 HTTP / WS，由 Tailscale 隧道加密，浏览器可能标为不安全。没有公网入口或独立网页密码。只监听电脑的 Tailscale IPv4 地址 TCP 18755，核对原手机地址、设备身份和所属账号。不要映射端口或转发链接。没有修改原 R3 更新服务或防火墙。断线先确认电脑未休眠、两端 Tailscale 在线和共享窗口状态。
 
-手机顶部毫秒数包含画面发送、解码和回执，未计入电脑采集与压缩。自动画质在中继或回执达到 100 毫秒时降至省流，最近 3 秒无慢回执且直连时恢复。回执达到 140 毫秒后只允许一帧等待确认。可手动选择省流或高清。
+点画面下方「放大」切到两倍，单指拖动查看边缘，点「还原」恢复触控板。手机顶部「回执」包含画面发送、解码和回传，未计入电脑采集与压缩。「解码」单独显示浏览器解码和提交绘制耗时。静止时不沿用旧读数。自动画质在中继或回执达到 100 毫秒时降至省流，最近 3 秒无慢回执且直连时恢复。回执达到 140 毫秒后只允许一帧等待确认。可手动选择省流或高清。
 
 本机使用 Python 3.12、Tk、aiohttp、Pillow、qrcode、NumPy、OpenCV、PyAV 和 pywin32，复用开发助手的本机配置。优先用 DXGI 采集，驱动不支持时回退 GDI。运行 `python -B -X utf8 tools/sl_remote_window.py`。更换电脑端代码后关闭窗口再打开，手机刷新页面。校验用 `python -B -X utf8 tools/test_sl_remote.py` 和 `python -B -X utf8 tools/test_sl_device.py`。参考 [Sharkode](https://github.com/challmy/Sharkode) 的屏幕和输入交互，用 [Tailscale](https://tailscale.com/docs/reference/connection-types) 负责直连与中继。画面为按变化发送的 JPEG，适合看代码和基础操作，没有音频或游戏级视频编码。
 

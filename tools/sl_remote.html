@@ -35,6 +35,11 @@ button:disabled{opacity:.47}
 #notice{padding:20px;text-align:center;color:var(--muted);line-height:1.7}
 nav{min-height:44px;color:var(--muted);font-size:14px}
 nav button{background:transparent;padding:0;width:44px;border:0}
+#expand{width:auto;padding:0 10px;background:var(--surface)}
+@media(orientation:portrait){
+  main.expanded #view{aspect-ratio:auto;max-height:none;flex:1}
+  main.expanded #pad{display:none}
+}
 #mode{color:var(--mint)}
 select{padding:0 10px;height:44px}
 #pad{flex:1;min-height:96px;display:flex;position:relative;touch-action:none;border-radius:24px;border:1px solid #ffffff1f;
@@ -58,7 +63,7 @@ input{flex:1;min-width:0;font-size:16px;user-select:text;-webkit-user-select:tex
   #status{margin:0;font-size:11px}
   #power,select,nav{padding:0 3px;font-size:12px}
   nav{gap:2px;white-space:nowrap}
-  #reset{width:26px}#reset:after{content:"1×"}
+  #reset{display:none}#expand{padding:0 5px}select{max-width:72px}
   #pad{min-height:48px}#track svg{display:none}#track{font-size:12px;padding:0 8px}
   footer button{height:44px;padding:0;font-size:13px}
   #keyboard{flex:1}
@@ -83,11 +88,12 @@ body.typing #keys{position:static;padding:0}
 </header>
 <section id="view" aria-label="电脑屏幕，双指缩放，放大后拖动画面">
 <div id="notice">正在连接电脑…</div>
-<div id="stage" hidden><img id="screen" alt="电脑主屏幕" draggable="false">
+<div id="stage" hidden><canvas id="screen" aria-label="电脑主屏幕"></canvas>
 <svg id="pointer" viewBox="0 0 17 22"><path d="M1 1l15 12-7 .5L6 20Z"/></svg></div>
 </section>
 <nav>
 <span id="mode">等待连接</span>
+<button id="expand" aria-pressed="false">放大</button>
 <button id="reset" aria-label="画面复位"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
 <select id="quality" aria-label="画质"><option value="auto">自动画质</option><option value="light">省流</option><option value="detail">高清</option></select>
 </nav>
@@ -110,6 +116,8 @@ body.typing #keys{position:static;padding:0}
 <script>
 const $ = id => document.getElementById(id)
 const view = $('view'), stage = $('stage'), img = $('screen'), input = document.querySelector('input')
+const context = img.getContext('2d',{alpha:false})
+let decodeMs = 0, lastFrame = 0
 let socket, retry, attempts = 0, wanted = true, control = false, info
 let zoom = 1, x = 0, y = 0, width, height
 const clamp = (v,min,max) => Math.max(min,Math.min(max,v))
@@ -117,14 +125,29 @@ const clamp = (v,min,max) => Math.max(min,Math.min(max,v))
 function layout() {
   if (stage.hidden) return
   const w = view.clientWidth, h = view.clientHeight
-  const ratio = img.naturalWidth / img.naturalHeight
+  const ratio = img.width / img.height
   width = Math.min(w,h*ratio)*zoom
   height = width/ratio
   x = width <= w ? (w-width)/2 : clamp(x,w-width,0)
   y = height <= h ? (h-height)/2 : clamp(y,h-height,0)
   Object.assign(stage.style,{left:x+'px',top:y+'px',width:width+'px',height:height+'px'})
 }
-$('reset').onclick = () => { zoom = 1; layout() }
+function expand(on) {
+  const u = stage.hidden ? .5 : (view.clientWidth/2-x)/width
+  const v = stage.hidden ? .5 : (view.clientHeight/2-y)/height
+  view.closest('main').classList.toggle('expanded',on)
+  $('expand').textContent = on ? '还原' : '放大'
+  $('expand').setAttribute('aria-pressed',String(on))
+  zoom = on ? 2 : 1
+  layout()
+  if (on) {
+    x = view.clientWidth/2-u*width
+    y = view.clientHeight/2-v*height
+    layout()
+  }
+}
+$('expand').onclick = () => expand($('expand').getAttribute('aria-pressed') !== 'true')
+$('reset').onclick = () => expand(false)
 new ResizeObserver(layout).observe(view)
 window.visualViewport?.addEventListener('resize',() => {
   document.body.style.setProperty('--keyboard-height',visualViewport.height+'px')
@@ -137,6 +160,7 @@ function keyboard(open) {
 }
 function update() {
   const ready = !stage.hidden
+  $('expand').disabled = !ready
   control = ready && !!info.control
   document.body.classList.toggle('live',ready)
   for (const id of ['left','right','keyboard']) $(id).disabled = !control
@@ -144,10 +168,16 @@ function update() {
   $('hint').textContent = control ? '触控板 · 轻点左键，长按右键' : ready ? '请在电脑勾选「允许操控」' : '触控板'
   $('mode').textContent = !ready ? '未连接' : control ? '可操控' : '仅查看'
   if (!ready) return
-  $('status').textContent = info.route + (info.delay ? '  ·  '+info.delay+' ms' : '') +
-    (info.quality === 'light' ? '  ·  省流' : '')
+  showTiming()
   if (!gesture?.moved || gesture.scroll) point(info.cursor[0],info.cursor[1])
 }
+function showTiming() {
+  const timing = performance.now()-lastFrame>2500 ? '静止' :
+    (info.delay ? '回执 '+info.delay+' ms · ' : '') + '解码 '+decodeMs+' ms'
+  const text = info.route + ' · ' + timing + (info.quality === 'light' ? ' · 省流' : '')
+  if ($('status').textContent !== text) $('status').textContent = text
+}
+setInterval(() => { if (!stage.hidden) showTiming() },1000)
 function point(u,v) {
   $('pointer').style.left = u*100+'%'
   $('pointer').style.top = v*100+'%'
@@ -166,8 +196,10 @@ function disconnect() {
   socket = null
   old?.close()
   stage.hidden = true
+  expand(false)
   $('notice').hidden = false
-  img.removeAttribute('src')
+  img.width = 0
+  gesture = null
   update()
   $('power').textContent = '连接'
   $('notice').textContent = '点「连接」重新查看电脑'
@@ -182,30 +214,40 @@ function connect() {
   const ws = socket = new WebSocket('ws://'+location.host+'/live')
   const timeout = setTimeout(() => ws.close(), 12000)
   ws.onopen = () => send('quality',$('quality').value)
-  let rendering = Promise.resolve()
-  ws.onmessage = ({data}) => {
+  let received = 0, painted = 0
+  ws.onmessage = async ({data}) => {
     if (socket !== ws) return
     if (typeof data === 'string') {
       info = JSON.parse(data)
       update()
       return
     }
-    rendering = rendering.then(async () => {
-      if (socket !== ws) return
-      const url = URL.createObjectURL(data)
-      try {
-        img.src = url
-        await img.decode()
-        if (socket !== ws) return
+    const id = ++received, started = performance.now()
+    let bitmap
+    try {
+      bitmap = await createImageBitmap(data.slice(0,data.size,'image/jpeg'))
+      if (socket !== ws || id <= painted) return
+      const resized = img.width !== bitmap.width || img.height !== bitmap.height
+      if (resized) {
+        img.width = bitmap.width
+        img.height = bitmap.height
+      }
+      context.drawImage(bitmap,0,0)
+      lastFrame = performance.now()
+      decodeMs = Math.round(lastFrame-started)
+      // A newer complete frame supersedes any earlier one still decoding.
+      while (painted < id) { send('ack'); painted++ }
+      if (stage.hidden || resized) {
         clearTimeout(timeout)
         attempts = 0
         stage.hidden = false
         $('notice').hidden = true
         layout()
         update()
-        send('ack')
-      } finally { URL.revokeObjectURL(url) }
-    }).catch(() => ws.close())
+      }
+    } catch {
+      if (ws === socket) ws.close()
+    } finally { bitmap?.close() }
   }
   ws.onclose = () => {
     clearTimeout(timeout)
