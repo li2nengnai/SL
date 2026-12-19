@@ -1,6 +1,23 @@
 # SL 接手开发指南
 
-## Build 25 后的远程控件候选 · 455159c
+## IPA 交付流程
+
+用户要求发包时，按当前工作树的 AGENTS.md 执行。原生界面变化需要重新签装 IPA，应用内「电脑更新」只用于受信内容。
+
+1. **定位版本。** 在目标工作树核对分支、状态、远端地址与私有性。检查本次差异和受保护路径，排除凭据、学习数据、签名、构建产物及无关改动。查 `build/run-<运行号>/` 和目标 SHA 的 `iphone.yml` 运行。只复用同一源码且模拟器已通过的包。若仅有交接文档变更，用 `git diff --name-only <构建SHA> HEAD` 确认并记录实际构建 SHA。
+2. **按需启动。** 核对 `git ls-remote origin refs/heads/<分支>`，普通推送 `git push origin HEAD:refs/heads/<分支>` 后再次比对 SHA。只有确认免费且无可复用运行时才启动。沿用有效的零付费限制或当次免费确认，额度按当月核算，不沿用过期余额。推送不会自动打包。
+3. **直接使用已有登录。** Windows 已实测可通过 Git Credential Manager 在内存中向 GitHub 官方 API 认证，无需安装 gh 或重新网页登录。只对 `https://api.github.com/repos/li2nengnai/SL` 使用此仓库的授权，不输出或落盘凭据，不向重定向地址转发认证头。查 `GET /actions/workflows/iphone.yml/runs?head_sha=<SHA>`。需要时向 `POST /actions/workflows/iphone.yml/dispatches` 提交 `{"ref":"<分支>","inputs":{"simulator":true}}` 一次。核对运行分支、SHA 和作业步骤，超时先复查，避免重复启动。
+4. **并行验包。** 运行中先用 `tools/sl_device.py` 的 `phone(settings)` 检查原接收端。通过 `GET /actions/runs/<运行号>/artifacts` 找到同次运行的 `SL-iphone` 和 `SL-checks`。先下载可用的 IPA 压缩包，比对 GitHub 返回的 SHA-256，保留两份原 ZIP，分别解压到运行目录的 `iphone/` 与 `checks/`。在构建版本运行 `python tools/check_ipa.py build/run-<运行号>/iphone/SL-ios-unsigned.ipa`，保留相邻的 `.sha256`。用现有 `sl_device.prepare(原包路径, settings)` 复核来源、扩展和摘要。设置只从本机 `.local/SL-device-link/.local/sl-device.json` 读取，不复制或打印。新版本的 App 和 Widget 必须同号且高于已装版本。
+5. **确认通过再传。** 必须看到本次 arm64 和 Check iPhone experience 均成功，并核对 `checks.txt`、`ui.txt` 和截图。失败包不发。按 AGENTS.md 命名另存桌面，复核与原始 IPA 字节摘要相同，写相邻摘要。调用 `sl_device.send((桌面路径, 构建号, 摘要), settings)` 发送一次，避免直接发送仅含哈希的缓存名。离线恢复后复用同一文件，传送结果不明先确认收件。
+6. **交付。** 记录版本与改动名、提交、运行链接、摘要、测试和发送结果。本人备份后在全能签保留原身份、标识和 Widget 覆盖安装。未经真机确认不得宣称已安装或实测通过。
+
+## Build 26 · 远程界面优化 · 已发送
+
+[私有运行 50519660876](https://github.com/li2nengnai/SL/actions/runs/50519660876) 构建于 `1e8198a996f97f9875b83b9c53cfb09a12a57ae9`。归档在 `build/run-50519660876/`。未签名 arm64，App 与 Widget 同为 1.0.0 Build 26。两份 ZIP 摘要、check_ipa.py 和 sl_device.prepare 通过。签名前共 5,870,846 字节，SHA-256 为 `5c504b3cb92c017ef9436c0c099f57aa1eef4550fdd52e4089ffba36a0f03b3a`。桌面同名包见交接提示词，Taildrop 已发送一次。
+
+iPhone 15 Pro 模拟器 18/18，含远程合成画布的右键复位、滚轮、缩放恢复、键盘草稿、横屏、退出与切后台恢复。已核对首页深浅色和学习截图。截图不含实况远程页。本人仍需确认手机收件、原签覆盖安装、按钮形状、原配对、实况交互与延迟。上个真机版本为 Build 25，保留原归档，不卸载。
+
+## 历史记录 · Build 25 后的远程控件候选 · 455159c
 
 同一工作树与分支。主屏幕和单窗口共用 App/SLRemoteConsole.swift。连接成功后收起待机胶囊，顶部标题菜单切换来源。大画面保留进入前的缩放位置，退出横屏回到原画布。App/SL.swift 仅注册方向代理，App/SLRemoteOrientation.swift 向当前窗口请求系统旋转，其他页面仍使用竖屏。系统拒绝旋转时保留竖屏全屏的退出操作。没有修改 project.yml、网络协议、配对、服务、学习数据或媒体。
 

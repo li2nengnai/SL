@@ -1,6 +1,12 @@
 # SL 项目交接提示词
 
-## 最新接手点 · Build 25 之后的远程界面候选
+## 最新接手点 · Build 26 已发送，待本人真机验收
+
+工作树 `.local/SL-space-polish`，分支 `antigravity/sl-remote-inline-polish`。远程改动 `455159c`，构建提交 `1e8198a`，[私有构建 50519660876](https://github.com/li2nengnai/SL/actions/runs/50519660876)。App 和 Widget 均为 1.0.0 Build 26，模拟器 18/18。已通过 Taildrop 传送 `SL-Build26-v1.0.0-远程界面优化-20261220-0205.ipa`，手机收件、签装和真机结果待确认。尚未合入 main。保留 Build 25 和原 18756 配对与常驻服务。
+
+下次用户说「正常 IPA 发来」直接按 [AGENTS.md](AGENTS.md) 和[开发指南](DEVELOPMENT.zh-CN.md#ipa-交付流程)执行。后续仅改交付规则和交接文档时不要重打 Build 26。
+
+## 历史接手点 · Build 25 之后的远程界面候选
 
 在 `.local/SL-space-polish` 的 `antigravity/sl-remote-inline-polish` 分支继续。基线 `3cad669` 的功能与真机 Build 25（`6bef63d`）相同。界面候选 `455159c` 仅在本地，未推送、未合入、未生成新 IPA。切勿把 Build 25 的 18 项模拟器结果当成本次验收。
 
