@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct SLApp: App {
+    @UIApplicationDelegateAdaptor(SLRemoteOrientation.self) private var orientation
     @StateObject private var desk = Desk()
     @StateObject private var learning = Learning()
     @StateObject private var experienceUpdates = ExperienceUpdates()

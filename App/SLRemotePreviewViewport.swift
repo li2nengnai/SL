@@ -20,6 +20,12 @@ struct SLRemotePreviewViewport: Equatable {
         sizedFrame(in: area, source: source, at: CGPoint(x: area.width / 2, y: area.height / 2))
     }
 
+    func remotePoint(_ point: CGPoint, in area: CGSize, source: CGSize) -> CGPoint? {
+        let image = frame(in: area, source: source)
+        guard CGRect(origin: .zero, size: area).contains(point), image.contains(point) else { return nil }
+        return CGPoint(x: (point.x - image.minX) / image.width, y: (point.y - image.minY) / image.height)
+    }
+
     func scaled(to scale: CGFloat, at anchor: CGPoint, in area: CGSize, source: CGSize = SLRemotePreviewViewport.sourceSize) -> Self {
         let before = frame(in: area, source: source)
         guard before.width > 0, before.height > 0, scale.isFinite,

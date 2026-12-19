@@ -210,13 +210,13 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
                     self.status = windows ? "正在读取电脑窗口" : "已核对，等待画面"
                 case .catalog(let rows):
                     self.choices = rows
-                    self.status = "选择窗口 · 仅查看"
+                    self.status = "选择窗口"
                 case .frame(let frame):
                     defer { self.socket?.displayed() }
                     if windows && self.target == nil { return }
                     self.frames.image = frame
                     if !self.hasFrame { self.hasFrame = true }
-                    if self.status != "已连接 · 仅查看" { self.status = "已连接 · 仅查看" }
+                    if self.status != "已连接" { self.status = "已连接" }
                 case .ended(let reason):
                     self.fail(reason)
                 }
@@ -293,7 +293,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         guard let art else { return }
         frames.image = art
         hasFrame = true
-        status = "合成测试画面 · 仅查看"
+        status = "合成测试画面"
         sessionKind = .mainDisplay
         inlineError = nil
         running = true

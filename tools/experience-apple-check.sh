@@ -28,6 +28,8 @@ xcrun swiftc App/SLPageLayoutModel.swift App/SLFocusPolicy.swift tools/experienc
 "$model/model-check"
 xcrun swiftc App/SLPrivateRemoteViewingPolicy.swift App/SLRemotePreviewViewport.swift tools/sl-private-remote-viewing-policy-check.swift -o "$model/private-view-policy"
 "$model/private-view-policy"
+xcrun swiftc App/SLRemotePreviewViewport.swift tools/sl-remote-preview-model-check.swift -o "$model/remote-viewport"
+"$model/remote-viewport"
 xcrun swiftc App/SLPrivateRemoteViewingPolicy.swift tools/sl-private-remote-apple-handshake.swift -o "$model/private-view-apple-handshake"
 "$model/private-view-apple-handshake"
 xcodegen generate

@@ -12,6 +12,11 @@ struct SLRemotePreviewModelCheck {
             precondition(close(initial.midX, area.width / 2) && close(initial.midY, area.height / 2))
             precondition(initial.width <= area.width + 1e-6 && initial.height <= area.height + 1e-6)
             precondition(close(initial.width / initial.height, 1.6))
+            let source = SLRemotePreviewViewport.sourceSize
+            let center = CGPoint(x: initial.midX, y: initial.midY)
+            let hit = fitted.remotePoint(center, in: area, source: source)!
+            precondition(close(hit.x, 0.5) && close(hit.y, 0.5))
+            precondition(fitted.remotePoint(.zero, in: area, source: source) == nil)
 
             let anchor = CGPoint(x: area.width * 0.45, y: area.height * 0.52)
             let closeUp = fitted.scaled(to: 3.2, at: anchor, in: area)
@@ -23,6 +28,9 @@ struct SLRemotePreviewModelCheck {
             let shoved = closeUp.panned(by: CGSize(width: -100_000, height: 100_000), in: area)
             let panned = shoved.frame(in: area)
             precondition(close(panned.maxX, area.width) && close(panned.minY, 0))
+            let point = shoved.remotePoint(center, in: area, source: source)!
+            precondition(close(point.x, shoved.center.x) && close(point.y, shoved.center.y))
+            precondition(shoved.remotePoint(CGPoint(x: -1, y: 10), in: area, source: source) == nil)
             precondition(fitted.frame(in: area) == initial)
             precondition(fitted.scaled(to: 90, at: anchor, in: area).zoom == 5)
             precondition(closeUp.scaled(to: 0, at: anchor, in: area) == fitted)

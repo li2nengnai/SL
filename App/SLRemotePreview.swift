@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native private viewing is distinct from the explicitly offline zoom demonstration.
+/// The offline example never receives a live session.
 struct SLRemoteDesktopEntry: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -37,7 +37,7 @@ struct SLRemoteDesktopEntry: View {
                 }
             }
             .background(Color.paper.ignoresSafeArea())
-            .navigationTitle(large ? "仅查看" : "远程电脑")
+            .navigationTitle(large ? "大画面" : "远程电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
@@ -49,7 +49,7 @@ struct SLRemoteDesktopEntry: View {
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     if viewer.running && viewer.hasFrame {
-                        Button(large ? "退出大画面" : "大画面") {
+                        Button(large ? "还原" : "大画面") {
                             withAnimation(SLMotion.selection(reduced: reduced)) {
                                 large.toggle()
                             }
@@ -59,7 +59,7 @@ struct SLRemoteDesktopEntry: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if viewer.running {
-                        Button("断开") { viewer.disconnect("已断开") }
+                        Button(viewer.hasFrame ? "断开" : "取消") { viewer.disconnect("已断开") }
                             .accessibilityIdentifier("sl-private-view-toolbar-disconnect")
                     } else {
                         Button("完成") { dismiss() }
@@ -67,7 +67,7 @@ struct SLRemoteDesktopEntry: View {
                     }
                 }
             }
-            .onChange(of: viewer.running) { _, now in if !now { large = false } }
+            .onChange(of: viewer.hasFrame) { _, now in if !now { large = false } }
             .fullScreenCover(isPresented: $showsPreview) { SLRemotePreview() }
         }
     }
