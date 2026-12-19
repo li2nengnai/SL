@@ -49,15 +49,23 @@ xcodebuild -project SL.xcodeproj -scheme SL -configuration Debug \
   -only-testing:SLUITests/SLExperienceUITests -only-testing:SLUITests/SLUITests/testSpaceAndStudy \
   -only-testing:SLUITests/SLBridgePairImportUITests \
   -resultBundlePath "$model/Experience.xcresult" test | tee "$model/test.log"
+# Match the complete Xcode 26 XCTest receipt, not a substring such as
+# a different test class or a plain-text "not passed" message.
+require_xctest_pass() {
+  local suite="$1" name="$2" line count
+  line="^Test Case '-\[SLUITests\.${suite} ${name}\]' passed \([0-9]+(\.[0-9]+)? seconds\)\.$"
+  count="$(LC_ALL=C grep -Ec -- "$line" "$model/test.log" || true)"
+  if [[ "$count" != '1' ]]; then
+    printf 'Expected one exact passed XCTest receipt: SLUITests.%s %s\n' "$suite" "$name" >&2
+    return 1
+  fi
+}
 for t in testAllStudyPagesHaveLiveLayoutEntry testLibraryDragSizeUndoRelaunchAndPageIsolation testBusinessSaveAndTextFocusAreBlockedOnlyWhileComposing testFocusPersistsInAppAndCanStopEvenWithoutLiveActivityAppearance testUnifiedRemoteEntryPreviewsBeforeAnyExplicitConnection testUnifiedRemoteLargeCanvasExpandsAndRestoresViewport; do
-  grep -F "SLExperienceUITests $t]' passed" "$model/test.log" >/dev/null ||
-  grep -F "SLExperienceUITests.$t()" "$model/test.log" | grep -F "passed" >/dev/null
+  require_xctest_pass SLExperienceUITests "$t"
 done
-grep -F "SLUITests testSpaceAndStudy]' passed" "$model/test.log" >/dev/null ||
-grep -F "SLUITests.testSpaceAndStudy()" "$model/test.log" | grep -F "passed" >/dev/null
+require_xctest_pass SLUITests testSpaceAndStudy
 for t in testManualPasteShowsErrorsWithoutSavingOrOpeningNetwork testCanonicalManualInputStillRequiresIndependentCode; do
-  grep -F "SLBridgePairImportUITests $t]' passed" "$model/test.log" >/dev/null ||
-  grep -F "SLBridgePairImportUITests.$t()" "$model/test.log" | grep -F "passed" >/dev/null
+  require_xctest_pass SLBridgePairImportUITests "$t"
 done
 printf '%s\n' "SL_BUILD8_EXPERIENCE_APPLE_PASS (fresh simulator, no real pair/account)"
 printf 'Local native test records: %s\n' "$model"
