@@ -1,5 +1,9 @@
 # SL 项目交接提示词
 
+## 最新接手点 · 远程界面与首页展开
+
+给反重力的完整提示词见 [ANTIGRAVITY.zh-CN.md](ANTIGRAVITY.zh-CN.md)。请在正式根目录下的 `.local/SL-space-polish` 工作，分支 `codex/sl-window-picker`，界面提交 `93687cf`。本机打开 `build/SL-Preview/index.html`，加 `#remote` 可直达远程合成演示。不要从根目录 main 或旧 18751 接续。本轮只有 Windows 预览和本地检查，未编译、未合入、未生成新 IPA。
+
 ## 当前接手点 · 目录与单窗候选
 
 正式根目录的 .local/SL-space-polish 现检出 codex/sl-window-picker。8892d5f 在 codex/sl-space-polish 撤下函数实验室，恢复旧主按钮，资料库分层，搜索仍跨目录。f8b9e38 在此基础上加入独立的原生单窗口查看候选。只取资料库更新可直接从 8892d5f 新建工作树。
