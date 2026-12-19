@@ -76,6 +76,13 @@ struct Space: Codable, Identifiable, Equatable {
     var resume = true
 
     var link: Tool { Tool(id: id, name: name, icon: icon, kind: .space, value: id) }
+
+    func canPlace(_ pin: Pin, in area: CGSize) -> Bool {
+        let frame = pin.frame(in: area)
+        guard frame.width >= 44, frame.height >= (pin.size == 2 ? 124 : 52) else { return false }
+        let margin = frame.insetBy(dx: -4, dy: -4)
+        return !pins.contains { $0.id != pin.id && margin.intersects($0.frame(in: area)) }
+    }
 }
 
 struct Library: Codable {
@@ -102,7 +109,9 @@ struct Library: Codable {
         set { spaces[spaceIndex] = newValue }
     }
     var catalog: [Tool] { items + Tool.builtins + spaces.map(\.link) }
-    func tool(_ id: String) -> Tool? { catalog.first { $0.id == id } }
+    func tool(_ id: String) -> Tool? {
+        items.first { $0.id == id } ?? Tool.builtins.first { $0.id == id } ?? spaces.first { $0.id == id }?.link
+    }
 
     mutating func touch(_ id: String) {
         guard active.recent.first != id else { return }
@@ -118,39 +127,21 @@ struct Library: Codable {
         }
     }
 
-    mutating func addPin(_ item: Tool) {
-        var pins = active.pins
-        guard !pins.contains(where: { $0.id == item.id }), item.id != current else { return }
-        let wide = [.memo,.photo,.clock,.countdown].contains(item.kind)
-        let size = wide ? 2 : 1
-        for row in 0...5 {
-            for col in (wide ? [0.0] : [0.0, 0.54]) {
-                let y = Double(row) * 0.16
-                if pins.contains(where: { abs($0.y - y) < ($0.size == 2 || wide ? 0.28 : 0.14) &&
-                    (wide || $0.size == 2 || abs($0.x - col) < 0.46) }) { continue }
-                pins.append(Pin(id: item.id, x: col, y: y, size: size))
-                active.pins = pins
-                return
-            }
-        }
-        active.pins.append(Pin(id: item.id, x: 0.25, y: 0.45, size: size))
-    }
-
-    /// This particular tool never falls back to the overlapping legacy position.
-    func remotePinInFreeCell(in area: CGSize) -> Pin? {
+    mutating func addPin(_ item: Tool, in area: CGSize) -> Bool {
         guard area.width.isFinite, area.height.isFinite, area.width >= 96, area.height >= 52,
-              !active.pins.contains(where: { $0.id == Tool.remoteDesktopID }) else { return nil }
-        let occupied = active.pins.map { $0.frame(in: area) }
+              item.id != current, !active.pins.contains(where: { $0.id == item.id }) else { return false }
+        let wide = [Kind.memo, .photo, .clock, .countdown].contains(item.kind)
         for row in 0...5 {
-            for column in [0.0, 0.54] {
-                let y = Double(row) * 0.16
-                guard y * area.height + 52 <= area.height else { continue }
-                let candidate = Pin(id: Tool.remoteDesktopID, x: column, y: y)
-                let margin = candidate.frame(in: area).insetBy(dx: -4, dy: -4)
-                if !occupied.contains(where: { margin.intersects($0) }) { return candidate }
+            let y = Double(row) * 0.16
+            guard y * area.height + (wide ? 124 : 52) <= area.height else { break }
+            for column in (wide ? [0.0] : [0.0, 0.54]) {
+                let pin = Pin(id: item.id, x: column, y: y, size: wide ? 2 : 1)
+                guard active.canPlace(pin, in: area) else { continue }
+                active.pins.append(pin)
+                return true
             }
         }
-        return nil
+        return false
     }
 
     mutating func remove(_ id: String) {

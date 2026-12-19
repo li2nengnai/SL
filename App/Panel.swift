@@ -67,9 +67,8 @@ struct Panel: View {
         }
         .sheet(item: $newItem) { item in
             NavigationStack {
-                ToolEditor(item: item, pinNew: desk.data.tool(item.id) == nil) { saved in
-                    if mode == .primary { desk.data.active.primary = saved.id }
-                }
+                ToolEditor(item: item, pinArea: desk.data.tool(item.id) == nil ? homePinArea : nil,
+                           makePrimary: mode == .primary)
             }.presentationDragIndicator(.visible)
         }
         .alert(create ? "新建空间" : "空间名称", isPresented: $showName) {
@@ -262,19 +261,16 @@ struct Panel: View {
 
     @discardableResult
     private func addToCurrentSpace(_ item: Tool) -> Bool {
-        if item.id != Tool.remoteDesktopID {
-            desk.data.addPin(item)
-            return true
-        }
         guard homePinArea.width > 0, homePinArea.height > 0 else {
             placementNotice = "桌面还没准备好。回到当前空间，再试一次。"
             return false
         }
-        guard let candidate = desk.data.remotePinInFreeCell(in: homePinArea) else {
+        var updated = desk.data
+        guard updated.addPin(item, in: homePinArea) else {
             placementNotice = "这个空间没有空位。可以先移除一个组件，或换到另一个空间。"
             return false
         }
-        desk.data.active.pins.append(candidate)
+        desk.data = updated
         return true
     }
 

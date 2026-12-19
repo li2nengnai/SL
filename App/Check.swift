@@ -44,10 +44,33 @@ extension Learning {
         let desk = Space(name:"试验")
         home.spaces.append(desk)
         home.current = desk.id
-        home.addPin(home.tool("/practice")!)
+        let area = CGSize(width: 351, height: 460)
+        let practice = home.tool("/practice")!
+        precondition(home.addPin(practice, in: area))
+        precondition(!home.addPin(practice, in: area))
         home.touch("/practice")
         let decoded = try JSONDecoder().decode(Library.self,from:JSONEncoder().encode(home))
         precondition(decoded.active.pins.first?.id == "/practice" && decoded.active.recent == ["/practice"])
+        let otherSpaces = Array(home.spaces.dropLast())
+        for item in Tool.builtins where item.kind == .study {
+            _ = home.addPin(item, in: area)
+        }
+        let full = home.active.pins
+        precondition(full.count == 12)
+        precondition(!home.addPin(Tool.remoteDesktop, in: area))
+        precondition(!home.addPin(Tool.builtins[0], in: area) && home.active.pins == full)
+        var overlap = full[0]
+        overlap.x = full[1].x
+        precondition(!home.active.canPlace(overlap, in: area))
+        overlap = full[0]
+        overlap.size = 2
+        precondition(!home.active.canPlace(overlap, in: area))
+        home.active.pins.removeFirst()
+        precondition(home.addPin(Tool.remoteDesktop, in: area))
+        home.active.pins.removeAll { $0.id == Tool.remoteDesktopID }
+        let reopened = try JSONDecoder().decode(Library.self, from: JSONEncoder().encode(home))
+        precondition(reopened.active.pins == Array(full.dropFirst()))
+        precondition(Array(reopened.spaces.dropLast()) == otherSpaces)
         home.remove(desk.id)
         precondition(home.active.id == "personal")
         try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)

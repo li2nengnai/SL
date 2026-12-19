@@ -131,8 +131,9 @@ struct SLComposedPage<Regions: View>: View {
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                ForEach(current.order) { section in
-                    let placement = current.style(section)
+                let layout = current
+                ForEach(layout.order) { section in
+                    let placement = layout.style(section)
                     let window = max(1, proxy.size.width)
                     let floor: CGFloat = section == .main ? 288 : 214
                     let possible = textSize.isAccessibilitySize ? window : min(window, max(floor, window * CGFloat(placement.size.fraction)))

@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 
 struct PinFace: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let item: Tool
     let size: Int
     @State private var photo: UIImage?
@@ -22,13 +23,16 @@ struct PinFace: View {
                             Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                         }
                         if size == 1 {
-                            if item.kind == .space || item.kind == .link { Spacer(minLength: 0); Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.secondary) }
+                            if !textSize.isAccessibilitySize && (item.kind == .space || item.kind == .link) {
+                                Spacer(minLength: 0)
+                                Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                            }
                             if [.clock,.counter,.countdown].contains(item.kind) { detail }
                         }
                     }
                     if size == 2 { detail }
                 }
-                .minimumScaleFactor(0.75).padding(.horizontal, 16)
+                .minimumScaleFactor(0.75).padding(.horizontal, textSize.isAccessibilitySize ? 10 : 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == 0 ? .center : .leading)
@@ -64,8 +68,9 @@ struct ToolEditor: View {
     @EnvironmentObject private var desk: Desk
     @Environment(\.dismiss) private var dismiss
     @State var item: Tool
-    let pinNew: Bool
-    var didSave: ((Tool) -> Void)? = nil
+    var pinArea: CGSize? = nil
+    var makePrimary = false
+    @State private var noRoom = false
     @State private var selection: PhotosPickerItem?
     @State private var image: UIImage?
     @State private var failed = false
@@ -164,6 +169,9 @@ struct ToolEditor: View {
             image = small
         }
         .alert("无法存储照片，请重新选择。", isPresented: $failed) { Button("好") {} }
+        .alert("已存到资料库", isPresented: $noRoom) {
+            Button("知道了") { dismiss() }
+        } message: { Text("桌面空间不足。腾出位置后，可从资料库再添加。") }
         .confirmationDialog("从所有空间删除这个项目？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 guard !composing else { return }
@@ -192,11 +200,13 @@ struct ToolEditor: View {
                 item.date = .now
             } catch { failed = true; return }
         }
-        desk.data.save(item)
-        if pinNew { desk.data.addPin(item) }
-        if item.kind == .memo { desk.data.touch(item.id) }
-        dismiss()
-        didSave?(item)
+        var updated = desk.data
+        updated.save(item)
+        let placed = pinArea.map { updated.addPin(item, in: $0) } ?? true
+        if makePrimary { updated.active.primary = item.id }
+        if item.kind == .memo { updated.touch(item.id) }
+        desk.data = updated
+        if placed { dismiss() } else { noRoom = true }
     }
 }
 

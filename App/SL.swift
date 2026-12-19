@@ -45,6 +45,7 @@ struct Home: View {
     @State private var drag: String?
     @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
+    @State private var blocked = false
     @ScaledMetric private var headerSize = 36.0
 
     private var active: Space { desk.data.active }
@@ -83,7 +84,7 @@ struct Home: View {
             .presentationCornerRadius(32)
         }
         .sheet(item: $editor) { item in
-            NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
+            NavigationStack { ToolEditor(item: item) }.presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $graph) { GraphLab() }
         .fullScreenCover(item: $study) { tool in
@@ -110,8 +111,10 @@ struct Home: View {
             if editing {
                 Button("取消") {
                     if let old = layoutBeforeEdit {
-                        desk.data.active.pins = old.pins.filter { desk.data.tool($0.id) != nil }
-                        desk.data.active.primary = desk.data.tool(old.primary) == nil ? "new" : old.primary
+                        var restored = active
+                        restored.pins = old.pins.filter { desk.data.tool($0.id) != nil }
+                        restored.primary = desk.data.tool(old.primary) == nil ? "new" : old.primary
+                        desk.data.active = restored
                     }
                     finishEdit()
                 }.frame(height: 44)
@@ -124,7 +127,7 @@ struct Home: View {
                     VStack(alignment: .leading, spacing: 2) {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
                             Text(context.date, format: .dateTime.month(.defaultDigits).day().weekday(.wide))
-                                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                         }
                         HStack(spacing: 9) {
                             Text(active.name)
@@ -137,6 +140,7 @@ struct Home: View {
                         }
                     }.contentShape(Rectangle())
                 }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
+                    .accessibilityValue("第 \(desk.data.spaceIndex + 1) 个空间，共 \(desk.data.spaces.count) 个")
                 Spacer(minLength: 8)
                 Button { page = .recent } label: {
                     Image(systemName: "clock.arrow.circlepath").frame(width: 46, height: 46).slGlass(Circle(), interactive: true)
@@ -182,7 +186,7 @@ struct Home: View {
                         pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
                     }
                 }
-            }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(.opacity)
+            }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(reduce ? .identity : .opacity)
                 .onAppear { homePinArea = size }
                 .onChange(of: size) { _, updated in homePinArea = updated }
         }
@@ -205,17 +209,14 @@ struct Home: View {
                     .accessibilityAction(named: Text("向上移动")) { nudge(pin.id, dx: 0, dy: -20, in: size, width: w, height: h) }
                     .accessibilityAction(named: Text("向下移动")) { nudge(pin.id, dx: 0, dy: 20, in: size, width: w, height: h) }
                     .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("sl-home-grid")).onChanged { value in
-                        drag = pin.id
+                        if drag != pin.id { drag = pin.id; blocked = false }
                         translation = value.translation
                     }.onEnded { value in
-                        guard let index = active.pins.firstIndex(where: { $0.id == pin.id }) else { return }
-                        var pins = active.pins
-                        var moved = pins.remove(at: index)
+                        var moved = pin
                         moved.x = snapped(x + value.translation.width, extent: size.width, item: w)
                         moved.y = snapped(y + value.translation.height, extent: size.height, item: h)
-                        pins.append(moved)
                         withAnimation(motion) {
-                            desk.data.active.pins = pins
+                            commitPin(moved, in: size)
                             drag = nil
                             translation = .zero
                         }
@@ -223,17 +224,18 @@ struct Home: View {
                     .overlay(alignment: .topLeading) {
                         Button { withAnimation(motion) { desk.data.active.pins.removeAll { $0.id == pin.id } } } label: {
                             Image(systemName: "minus.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white,.black)
-                                .font(.title3).frame(width: 40,height: 40)
+                                .font(.title3).frame(width: 44,height: 44)
                         }.offset(x: -18, y: -16).accessibilityLabel("移除" + item.name)
                     }
                     .overlay(alignment: .bottomTrailing) {
                         Button {
-                            if let i = active.pins.firstIndex(where: { $0.id == pin.id }) {
-                                withAnimation(motion) { desk.data.active.pins[i].size = (pin.size + 1) % 3 }
-                            }
+                            var resized = pin
+                            resized.size = (pin.size + 1) % 3
+                            if resized.size == 2 && !active.canPlace(resized, in: size) { resized.size = 0 }
+                            withAnimation(motion) { commitPin(resized, in: size) }
                         } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right.circle.fill").symbolRenderingMode(.palette)
-                                .foregroundStyle(.black,.white).font(.title3).frame(width: 40,height: 40)
+                                .foregroundStyle(.black,.white).font(.title3).frame(width: 44,height: 44)
                         }.offset(x: 15, y: 14).accessibilityLabel("调整大小")
                     }
             } else {
@@ -258,6 +260,17 @@ struct Home: View {
         .offset(x: x + delta.width, y: y + delta.height)
     }
 
+    private func commitPin(_ pin: Pin, in area: CGSize) {
+        blocked = false
+        guard let index = active.pins.firstIndex(where: { $0.id == pin.id }),
+              pin != active.pins[index] else { return }
+        guard active.canPlace(pin, in: area) else {
+            blocked = true
+            return
+        }
+        desk.data.active.pins[index] = pin
+    }
+
     private func snapped(_ coordinate: CGFloat, extent: CGFloat, item: CGFloat) -> Double {
         guard extent > 0, coordinate.isFinite else { return 0 }
         let limit = max(0, extent - item)
@@ -269,31 +282,41 @@ struct Home: View {
 
     private func nudge(_ id: String, dx: CGFloat, dy: CGFloat, in size: CGSize, width: CGFloat, height: CGFloat) {
         guard editing, let index = active.pins.firstIndex(where: { $0.id == id }) else { return }
-        let pin = active.pins[index]
+        var pin = active.pins[index]
         let x = min(pin.x * size.width, max(0, size.width - width))
         let y = min(pin.y * size.height, max(0, size.height - height))
-        withAnimation(motion) {
-            desk.data.active.pins[index].x = snapped(x + dx, extent: size.width, item: width)
-            desk.data.active.pins[index].y = snapped(y + dy, extent: size.height, item: height)
-        }
+        pin.x = snapped(x + dx, extent: size.width, item: width)
+        pin.y = snapped(y + dy, extent: size.height, item: height)
+        withAnimation(motion) { commitPin(pin, in: size) }
     }
     private var footer: some View {
         VStack(spacing: 14) {
-            if editing {
-                Text("拖动摆放，右下角切换大小")
-                    .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
-                    .slGlass(Capsule(), interactive: true)
-            } else if active.resume, let last = active.recent.first, last != main.id,
-                      let item = desk.data.tool(last), item.kind != .space {
-                Button { launch(item) } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "arrow.uturn.forward")
-                        Text("继续 · " + item.name).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.caption2.bold())
-                    }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
-                        .slGlass(Capsule(), interactive: true)
-                }.buttonStyle(SoftPress()).accessibilityIdentifier("resume")
-            }
+            // Keep the measured pin area stable through editing and recent-item changes.
+            HStack(spacing: 10) {
+                if editing {
+                    Text(blocked ? "位置已占用，已回到原位" : "拖动摆放，右下角调整大小")
+                        .font(.footnote.weight(.medium)).lineLimit(2).minimumScaleFactor(0.75)
+                        .multilineTextAlignment(.center)
+                        .sensoryFeedback(.warning, trigger: blocked) { _, value in value }
+                } else {
+                    if active.id != "personal", let home = desk.data.spaces.first(where: { $0.id == "personal" }) {
+                        Button { switchSpace(home.id) } label: {
+                            Image(systemName: "house").frame(width: 44, height: 44).slGlass(Circle(), interactive: true)
+                        }.accessibilityLabel("回到" + home.name).accessibilityIdentifier("return-home")
+                    }
+                    if active.resume, let last = active.recent.first, last != main.id,
+                       let item = desk.data.tool(last), item.kind != .space {
+                        Button { launch(item) } label: {
+                            Label("继续 · " + item.name, systemImage: "arrow.uturn.forward").lineLimit(1)
+                                .padding(.horizontal, 16).frame(height: 44).slGlass(Capsule(), interactive: true)
+                        }.accessibilityIdentifier("resume")
+                    } else if active.pins.isEmpty {
+                        Button { page = .library } label: {
+                            Label("挑选桌面组件", systemImage: "plus").frame(minHeight: 44)
+                        }
+                    }
+                }
+            }.frame(height: 44).font(.subheadline.weight(.semibold)).buttonStyle(SoftPress())
             HStack(spacing: 12) {
                 Button {
                     if editing { page = .primary }
@@ -320,6 +343,7 @@ struct Home: View {
         withAnimation(motion) { desk.data.current = id }
     }
     private func beginEdit() {
+        blocked = false
         layoutBeforeEdit = active
         withAnimation(motion) { editing = true }
     }
@@ -337,7 +361,6 @@ struct Home: View {
         switch item.kind {
         case .space: switchSpace(item.id)
         case .study:
-            desk.data.touch(item.id)
             study = item
         case .compose:
             editor = Tool(name: "", icon: "note.text", kind: .memo)
@@ -354,8 +377,10 @@ struct Home: View {
         case .counter:
             var next = item
             next.value = String((Int(item.value) ?? 0) + 1)
-            desk.data.save(next)
-            desk.data.touch(item.id)
+            var updated = desk.data
+            updated.save(next)
+            updated.touch(item.id)
+            desk.data = updated
         default:
             desk.data.touch(item.id)
             editor = item
