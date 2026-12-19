@@ -127,7 +127,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.selection = True
         self.oversize = False
 
-    async def open(self, *, enabled=True, phone="127.0.0.1", use_tls=True):
+    async def open(self, *, enabled=True, phone="127.0.0.1", use_tls=True, windows=None):
         bound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         bound.bind(("127.0.0.1", 0))
         self.addCleanup(bound.close)
@@ -143,7 +143,12 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             if self.oversize:
                 return b"\xff\xd8" + bytes(MAX_FRAME) + b"\xff\xd9"
             return jpeg((len(self.frames)*13 % 250, 89, 131))
-        service = PrivateViewer(Binding("127.0.0.1", port, phone, "fixture-one"), identity, selected, next_frame, fixture=True)
+        binding = Binding("127.0.0.1", port, phone, "fixture-one")
+        if windows is None:
+            service = PrivateViewer(binding, identity, selected, next_frame, fixture=True)
+        else:
+            from sl_window_picker import WindowViewer
+            service = WindowViewer(binding, identity, selected, windows, fixture=True)
         if enabled:
             service.open_for_viewing()
         runner = web.AppRunner(service.app(), shutdown_timeout=0.5)
@@ -176,6 +181,54 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             await ws.close()
         self.assertEqual(len(set(out)), 3)
         self.assertEqual(set(self.frames), {"fixture-one"})
+
+    async def test_window_catalog_select_refresh_switch_and_revoke(self):
+        class Art:
+            def __init__(self, title, color):
+                self.title, self.color = title, color
+                self.minimized = True
+
+            def describe(self):
+                return dict(title=self.title, app="Example", minimized=self.minimized)
+
+            def restore(self):
+                self.minimized = False
+
+            def frame(self):
+                return jpeg(self.color)
+
+        red, blue = Art("红", "red"), Art("蓝", "blue")
+        service = await self.open(windows=[red, blue])
+        with self.assertRaises(WSServerHandshakeError):
+            async with self.connect():
+                pass
+        async with self.connect(subprotocols=(service.protocol,)) as ws:
+            rows = await ws.receive_json()
+            self.assertEqual([r["title"] for r in rows], ["红", "蓝"])
+            self.assertTrue(red.minimized and blue.minimized)
+            await ws.send_str("windows")
+            updated = await ws.receive_json()
+            self.assertNotEqual(rows[0]["id"], updated[0]["id"])
+            await ws.send_str(updated[1]["id"])
+            self.assertEqual(await ws.receive_bytes(), blue.frame())
+            self.assertTrue(red.minimized and not blue.minimized)
+            await ws.send_str(ACK)
+            self.assertEqual(await ws.receive_bytes(), blue.frame())
+            await ws.send_str("windows")
+            updated = await ws.receive_json()
+            await ws.send_str(updated[0]["id"])
+            self.assertEqual(await ws.receive_bytes(), red.frame())
+            self.selection = False
+            await ws.send_str("windows")
+            self.assertIn((await ws.receive()).type, (WSMsgType.CLOSED, WSMsgType.CLOSE, WSMsgType.CLOSING))
+
+    async def test_window_catalog_rejects_unlisted_handle(self):
+        from sl_window_picker import Window
+        service = await self.open(windows=[Window(0, 0, "Closed")])
+        async with self.connect(subprotocols=(service.protocol,)) as ws:
+            self.assertEqual(await ws.receive_json(), [])
+            await ws.send_str("257")
+            self.assertIn((await ws.receive()).type, (WSMsgType.CLOSED, WSMsgType.CLOSE))
 
     async def test_default_off_and_denies_fake_forwarding(self):
         await self.open(enabled=False)

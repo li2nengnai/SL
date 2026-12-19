@@ -120,6 +120,9 @@ class PrivateViewer:
     The live profile cannot be constructed with another port, LAN, wildcard or loopback.
     Explicit fixture mode allows only a loopback bind and a loopback peer.
     """
+    protocol = PROTOCOL
+    frame_pause = 0.10
+
     def __init__(self, binding: Binding, identity: Callable[[], Awaitable[bool | tuple[dict, dict, str]]],
                  selected: Callable[[str], bool], capture: Callable[[str], Awaitable[bytes]],
                  *, fixture: bool = False, approved_phone: ApprovedPhone | None = None):
@@ -191,6 +194,9 @@ class PrivateViewer:
         except Exception:
             return False
 
+    async def _source(self, ws):
+        return self.binding.source_id
+
     async def view(self, request: web.Request) -> web.StreamResponse:
         transport = request.transport
         peer = transport.get_extra_info("peername") if transport else None
@@ -200,20 +206,21 @@ class PrivateViewer:
                 or not peer or peer[0] != self.binding.phone or not local or local[:2] != (self.binding.local, self.binding.port)
                 or request.headers.getall("Host", []) != [authority]
                 or request.headers.getall("Origin", []) not in ([], [f"https://{authority}"])
-                or request.headers.getall("Sec-WebSocket-Protocol", []) != [PROTOCOL]
+                or request.headers.getall("Sec-WebSocket-Protocol", []) != [self.protocol]
                 or not await self._identity_ok()):
             raise web.HTTPForbidden()
         if self.transport is not None:
             raise web.HTTPConflict()
         self.transport = transport
-        ws = web.WebSocketResponse(protocols=(PROTOCOL,), compress=False, max_msg_size=32,
+        ws = web.WebSocketResponse(protocols=(self.protocol,), compress=False, max_msg_size=32,
                                    timeout=1, heartbeat=None)
         guard = None
         try:
             await asyncio.wait_for(ws.prepare(request), 2)
             guard = asyncio.create_task(self._guard())
-            while self._selected() and not ws.closed and not transport.is_closing():
-                frame = await asyncio.wait_for(self.capture(self.binding.source_id), 2)
+            source = await self._source(ws)
+            while source is not None and self._selected() and not ws.closed and not transport.is_closing():
+                frame = await asyncio.wait_for(self.capture(source), 2)
                 if not self._selected() or transport.is_closing():
                     break
                 if (type(frame) is not bytes or not 4 <= len(frame) <= MAX_FRAME
@@ -221,9 +228,12 @@ class PrivateViewer:
                     break
                 await asyncio.wait_for(ws.send_bytes(frame), 2)
                 reply = await ws.receive(timeout=2)
+                if self.protocol != PROTOCOL and reply.type == WSMsgType.TEXT and reply.data == "windows":
+                    source = await self._source(ws)
+                    continue
                 if reply.type != WSMsgType.TEXT or reply.data != ACK:
                     break
-                await asyncio.sleep(0.10)
+                await asyncio.sleep(self.frame_pause)
         except (TimeoutError, OSError, RuntimeError):
             pass
         finally:

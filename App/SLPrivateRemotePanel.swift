@@ -90,20 +90,30 @@ struct SLPrivateRemotePanel: View {
                 .font(large ? .caption.weight(.semibold) : .subheadline)
                 .accessibilityIdentifier("sl-private-view-status")
             if scene == .active, viewer.running {
+                if let choices = viewer.choices {
+                    SLWindowPicker(windows: choices, choose: viewer.choose)
+                } else if let target = viewer.target, !large {
+                    HStack {
+                        Text(target.title).font(.subheadline).lineLimit(2)
+                        Spacer()
+                        Button("换窗口") { viewer.choose(nil) }
+                            .frame(minHeight: 44).fixedSize().disabled(viewer.image == nil)
+                    }
+                }
                 SLPrivateRemoteFeed(frames: viewer.frames, reduceMotion: reduceMotion,
                                     large: large, apertureHeight: apertureHeight)
             }
             if !viewer.running, let profile {
-                Button("连接电脑 · 仅查看") {
-                    message = ""
-                    guard scene == .active else { return }
-                    // Re-read the verified pair so a stale state cannot launch after reset.
-                    loadPair()
-                    if pair == profile { viewer.connect(profile) }
-                }
+                Button("连接电脑 · 仅查看") { connect(profile, windows: false) }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("sl-private-view-connect")
                 .frame(minHeight: 44)
+                Button("选择电脑窗口", systemImage: "macwindow") { connect(profile, windows: true) }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("sl-window-picker")
+                    .frame(minHeight: 44)
+                Text("需要电脑端开启单窗口共享。只列出已允许的窗口，点选会恢复最小化的窗口。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
                     HStack { pairChanges }
                     VStack(alignment: .leading) { pairChanges }
@@ -113,6 +123,13 @@ struct SLPrivateRemotePanel: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func connect(_ profile: SLPrivateRemotePair, windows: Bool) {
+        message = ""
+        guard scene == .active else { return }
+        loadPair()
+        if pair == profile { viewer.connect(profile, windows: windows) }
     }
 
     @ViewBuilder private var pairChanges: some View {
@@ -186,6 +203,44 @@ struct SLPrivateRemotePanel: View {
         clearDraft()
         editingPair = false
         forgetPair = false
+    }
+}
+
+private struct SLWindowPicker: View {
+    let windows: [SLWindowTarget]
+    let choose: (SLWindowTarget?) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = windows.filter {
+            term.isEmpty || $0.app.localizedCaseInsensitiveContains(term) || $0.title.localizedCaseInsensitiveContains(term)
+        }
+        HStack {
+            TextField("应用或窗口标题", text: $query).textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled().accessibilityIdentifier("sl-window-query")
+            Button { choose(nil) } label: {
+                Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+            }.accessibilityLabel("刷新窗口列表")
+        }
+        if matches.isEmpty {
+            Text(windows.isEmpty ? "没有可用窗口。请在电脑上选择要共享的窗口后刷新。" : "没有匹配的窗口")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+        ForEach(matches) { item in
+            Button { choose(item) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "macwindow").accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.app).font(.subheadline.weight(.semibold))
+                        Text(item.title).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                        if item.minimized { Text("已最小化").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.frame(minHeight: 48).contentShape(Rectangle())
+            }.buttonStyle(SoftPress())
+        }
     }
 }
 

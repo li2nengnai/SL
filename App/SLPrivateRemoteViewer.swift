@@ -9,7 +9,7 @@ import UIKit
 #endif
 
 private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
-    enum Event: Sendable { case connected, frame(CGImage), ended(String) }
+    enum Event: Sendable { case connected, catalog([SLWindowTarget]), frame(CGImage), ended(String) }
 
     private static let maxBytes = 512 * 1024
     private static let ack = Data("[\"ack\"]".utf8)
@@ -20,11 +20,15 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
     private var ended = false
     private var connected = false
     private var pendingFrame = false
+    private let windows: Bool
+    private var waitingForChoice = false
+    private var listOnNextAck = false
     private var started = DispatchTime.now()
     private var lastFrame = DispatchTime.now()
 
-    init(_ pair: SLPrivateRemotePair, endpoint: URL, callback: @escaping @Sendable (Event) -> Void) {
+    init(_ pair: SLPrivateRemotePair, endpoint: URL, windows: Bool, callback: @escaping @Sendable (Event) -> Void) {
         self.callback = callback
+        self.windows = windows
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, complete in
@@ -33,7 +37,7 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
         websocket.maximumMessageSize = Self.maxBytes
-        websocket.setSubprotocols([SLPrivateRemoteWire.protocolName])
+        websocket.setSubprotocols([windows ? SLPrivateRemoteWire.windowsProtocol : SLPrivateRemoteWire.protocolName])
         let settings = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         settings.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
         connection = NWConnection(to: .url(endpoint), using: settings)
@@ -49,13 +53,13 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
                 switch state {
                 case .ready:
                     guard !self.connected else { return }
-                    guard SLPrivateRemoteWire.acceptsNegotiated(self.connection) else {
+                    guard SLPrivateRemoteWire.acceptsNegotiated(self.connection, windows: self.windows) else {
                         self.finish("电脑未协商 SL 远程查看协议，连接已关闭。")
                         return
                     }
                     self.connected = true
                     self.callback(.connected)
-                    self.receive()
+                    self.receive(catalog: self.windows)
                 case .failed(let error):
                     if case .tls = error { self.finish("电脑证书不匹配或已失效，连接已关闭。") }
                     else { self.finish("未连上电脑。请检查 Tailscale 和电脑是否已开启查看。") }
@@ -76,23 +80,45 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
             guard let self, !self.ended else { return }
             let now = DispatchTime.now()
             if now >= self.started + 3_600 { self.finish("这次查看已到时限，可手动再连接。") }
-            else if now >= self.lastFrame + 12 {
+            else if now >= self.lastFrame + (self.waitingForChoice ? 120 : 12) {
                 self.finish(self.connected ? "电脑画面已停止，连接已关闭。" : "没有连接到电脑，请检查电脑端后重试。")
             } else { self.checkTime() }
         }
     }
 
-    private func receive() {
+    private func receive(catalog: Bool = false) {
         connection.receiveMessage { [weak self] data, context, complete, error in
             guard let self, self.connected, !self.ended else { return }
             guard error == nil, complete,
                   let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
-                    as? NWProtocolWebSocket.Metadata, meta.opcode == .binary,
-                  let data, (4...Self.maxBytes).contains(data.count), let image = Self.decode(data)
+                    as? NWProtocolWebSocket.Metadata, let data
             else { self.finish("画面传输已结束。"); return }
             self.lastFrame = .now()
+            if catalog {
+                guard meta.opcode == .text, let rows = SLWindowTarget.catalog(data) else {
+                    self.finish("无法读取电脑窗口列表。"); return
+                }
+                self.waitingForChoice = true
+                self.callback(.catalog(rows))
+                return
+            }
+            guard meta.opcode == .binary, (4...Self.maxBytes).contains(data.count), let image = Self.decode(data)
+            else { self.finish("窗口已关闭或无法显示，请重新选择。"); return }
             self.pendingFrame = true
             self.callback(.frame(image))
+        }
+    }
+
+    func choose(_ target: SLWindowTarget?) {
+        queue.async { [weak self] in
+            guard let self, self.windows, self.connected, !self.ended else { return }
+            if self.waitingForChoice {
+                self.waitingForChoice = false
+                self.lastFrame = .now()
+                self.send(Data((target?.id ?? "windows").utf8), catalog: target == nil)
+            } else if target == nil {
+                self.listOnNextAck = true
+            }
         }
     }
 
@@ -100,14 +126,20 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.connected, !self.ended, self.pendingFrame else { return }
             self.pendingFrame = false
-            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-            let context = NWConnection.ContentContext(identifier: "view-ack", metadata: [meta])
-            self.connection.send(content: Self.ack, contentContext: context, isComplete: true,
-                                 completion: .contentProcessed { [weak self] error in
-                guard let self, !self.ended else { return }
-                if error == nil { self.receive() } else { self.finish("电脑连接中断。") }
-            })
+            let list = self.listOnNextAck
+            self.listOnNextAck = false
+            self.send(list ? Data("windows".utf8) : Self.ack, catalog: list)
         }
+    }
+
+    private func send(_ data: Data, catalog: Bool) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "view-reply", metadata: [meta])
+        connection.send(content: data, contentContext: context, isComplete: true,
+                        completion: .contentProcessed { [weak self] error in
+            guard let self, !self.ended else { return }
+            if error == nil { self.receive(catalog: catalog) } else { self.finish("电脑连接中断。") }
+        })
     }
 
     private func finish(_ text: String) {
@@ -142,25 +174,31 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     var image: CGImage? { frames.image }
     @Published private(set) var running = false
     @Published private(set) var status = ""
+    @Published private(set) var choices: [SLWindowTarget]?
+    @Published private(set) var target: SLWindowTarget?
     private var generation: UUID?
     private var socket: SLPrivateRemoteViewerSocket?
 
-    func connect(_ profile: SLPrivateRemotePair) {
+    func connect(_ profile: SLPrivateRemotePair, windows: Bool = false) {
         guard !running, let url = profile.endpoint else { return }
         let id = UUID()
         generation = id
         running = true
         status = "正在核对电脑"
-        let next = SLPrivateRemoteViewerSocket(profile, endpoint: url) { [weak self] event in
+        let next = SLPrivateRemoteViewerSocket(profile, endpoint: url, windows: windows) { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == id else { return }
                 switch event {
                 case .connected:
-                    self.status = "已核对，等待画面"
+                    self.status = windows ? "正在读取电脑窗口" : "已核对，等待画面"
+                case .catalog(let rows):
+                    self.choices = rows
+                    self.status = "选择窗口 · 仅查看"
                 case .frame(let frame):
+                    defer { self.socket?.displayed() }
+                    if windows && self.target == nil { return }
                     self.frames.image = frame
                     if self.status != "已连接 · 仅查看" { self.status = "已连接 · 仅查看" }
-                    self.socket?.displayed()
                 case .ended(let reason):
                     self.disconnect(reason)
                 }
@@ -168,6 +206,14 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         }
         socket = next
         next.start()
+    }
+
+    func choose(_ item: SLWindowTarget?) {
+        choices = nil
+        frames.image = nil
+        target = item
+        status = item == nil ? "正在读取电脑窗口" : "正在打开窗口"
+        socket?.choose(item)
     }
 
     #if DEBUG && targetEnvironment(simulator)
@@ -195,6 +241,8 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
 
     func disconnect(_ reason: String = "") {
         generation = nil
+        choices = nil
+        target = nil
         frames.image = nil
         socket?.stop()
         socket = nil

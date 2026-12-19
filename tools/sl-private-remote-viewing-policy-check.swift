@@ -3,6 +3,13 @@ import Foundation
 @main enum SLPrivateRemoteViewingPolicyCheck {
     static func main() {
         precondition(SLPrivateRemoteWire.acceptsNegotiated("sl.remote.view.v1"))
+        precondition(!SLPrivateRemoteWire.acceptsNegotiated("sl.remote.windows.v1"))
+        precondition(!SLPrivateRemoteWire.acceptsNegotiated("sl.remote.view.v1", windows: true))
+        precondition(SLPrivateRemoteWire.acceptsNegotiated("sl.remote.windows.v1", windows: true))
+        let window = #"{"id":"abc0123456789def","app":"SL","title":"例子","minimized":false}"#
+        precondition(SLWindowTarget.catalog(Data("[\(window)]".utf8))?.first?.title == "例子")
+        precondition(SLWindowTarget.catalog(Data("[\(window),\(window)]".utf8)) == nil)
+        precondition(SLWindowTarget.catalog(Data("[]".utf8))?.isEmpty == true)
         for invalid in [nil, "", "sl.remote.view.v2", "sl.remote.view.v1 ", "SL.remote.view.v1", "other,sl.remote.view.v1"] as [String?] {
             precondition(!SLPrivateRemoteWire.acceptsNegotiated(invalid))
         }
