@@ -89,9 +89,9 @@ struct SLPrivateRemotePanel: View {
                   systemImage: viewer.running ? "eye" : "display")
                 .font(large ? .caption.weight(.semibold) : .subheadline)
                 .accessibilityIdentifier("sl-private-view-status")
-            if scene == .active, viewer.running, let image = viewer.image {
-                SLPrivateRemoteCanvas(image: image, reduceMotion: reduceMotion, large: large,
-                                      apertureHeight: apertureHeight)
+            if scene == .active, viewer.running {
+                SLPrivateRemoteFeed(frames: viewer.frames, reduceMotion: reduceMotion,
+                                    large: large, apertureHeight: apertureHeight)
             }
             if !viewer.running, let profile {
                 Button("连接电脑 · 仅查看") {
@@ -186,6 +186,20 @@ struct SLPrivateRemotePanel: View {
         clearDraft()
         editingPair = false
         forgetPair = false
+    }
+}
+
+private struct SLPrivateRemoteFeed: View {
+    @ObservedObject var frames: SLPrivateRemoteFrames
+    let reduceMotion: Bool
+    let large: Bool
+    let apertureHeight: CGFloat
+
+    var body: some View {
+        if let image = frames.image {
+            SLPrivateRemoteCanvas(image: image, reduceMotion: reduceMotion, large: large,
+                                  apertureHeight: apertureHeight)
+        }
     }
 }
 

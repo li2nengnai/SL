@@ -131,8 +131,15 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
 }
 
 @MainActor
+final class SLPrivateRemoteFrames: ObservableObject {
+    @Published fileprivate(set) var image: CGImage?
+}
+
+@MainActor
 final class SLPrivateRemoteViewerModel: ObservableObject {
-    @Published private(set) var image: CGImage?
+    // Only the canvas subscribes to frames. The first and last frame also change connection status.
+    let frames = SLPrivateRemoteFrames()
+    var image: CGImage? { frames.image }
     @Published private(set) var running = false
     @Published private(set) var status = ""
     private var generation: UUID?
@@ -151,7 +158,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
                 case .connected:
                     self.status = "已核对，等待画面"
                 case .frame(let frame):
-                    self.image = frame
+                    self.frames.image = frame
                     if self.status != "已连接 · 仅查看" { self.status = "已连接 · 仅查看" }
                     self.socket?.displayed()
                 case .ended(let reason):
@@ -180,7 +187,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
             draw.cgContext.fill(CGRect(x: 22, y: 22, width: 276, height: 136))
         }.cgImage
         guard let art else { return }
-        image = art
+        frames.image = art
         status = "合成测试画面 · 仅查看"
         running = true
     }
@@ -188,7 +195,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
 
     func disconnect(_ reason: String = "") {
         generation = nil
-        image = nil
+        frames.image = nil
         socket?.stop()
         socket = nil
         running = false
