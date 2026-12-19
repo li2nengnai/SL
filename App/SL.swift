@@ -159,13 +159,11 @@ struct Home: View {
             let size = proxy.size
             let wantsShortcut = active.id == "personal" && !editing
                 && !active.pins.contains { $0.id == Tool.remoteDesktopID }
-            let space = wantsShortcut ? SLHomeRemotePlacement.firstFree(
+            // A full or intentionally dense desktop keeps its exact layout.
+            // The existing Library entry is always available independently.
+            let shortcut = wantsShortcut ? SLHomeRemotePlacement.firstFree(
                 in: size, avoiding: active.pins.map { pinFrame($0, in: size) }
             ) : nil
-            // Full custom layouts get a dedicated row instead of overlapping an existing pin.
-            let fallback = wantsShortcut && space == nil && size.height >= 58 && size.width >= 96
-            let grid = fallback ? CGSize(width: size.width, height: size.height - 58) : size
-            let shortcut = space ?? (fallback ? SLHomeRemotePlacement.footer(in: size) : nil)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -186,7 +184,7 @@ struct Home: View {
                 }
                 ForEach(active.pins) { pin in
                     if let item = desk.data.tool(pin.id) {
-                        pinView(item, pin: pin, in: grid).zIndex(drag == item.id ? 1 : 0)
+                        pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
                     }
                 }
                 if let shortcut {

@@ -13,8 +13,13 @@ struct SLHomeRemotePlacementCheck {
             let next = SLHomeRemotePlacement.firstFree(in: size, avoiding: [learning, creating, custom])!
             precondition(!next.intersects(custom) && next.minX == creating.minX && next.minY == 62)
             precondition(SLHomeRemotePlacement.firstFree(in: size, avoiding: [CGRect(origin: .zero, size: size)]) == nil)
-            let fallback = SLHomeRemotePlacement.footer(in: size)
-            precondition(fallback.minY >= size.height - 58 && fallback.maxY == size.height)
+            let packed = stride(from: CGFloat(0), through: size.height - 52, by: 62).flatMap { y in
+                [learning.minX, creating.minX].map { x in
+                    CGRect(x: x, y: y, width: learning.width, height: 52)
+                }
+            }
+            precondition(SLHomeRemotePlacement.firstFree(in: size, avoiding: packed) == nil)
+            precondition(packed.contains(where: { $0.minY == 62 && $0.minX == 0 }))
         }
         precondition(SLHomeRemotePlacement.firstFree(in: CGSize(width: 320, height: 77), avoiding: []) == nil)
         print("SL_HOME_REMOTE_PLACEMENT_PASS")

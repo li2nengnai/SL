@@ -13,8 +13,4 @@ enum SLHomeRemotePlacement {
         }
         return nil
     }
-
-    static func footer(in size: CGSize) -> CGRect {
-        CGRect(x: 0, y: max(0, size.height - 52), width: size.width * 0.46, height: 52)
-    }
 }
