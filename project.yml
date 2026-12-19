@@ -55,6 +55,9 @@ targets:
     info:
       path: FocusWidget/Info.plist
       properties:
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleDisplayName: "SL 专注"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
@@ -62,7 +65,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.li2nengnai.sl.focus
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
-        INFOPLIST_KEY_CFBundleDisplayName: SL 专注
   SLUITests:
     type: bundle.ui-testing
     platform: iOS

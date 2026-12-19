@@ -22,6 +22,8 @@ assert {"target":"SLFocusWidget","embed":True} in app["dependencies"]
 assert extension["type"] == "app-extension" and extension["platform"] == "iOS"
 assert extension["info"]["properties"]["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension"
 assert extension["settings"]["base"]["PRODUCT_BUNDLE_IDENTIFIER"] == "com.li2nengnai.sl.focus"
+assert extension["info"]["properties"]["CFBundleVersion"] == "$(CURRENT_PROJECT_VERSION)"
+assert extension["info"]["properties"]["CFBundleShortVersionString"] == "$(MARKETING_VERSION)"
 assert "SLFocusWidget" in spec["schemes"]["SL"]["build"]["targets"]
 
 title = read("App/Library.swift")

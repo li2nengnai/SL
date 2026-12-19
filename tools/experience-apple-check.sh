@@ -38,6 +38,10 @@ test -s "$plugin/SLFocusWidget"
 test "$(plutil -extract CFBundleIdentifier raw "$plugin/Info.plist")" = com.li2nengnai.sl.focus
 test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$plugin/Info.plist")" = com.apple.widgetkit-extension
 test "$(plutil -extract NSSupportsLiveActivities raw "$app/Info.plist")" = true
+test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = 8
+test "$(plutil -extract CFBundleVersion raw "$plugin/Info.plist")" = 8
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = 1.0.0
+test "$(plutil -extract CFBundleShortVersionString raw "$plugin/Info.plist")" = 1.0.0
 printf '%s\n' "SLFocusWidget embedded; simulator bundle verified"
 
 xcodebuild -project SL.xcodeproj -scheme SL -configuration Debug \
