@@ -8,6 +8,12 @@
 - 在该工作树先看 AGENTS.md、HANDOFF.zh-CN.md 顶部、project.yml、git status -sb、git log -5 --oneline、git worktree list。用 `git merge-base --is-ancestor 93687cf HEAD` 验证包含这次 UI。记录当前 HEAD，保留本地修改和之前的所有成果。干净时从当前 HEAD 新建自己的本地样式分支，避免覆盖他人工作。不要切回 main、强制重置、清理 build 或改其他工作树。
 - 基线依次是 8892d5f（撤下函数实验室、资料库二级目录）、f8b9e38（独立只读单窗候选）、93687cf（本轮远程入口和首页展开）。项目仍未合到 main，手机上的 Build 8 没有 App 内远程。不要把候选说成已装机。
 
+## 最新交互要求 · 主屏幕原地打开
+
+点击「查看主屏幕」（用户说的「查看主页面」）后，直接在当前远程页用电脑桌面替换点阵区域。从首页组件展开时，沿用已经打开的面板。不要再弹一层窗口、跳转新页面或要求二次点击。连接中、失败和重试都在原位显示。断开后回到当前远程页的待机状态。
+
+原生和 Windows 预览都按此验收。预览只显示合成画面，「查看主屏幕」不要再复用「体验缩放」的跳转。保留「选择窗口」的独立列表和必要的配对核对。
+
 ## 先看效果，再改原生
 
 直接打开本工作树的 build/SL-Preview/index.html。在资料库点远程电脑，或给地址加 #remote。点资料库「远程电脑」右侧的加号，回到首页再点组件，可比较两种打开方式。看 build/proof 下的 remote.png、remote-home.png、windows.png、device.png、remote-dark.png，以及 home.png、settings.png、library.png。它们是 Windows 网页截图，电脑、窗口和画面都是合成的。模拟的是已配对布局，真实首次打开应显示「核对电脑」。
