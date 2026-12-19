@@ -272,7 +272,7 @@ struct Panel: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name)
-                            Text("先看预览，再选择连接")
+                            Text("在 SL 内打开")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

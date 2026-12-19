@@ -1,20 +1,69 @@
 import SwiftUI
 
-/// The canvas never connects. The separate, explicit action only hands the existing URL to the system browser.
-struct SLRemotePreview: View {
-    let existingDesktopURL: () -> URL?
-    let didOpenBrowser: () -> Void
-
+/// Nothing opens a browser or reads a pairing from this connection-gated screen.
+struct SLRemoteDesktopEntry: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
+    @State private var showsPreview = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Image(systemName: "display")
+                        .font(.system(size: 27, weight: .medium))
+                        .frame(width: 58, height: 58)
+                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                        .accessibilityHidden(true)
+                    Text("App 内暂不能连接")
+                        .font(.title2.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("sl-remote-native-unavailable")
+                    Text("电脑还没有可在 SL 内安全打开的远程地址。已有的浏览器远控没有更改。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    Button {
+                        showsPreview = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("体验缩放", systemImage: "viewfinder")
+                                .font(.subheadline.weight(.semibold))
+                            Text("只看离线示例，不连接电脑")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("sl-remote-native-example")
+                }
+                .padding(20)
+                .background(Color(uiColor: .secondarySystemBackground),
+                            in: RoundedRectangle(cornerRadius: 24))
+                .padding(16)
+            }
+            .navigationTitle("远程电脑")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .accessibilityIdentifier("sl-remote-native-close")
+                }
+            }
+            .fullScreenCover(isPresented: $showsPreview) { SLRemotePreview() }
+        }
+    }
+}
+
+/// A deliberately offline example of the viewport controls.
+struct SLRemotePreview: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var camera = SLRemotePreviewViewport()
     @State private var largeScreen = false
     @State private var regularCamera: SLRemotePreviewViewport?
     @GestureState private var liveCamera: SLRemotePreviewViewport?
-    @State private var openingBrowser = false
-    @State private var connectionIssue: String?
 
     var body: some View {
         NavigationStack {
@@ -29,10 +78,7 @@ struct SLRemotePreview: View {
                                     if largeScreen { offlineBadge }
                                     else { heading }
                                     actions(metrics.aperture)
-                                    if !largeScreen {
-                                        connectButton
-                                        footnote
-                                    }
+                                    if !largeScreen { footnote }
                                 }.frame(width: metrics.sidebar)
                             }
                         } else {
@@ -41,10 +87,7 @@ struct SLRemotePreview: View {
                                 else { heading }
                                 display(metrics.aperture)
                                 actions(metrics.aperture)
-                                if !largeScreen {
-                                    connectButton
-                                    footnote
-                                }
+                                if !largeScreen { footnote }
                             }
                         }
                     }
@@ -59,7 +102,7 @@ struct SLRemotePreview: View {
                         Button(largeScreen ? "退出大画面" : "大画面") {
                             switchPresentation(using: available.size)
                         }
-                        .accessibilityHint(largeScreen ? "回到预览和连接按钮" : "收起说明并扩大预览区域")
+                        .accessibilityHint(largeScreen ? "回到普通预览" : "收起说明并扩大预览区域")
                         .accessibilityIdentifier("sl-remote-preview-large")
                     }
                     ToolbarItem(placement: .confirmationAction) {
@@ -69,16 +112,8 @@ struct SLRemotePreview: View {
                 }
             }
             .background(Color(uiColor: .systemBackground))
-            .navigationTitle("远程电脑")
+            .navigationTitle("缩放示例")
             .navigationBarTitleDisplayMode(.inline)
-            .alert("电脑连接", isPresented: Binding(
-                get: { connectionIssue != nil },
-                set: { if !$0 { connectionIssue = nil } }
-            )) {
-                Button("知道了", role: .cancel) { connectionIssue = nil }
-            } message: {
-                Text(connectionIssue ?? "")
-            }
         }
     }
 
@@ -154,43 +189,6 @@ struct SLRemotePreview: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var connectButton: some View {
-        Button(action: openExistingRemote) {
-            HStack(spacing: 10) {
-                Image(systemName: "display").accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("连接我的电脑").font(.subheadline.weight(.semibold))
-                    Text("在系统浏览器打开").font(.caption).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
-        }
-        .buttonStyle(.bordered)
-        .disabled(openingBrowser)
-        .accessibilityHint("使用你原来配对的电脑。只有点这个按钮才会打开浏览器")
-        .accessibilityIdentifier("sl-remote-preview-connect")
-    }
-
-    private func openExistingRemote() {
-        guard !openingBrowser else { return }
-        guard let url = existingDesktopURL() else {
-            connectionIssue = "请先在设置的「电脑更新」中配对，再在电脑上开启共享。"
-            return
-        }
-        openingBrowser = true
-        openURL(url) { opened in
-            openingBrowser = false
-            if opened { didOpenBrowser() }
-            else { connectionIssue = "没能打开浏览器。请确认手机的 Tailscale 已连接，且电脑端已开启共享。" }
-        }
     }
 
     private func display(_ aperture: CGSize) -> some View {

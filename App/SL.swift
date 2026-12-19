@@ -88,12 +88,7 @@ struct Home: View {
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
         }
-        .fullScreenCover(isPresented: $remotePreview) {
-            SLRemotePreview(
-                existingDesktopURL: existingRemoteDesktopURL,
-                didOpenBrowser: { desk.data.touch(Tool.remoteDesktopID) }
-            )
-        }
+        .fullScreenCover(isPresented: $remotePreview) { SLRemoteDesktopEntry() }
         .onAppear {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["SL_VALIDATE"] == "yes" {
@@ -162,6 +157,15 @@ struct Home: View {
     private var canvas: some View {
         GeometryReader { proxy in
             let size = proxy.size
+            let wantsShortcut = active.id == "personal" && !editing
+                && !active.pins.contains { $0.id == Tool.remoteDesktopID }
+            let space = wantsShortcut ? SLHomeRemotePlacement.firstFree(
+                in: size, avoiding: active.pins.map { pinFrame($0, in: size) }
+            ) : nil
+            // Full custom layouts get a dedicated row instead of overlapping an existing pin.
+            let fallback = wantsShortcut && space == nil && size.height >= 58 && size.width >= 96
+            let grid = fallback ? CGSize(width: size.width, height: size.height - 58) : size
+            let shortcut = space ?? (fallback ? SLHomeRemotePlacement.footer(in: size) : nil)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -182,18 +186,35 @@ struct Home: View {
                 }
                 ForEach(active.pins) { pin in
                     if let item = desk.data.tool(pin.id) {
-                        pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
+                        pinView(item, pin: pin, in: grid).zIndex(drag == item.id ? 1 : 0)
                     }
+                }
+                if let shortcut {
+                    Button { launch(Tool.remoteDesktop) } label: {
+                        PinFace(item: Tool.remoteDesktop, size: 1)
+                            .frame(width: shortcut.width, height: shortcut.height)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(Tool.remoteDesktop.name)
+                    .accessibilityHint("打开 SL 内的电脑连接页面")
+                    .accessibilityIdentifier("pin-remote-desktop")
+                    .offset(x: shortcut.minX, y: shortcut.minY)
                 }
             }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(.opacity)
         }
     }
 
-    private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
+    private func pinFrame(_ pin: Pin, in size: CGSize) -> CGRect {
         let w = min(size.width, pin.size == 0 ? 52 : pin.size == 1 ? size.width * 0.46 : size.width * 0.92)
         let h = min(size.height, pin.size == 2 ? 124.0 : 52.0)
-        let x = min(pin.x * size.width, size.width - w)
-        let y = min(pin.y * size.height, size.height - h)
+        return CGRect(x: min(pin.x * size.width, size.width - w),
+                      y: min(pin.y * size.height, size.height - h), width: w, height: h)
+    }
+
+    private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
+        let frame = pinFrame(pin, in: size)
+        let w = frame.width, h = frame.height, x = frame.minX, y = frame.minY
         let dragging = drag == pin.id
         let delta = dragging ? translation : .zero
         return Group {
@@ -332,15 +353,6 @@ struct Home: View {
     private func afterPanel() {
         if let item = pending { pending = nil; launch(item) }
     }
-    private func existingRemoteDesktopURL() -> URL? {
-        #if DEBUG && targetEnvironment(simulator)
-        // Tests of the App-only preview may simulate an unpaired phone, never an actual link.
-        if let input = ProcessInfo.processInfo.environment["SL_EXPERIENCE_UI_FIXTURE"],
-           UUID(uuidString: input) != nil { return nil }
-        #endif
-        return Tool.remoteDesktop.url
-    }
-
     private func launch(_ item: Tool) {
         if item.id == Tool.remoteDesktopID {
             remotePreview = true

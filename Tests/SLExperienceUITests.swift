@@ -21,6 +21,28 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteTileLivesOnDailyHomeWithoutMovingCoreActions() {
+        continueAfterFailure = false
+        let app = open(fixture: UUID())
+        let study = visible(app, "pin-learn")
+        let create = visible(app, "pin-make")
+        let remote = app.buttons["pin-remote-desktop"].firstMatch
+        XCTAssertTrue(remote.waitForExistence(timeout: 8))
+        XCTAssertTrue(remote.isHittable)
+        XCTAssertTrue(remote.label.contains("远程电脑"))
+        XCTAssertEqual(remote.frame.minX, study.frame.minX, accuracy: 3)
+        XCTAssertGreaterThanOrEqual(remote.frame.minY, max(study.frame.maxY, create.frame.maxY))
+        let note = visible(app, "main-action")
+        XCTAssertGreaterThan(note.frame.minY, remote.frame.maxY)
+        XCTAssertTrue(note.label.contains("随手记"))
+        remote.tap()
+        XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
+        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").exists)
+        XCTAssertFalse(app.descendants(matching: .any)["sl-remote-preview-canvas"].exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
     func testUnifiedRemoteEntryPreviewsBeforeAnyExplicitConnection() {
         continueAfterFailure = false
         let app = open(fixture: UUID())
@@ -31,32 +53,28 @@ final class SLExperienceUITests: XCTestCase {
         XCTAssertFalse(app.buttons["tool-remote-desktop-preview"].exists)
         remote.tap()
         XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["离线示例"].exists)
-        XCTAssertTrue(app.staticTexts["这是离线示例。查看预览不会连接你的电脑。"].exists)
-        XCTAssertFalse(app.alerts["电脑连接"].exists)
+        let status = visible(app, "sl-remote-native-unavailable")
+        XCTAssertTrue(status.label.contains("App 内暂不能连接"))
+        XCTAssertFalse(app.buttons["sl-remote-preview-connect"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["sl-remote-preview-canvas"].exists)
         XCTAssertEqual(app.state, .runningForeground)
 
+        let example = app.buttons["sl-remote-native-example"].firstMatch
+        XCTAssertTrue(example.isHittable)
+        example.tap()
+        XCTAssertTrue(app.navigationBars["缩放示例"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["离线示例"].exists)
+        XCTAssertTrue(app.staticTexts["这是离线示例。查看预览不会连接你的电脑。"].exists)
         let canvas = visible(app, "sl-remote-preview-canvas")
         XCTAssertEqual(canvas.value as? String, "100%")
         app.buttons["sl-remote-preview-plus"].tap()
-        XCTAssertTrue(app.buttons["sl-remote-preview-minus"].isEnabled)
         XCTAssertEqual(canvas.value as? String, "130%")
         app.buttons["sl-remote-preview-fit"].tap()
         XCTAssertEqual(canvas.value as? String, "100%")
-
-        let connect = app.buttons["sl-remote-preview-connect"].firstMatch
-        XCTAssertTrue(connect.waitForExistence(timeout: 8))
-        XCTAssertTrue(connect.label.contains("在系统浏览器打开")
-                      || connect.staticTexts["在系统浏览器打开"].exists)
-        for _ in 0..<2 where !connect.isHittable { app.swipeUp() }
-        XCTAssertTrue(connect.isHittable)
-        connect.tap()
-        let hint = app.alerts["电脑连接"]
-        XCTAssertTrue(hint.waitForExistence(timeout: 8))
-        XCTAssertTrue(hint.staticTexts["请先在设置的「电脑更新」中配对，再在电脑上开启共享。"].exists)
-        hint.buttons["知道了"].tap()
-        XCTAssertEqual(app.state, .runningForeground)
         app.buttons["sl-remote-preview-close"].tap()
+        XCTAssertTrue(status.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.state, .runningForeground)
+        app.buttons["sl-remote-native-close"].tap()
         XCTAssertFalse(app.navigationBars["远程电脑"].exists)
     }
 
@@ -68,6 +86,8 @@ final class SLExperienceUITests: XCTestCase {
         visible(app, "library").tap()
         visible(app, "tool-remote-desktop").tap()
         XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
+        app.buttons["sl-remote-native-example"].tap()
+        XCTAssertTrue(app.navigationBars["缩放示例"].waitForExistence(timeout: 8))
         let canvas = visible(app, "sl-remote-preview-canvas")
         let normalFrame = canvas.frame
         XCTAssertGreaterThan(normalFrame.height, 100)
@@ -92,7 +112,6 @@ final class SLExperienceUITests: XCTestCase {
         XCTAssertEqual(restored.frame.height, normalFrame.height, accuracy: 3)
         XCTAssertEqual(restored.frame.width, normalFrame.width, accuracy: 3)
         XCTAssertEqual(restored.value as? String, "130%")
-        XCTAssertTrue(app.buttons["sl-remote-preview-connect"].exists)
         XCTAssertEqual(app.state, .runningForeground)
     }
 
