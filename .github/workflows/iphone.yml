@@ -2,7 +2,7 @@ name: SL iPhone
 on:
   push:
     tags:
-      - sl-internal-build8-once-20261219-e7d4c25b
+      - sl-internal-build8-once-20261219-8f54b1d9
 permissions:
   contents: read
 concurrency:
@@ -13,7 +13,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.repository == 'li2nengnai/SL' &&
       github.repository_id == '1501383691' && github.event.repository.private == true &&
-      github.ref == 'refs/tags/sl-internal-build8-once-20261219-e7d4c25b' &&
+      github.ref == 'refs/tags/sl-internal-build8-once-20261219-8f54b1d9' &&
       github.event.ref == github.ref && github.event.before == '0000000000000000000000000000000000000000' &&
       github.event.after == github.sha && github.event.created == true &&
       github.event.deleted == false && github.event.forced == false &&
@@ -28,9 +28,40 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - name: Verify isolated native and existing pair experiences, then build unsigned IPA
+        id: verified_ipa
         shell: bash
-        run: bash tools/build_sl_private_native8_github.sh
+        run: |
+          set -euo pipefail
+          log="$(mktemp "$RUNNER_TEMP/sl-build8-gated-log.XXXXXXXX")"
+          bash tools/build_sl_private_native8_github.sh | tee "$log"
+          python3 -B - "$RUNNER_TEMP/sl-private-build8-approved-artifact" "$log" "$GITHUB_SHA" <<'PY'
+          import hashlib,pathlib,re,sys
+          root,log,head=pathlib.Path(sys.argv[1]),pathlib.Path(sys.argv[2]),sys.argv[3]
+          expected={'SL-ios-unsigned.ipa','SL-ios-unsigned.ipa.sha256'}
+          if root.is_symlink() or not root.is_dir() or {p.name for p in root.iterdir()}!=expected:
+              raise SystemExit('Native build returned without the exact IPA and checksum; no upload')
+          ipa=root/'SL-ios-unsigned.ipa'
+          receipt=root/'SL-ios-unsigned.ipa.sha256'
+          if (any(p.is_symlink() or not p.is_file() for p in (ipa,receipt))
+                  or not 22<=ipa.stat().st_size<12*1024*1024 or receipt.stat().st_size>128):
+              raise SystemExit('Malformed or oversized artifact output; no upload')
+          with ipa.open('rb') as stream:
+              digest=hashlib.file_digest(stream,'sha256').hexdigest()
+          if receipt.read_bytes()!=(digest+'  SL-ios-unsigned.ipa\n').encode('ascii'):
+              raise SystemExit('Artifact checksum did not verify independently; no upload')
+          if not re.fullmatch(r'[a-f0-9]{40}',head):
+              raise SystemExit('Bad native checkout identity; no upload')
+          lines=log.read_text(encoding='utf-8',errors='replace').splitlines()
+          full=f'SL_PRIVATE_NATIVE_BUILD8_IPA_PASS head={head} build=8 widget=verified-unsigned ipa_sha256={digest}'
+          if (lines.count(full)!=1 or
+              lines.count('SL_BUILD8_EXPERIENCE_APPLE_PASS (fresh simulator, no real pair/account)')!=1 or
+              sum(x.startswith('SL_PAIR_IMPORT_APPLE_FIXTURES_PASS ') for x in lines)!=1):
+              raise SystemExit('Missing native build or Apple test receipts; no upload')
+          print('SL_BUILD8_UPLOAD_GATE_PASS',digest)
+          PY
+          printf '%s\n' 'verified=true' >> "$GITHUB_OUTPUT"
       - name: Keep only the private IPA and SHA for one day
+        if: success() && steps.verified_ipa.outputs.verified == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: SL-Build8-private-unsigned

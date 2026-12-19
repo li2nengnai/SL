@@ -5,8 +5,8 @@ umask 077
 export LC_ALL=C TZ=UTC
 die() { printf '%s\n' "$*" >&2; exit 2; }
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || die 'Requires the standard Apple Silicon runner.'
-audited_parent='83a992666353b76e57e569aa0cae519c50c323a3'
-expected_ref='refs/tags/sl-internal-build8-once-20261219-e7d4c25b'
+audited_parent='d80c1dea0d16eae1410d6f3f03fc4fda24d75ce0'
+expected_ref='refs/tags/sl-internal-build8-once-20261219-8f54b1d9'
 APPROVED_FIRST_PACK_SHA='253d88f4a52e2983fe8a96dfcdb4325bf622eb244ccaa89e2e2420f62d6e264e'
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == push &&
    "${GITHUB_REPOSITORY:-}" == li2nengnai/SL && "${GITHUB_REPOSITORY_ID:-}" == 1501383691 &&
@@ -76,16 +76,16 @@ xcrun simctl list runtimes --json > "$scratch/runtimes.json"
 xcrun simctl list devicetypes --json > "$scratch/devices.json"
 sim=''
 cleanup() {
+  local original_status=$?
+  trap - EXIT
   if [[ "$sim" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]]; then
     xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true
     xcrun simctl delete "$sim" >/dev/null 2>&1 || true
   fi
+  exit "$original_status"
 }
 trap cleanup EXIT
-while read -r device runtime; do
-  if sim="$(xcrun simctl create "SL Build 8 throwaway $GITHUB_RUN_ID" "$device" "$runtime")"; then break; fi
-  sim=''
-done < <(python3 -B - "$scratch/runtimes.json" "$scratch/devices.json" <<'PY'
+python3 -B - "$scratch/runtimes.json" "$scratch/devices.json" > "$scratch/sim-candidates.txt" <<'PY'
 import json,sys
 with open(sys.argv[1]) as f: runtimes=json.load(f)["runtimes"]
 with open(sys.argv[2]) as f: devices={x["identifier"] for x in json.load(f)["devicetypes"]}
@@ -93,12 +93,19 @@ for r in sorted(runtimes,key=lambda x:tuple(int(y) for y in x.get("version","0")
     if not (r["isAvailable"] and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-")):
         continue
     compatible={x["identifier"] for x in r.get("supportedDeviceTypes",[]) if "identifier" in x}
-    for name in ("iPhone-15-Pro","iPhone-16-Pro","iPhone-17-Pro"):
+    for name in ("iPhone-15-Pro","iPhone-16-Pro","iPhone-17-Pro","iPhone-16e"):
         device="com.apple.CoreSimulator.SimDeviceType."+name
         if device in devices and (not compatible or device in compatible):
             print(device,r["identifier"])
 PY
-)
+[[ -s "$scratch/sim-candidates.txt" ]] || die 'No approved iPhone on an installed iOS 26 simulator.'
+while read -r device runtime; do
+  if sim="$(xcrun simctl create "SL Build 8 throwaway $GITHUB_RUN_ID" "$device" "$runtime" </dev/null)"; then
+    printf 'SL_BUILD8_SIMULATOR_SELECTED device=%s runtime=%s\n' "$device" "$runtime"
+    break
+  fi
+  sim=''
+done < "$scratch/sim-candidates.txt"
 [[ "$sim" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || die 'No approved iPhone on an installed iOS 26 simulator.'
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim" -b
