@@ -145,7 +145,11 @@ struct ToolEditor: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存", action: save).disabled(composing || !valid).accessibilityIdentifier("save-tool")
+                if composing {
+                    Text("编排中").foregroundStyle(.secondary)
+                } else {
+                    Button("保存", action: save).disabled(!valid).accessibilityIdentifier("save-tool")
+                }
             }
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
         }
@@ -177,7 +181,7 @@ struct ToolEditor: View {
     }
 
     private func save() {
-        guard !composing else { return }
+        guard !composing, valid else { return }
         if item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             item.name = String(item.value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(18))
         }

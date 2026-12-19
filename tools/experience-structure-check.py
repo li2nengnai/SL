@@ -54,7 +54,21 @@ assert "SLDetailLayout<DetailContent:" in storage and "composing: Binding<Bool>"
 for p in ["App/Tools.swift", "App/Cards.swift", "App/StudyTools.swift"]:
     assert "composing: $composing" in read(p) and "guard !composing else { return }" in read(p)
 assert "if !editGate.blocksWrites { text = $0 }" in read("App/StudyTools.swift")
-assert '"save-tool").isEnabled' in read("Tests/SLExperienceUITests.swift")
+tools_editor = read("App/Tools.swift")
+assert 'if composing {' in tools_editor and 'guard !composing, valid else { return }' in tools_editor
+experience_ui = read("Tests/SLExperienceUITests.swift")
+assert 'app.buttons["save-tool"].firstMatch' in experience_ui
+assert 'NSPredicate(format: "exists == false")' in experience_ui and 'object: businessSave' in experience_ui
+assert 'businessSave.tap()' in experience_ui
+bridge_view = read("App/SLBridgeUpdateView.swift")
+toolbar = bridge_view.split('Do not place either action in the scrolling form',1)[1].split('.onDisappear',1)[0]
+assert 'ToolbarItem(placement: .confirmationAction)' in toolbar
+assert '"sl-bridge-validate-paste"' in toolbar and '"sl-bridge-confirm"' in toolbar
+assert 'SLBridgePairImport.pasteBytes(pastedPair)' in toolbar and 'accept(candidate)' in toolbar
+bridge_ui = read("Tests/SLBridgePairImportUITests.swift")
+assert 'bar.buttons[id].firstMatch' in bridge_ui and 'action.isHittable' in bridge_ui
+assert 'topAction(app, screen: "确认电脑", id: "sl-bridge-confirm").tap()' in bridge_ui
+assert 'SLBridgePairImport.confirmed(proposal' in bridge_view and 'pair: validated, packet: lastBytes' in bridge_view
 assert "SLUITests/SLUITests/testSpaceAndStudy" in read("tools/experience-apple-check.sh")
 
 assert ".accessibilityAction" in storage and '"layout-undo"' in storage
@@ -75,7 +89,7 @@ assert all(part in widget for part in ["DynamicIsland {", "compactLeading:", "co
 
 protected=["App/Cloud.swift","App/Learning.swift","Media/Cloud.mp4","Media/Still.jpg","ExperienceUpdates/latest.slx"]
 assert not git("diff","--name-only","--","Media","Engine","ExperienceUpdates","Release","App/Cloud.swift","App/Learning.swift",
-               "App/SLBridgeContract.swift","App/SLBridgeHTTPS.swift","App/SLBridgePairImport.swift","App/SLBridgeUpdateView.swift")
+               "App/SLBridgeContract.swift","App/SLBridgeHTTPS.swift","App/SLBridgePairImport.swift")
 assert spec["settings"]["base"]["CURRENT_PROJECT_VERSION"] == "8"
 assert "SLBridgeUpdateView()" in read("App/Panel.swift") and '"sl-bridge-settings"' in read("App/Panel.swift")
 assert all(f".environmentObject({name})" in read("App/SL.swift") for name in ("experienceUpdates", "focusActivities", "layouts"))

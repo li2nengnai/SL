@@ -86,20 +86,26 @@ final class SLExperienceUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 8))
         editor.tap()
         editor.typeText("SL-layout-uncommitted")
-        XCTAssertTrue(visible(app, "save-tool").isEnabled)
+        let businessSave = app.buttons["save-tool"].firstMatch
+        XCTAssertTrue(businessSave.waitForExistence(timeout: 8))
+        XCTAssertTrue(businessSave.isEnabled)
         let hadSoftwareKeyboard = app.keyboards.firstMatch.exists
         visible(app, "page-layout-start").tap()
         visible(app, "page-layout-cancel")
-        XCTAssertFalse(visible(app, "save-tool").isEnabled)
+        let noSave = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                object: businessSave)
+        XCTAssertEqual(XCTWaiter.wait(for: [noSave], timeout: 8), .completed,
+                       "Editing layout must remove the real save command")
         if hadSoftwareKeyboard {
             let keyboardGone = NSPredicate(format: "exists == false")
             expectation(for: keyboardGone, evaluatedWith: app.keyboards.firstMatch)
             waitForExpectations(timeout: 5)
         }
         visible(app, "page-layout-cancel").tap()
-        XCTAssertTrue(visible(app, "save-tool").isEnabled)
+        XCTAssertTrue(businessSave.waitForExistence(timeout: 8))
+        XCTAssertTrue(businessSave.isEnabled)
         XCTAssertTrue((editor.value as? String)?.contains("SL-layout-uncommitted") == true)
-        visible(app, "save-tool").tap()
+        businessSave.tap()
         XCTAssertTrue(visible(app, "resume").exists)
     }
 

@@ -134,6 +134,8 @@ struct SLBridgeUpdateView: View {
     @State private var code = ""
     @State private var pastedPair = ""
     @State private var pairError: String?
+    private enum PairSheetField: Hashable { case payload, code }
+    @FocusState private var pairSheetField: PairSheetField?
     @State private var readingPair = false
     @State private var pairReadSession = SLBridgePairReadSession()
     var body: some View {
@@ -218,36 +220,54 @@ struct SLBridgeUpdateView: View {
         .sheet(isPresented: $showPairSheet, onDismiss: clearPairSheet) {
             NavigationStack {
                 Form {
-                    if let candidate = pending {
+                    if pending != nil {
                         Section("核对自己的电脑") {
                             Text("请抄入 Windows 上显示的 12 位配对码，不要从收到的配对资料照抄。")
                             TextField("12 位配对码", text: $code)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($pairSheetField, equals: .code)
                                 .accessibilityIdentifier("sl-bridge-code")
                         }
-                        Button("确认配对") { accept(candidate) }
-                            .accessibilityIdentifier("sl-bridge-confirm")
                     } else {
                         Section("配对 JSON") {
                             Text("在下面长按并粘贴 Windows 生成的配对资料原文。不是 12 位配对码，也不用选文件。")
                             TextEditor(text: $pastedPair)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .focused($pairSheetField, equals: .payload)
                                 .frame(minHeight: 144)
                                 .accessibilityLabel("配对资料")
                                 .accessibilityIdentifier("sl-bridge-paste-editor")
                         }
-                        Button("核对配对资料") {
-                            do { try present(SLBridgePairImport.pasteBytes(pastedPair)) }
-                            catch { reportPairError(error) }
-                        }
-                        .accessibilityIdentifier("sl-bridge-validate-paste")
                     }
                     if let pairError {
                         Text(pairError).foregroundStyle(.secondary).accessibilityIdentifier("sl-bridge-sheet-error")
                     }
                 }
                 .navigationTitle(pending == nil ? "粘贴配对资料" : "确认电脑")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showPairSheet = false } } }
+                .navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showPairSheet = false }
+                    }
+                    // Do not place either action in the scrolling form: a keyboard
+                    // or a long paste can otherwise hide the next step.
+                    ToolbarItem(placement: .confirmationAction) {
+                        if let candidate = pending {
+                            Button("确认配对") {
+                                pairSheetField = nil
+                                accept(candidate)
+                            }.accessibilityIdentifier("sl-bridge-confirm")
+                        } else {
+                            Button("核对") {
+                                pairSheetField = nil
+                                do { try present(SLBridgePairImport.pasteBytes(pastedPair)) }
+                                catch { reportPairError(error) }
+                            }.accessibilityLabel("核对配对资料")
+                                .accessibilityIdentifier("sl-bridge-validate-paste")
+                        }
+                    }
+                }
             }
         }
         .onDisappear {
@@ -262,6 +282,7 @@ struct SLBridgeUpdateView: View {
     }
 
     private func clearPairSheet() {
+        pairSheetField = nil
         pending = nil
         pastedPair = ""
         pairError = nil
