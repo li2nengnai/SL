@@ -1,8 +1,23 @@
 # SL 项目交接提示词
 
-## 最新接手点 · 主屏幕原地查看与界面精修
+## 最新接手点（交接给 Codex）· Build 25 已真机跑通，待重构远程页面视觉与操作逻辑
 
-当前工作树为正式根目录下的 `.local/SL-space-polish`，本地分支 `antigravity/sl-remote-inline-polish`（基于 `codex/sl-window-picker` 基线 `6258ab6`）。已实现原生 SwiftUI 与 Windows 预览的「查看主屏幕」原地替换点阵区域（从首页组件展开沿用同一面板，连接中/失败/重试原位显示，断开回待机），并统一远程页、底部面板、首页、资料库、设置与随手记细节。本机打开 `build/SL-Preview/index.html`（加 `#remote` 直达远程页）即可体验。仅完成 Windows 离线验证与结构/单测，尚未推送私库、未运行 Xcode/模拟器、未构建新 IPA、未装机。
+- **工作树与分支**：`E:\AI\AI_Storage\01_Projects\跨Agent\SL\.local\SL-space-polish`，分支 `antigravity/sl-remote-inline-polish`（基于 `codex/sl-window-picker` 的 `6258ab6`，已推至私有仓库 `li2nengnai/SL`，未合 `main`，未打 tag/Release）。
+- **最新功能提交**：`6bef63ddf4b1415abe771a7ab23697612ae46452`（[Run 50502463541](https://github.com/li2nengnai/SL/actions/runs/50502463541) Build 25，arm64 构建 + iPhone 15 Pro 模拟器 18/18 UI 测试 + `check_ipa.py` + `sl_device.prepare` 全部通过；IPA 已放桌面 `SL-Build25-b2ca8fe3012d.ipa` 并 Taildrop 推往 iPhone，历史归档在 `build/run-50502463541`）。
+- **用户真机实测反馈（本轮优先任务）**：用户（iPhone 15 Pro，**iOS 27.3**，系统开启「按钮形状」辅助功能）已装机并跑通真机 Tailscale 直连 + TLS 1.3 + 18756 出图，但反馈 **「现在页面怪怪的，不太符合操作逻辑，并且也不好看」**，希望 Codex 重新梳理适配并修复。
+- **Codex 重点排查与重构建议**：
+  1. **收束过度堆叠的远程页 UI**：`App/SLPrivateRemotePanel.swift` 经多轮叠加（`a2301a6` → `e54deee` → `ef76baa` → `6bef63d`）已膨胀，实况态同时堆了顶部双胶囊、状态行、缩放条、操控药丸栏、键盘输入栏与底部提示，视觉繁杂，需回归简洁克制的原生 iOS 布局与留白（可对照基线 `6258ab6`）。
+  2. **修复液态玻璃叠加与 iOS 27.3「按钮形状」发怪**：部分按钮在 `.background(Color.primary/Color.sea)` 上又套了 `.slGlass(..., interactive: true)` 产生双层底色/边框；在 iOS 27.3 开启「按钮形状」下需统一原生控件质感，避免方框套圆框与视觉割裂。
+  3. **重做全屏与远程操控交互逻辑**：当前 `SLRemoteLandscapeCover` 用 `rotationEffect(.degrees(90))` 模拟横屏（因 `project.yml` 仅配竖屏），键盘方向、安全区/灵动岛与单指点击/双击/缩放拖动/右键/滚轮的交互不够顺手自然；建议重新设计直观的画布占比、真横屏或更顺手的单手操控模型，并精简无用控件。
+  4. **保留用户已确认的体验底线**：切后台时**不要关闭**「选择窗口」「我的电脑」「核对电脑」或当前远程画面（`ef76baa` 已改且 `Tests/SLExperienceUITests.swift` 已同步更新）；保留「查看主屏幕」原地展开与原生 `Slider` 缩放思路（按更好看的方式整合）。
+  5. **本机常驻服务现状（勿提交入库，勿泄露 IP/私钥）**：
+     - `18756` 远程查看与操控守护进程在 `.local/SL-remote-view-creds/sl_remote_daemon.py`，已通过 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SL-RemoteView-Daemon` 以 `pythonw.exe` 后台静默自启并运行中，支持 `sl.remote.view.v1`（主屏 DXGI/GDI）与 `sl.remote.windows.v1`（实时窗口列表）及 `tap`/`double`/`context`/`wheel`/`key`/`text` 控制指令，复用手机 Keychain 现有独立配对（不改证书/协议则手机覆盖装新包无需重配）。
+     - 原 `18754` R3 电脑更新常驻服务（`E:\SL-Resident-RealCandidate-20261219-baa45ed6\SLLoginEntry.ps1`）未修改，但因原 `HKCU\Run` 键缺失当前未监听（`unverified login value`）。用户明确反感零散 `.bat`，要求更新与远程服务都常开长时效。
+- **保护边界不变**：不改 `main`、不强推、不改受保护文件（`Media/`、`Engine/`、`ExperienceUpdates/`、`Release/`、`App/Cloud.swift`、`App/Learning.swift`、`App/SLBridge*`、`App/SLPrivateRemotePair.swift`、`project.yml` 版本号 8），不上传任何私钥、设备地址或用户备份。回退参考基线 `6258ab6`。
+
+## 历史接手点 · 主屏幕原地查看与界面精修（已归入上方最新状态）
+
+当前工作树为正式根目录下的 `.local/SL-space-polish`，本地分支 `antigravity/sl-remote-inline-polish`（基于 `codex/sl-window-picker` 基线 `6258ab6`）。已实现原生 SwiftUI 与 Windows 预览的「查看主屏幕」原地替换点阵区域（从首页组件展开沿用同一面板，连接中/失败/重试原位显示，断开回待机），并统一远程页、底部面板、首页、资料库、设置与随手记细节。本机打开 `build/SL-Preview/index.html`（加 `#remote` 直达远程页）即可体验。
 
 ## 上一接手点 · 远程界面与首页展开
 

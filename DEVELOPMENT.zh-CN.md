@@ -1,6 +1,22 @@
 # SL 接手开发指南
 
-## 主屏幕原地查看与全空间界面精修 · antigravity/sl-remote-inline-polish
+## Build 25 真机联通与交接 Codex 待修事项 · antigravity/sl-remote-inline-polish
+
+基于 `codex/sl-window-picker`（`6258ab6`）的分支 `antigravity/sl-remote-inline-polish` 已推进至功能提交 `6bef63d`（已推私有仓库 `li2nengnai/SL`，未合 `main`），完成 2 次私有 GitHub Actions 构建与 iPhone 15 Pro 模拟器全量验收：
+
+- **提交链路（`6258ab6..6bef63d`）**：
+  - `a2301a6`：实现「查看主屏幕」原地替换点阵区域、首页组件沿用同一面板，统一全空间卡片/圆角/底色与按压反馈。
+  - `e54deee`（Build 24，[Run 50494517662](https://github.com/li2nengnai/SL/actions/runs/50494517662)）：缩放区改为原生 `Slider` 进度条，按钮升级 Liquid Glass 胶囊/正圆。
+  - `ef76baa`：修复切后台关闭「选择窗口」/「我的电脑」/「核对电脑」的问题，修复 iOS 开启「按钮形状」时「选择窗口」右上角方块套圆框问题，断连后支持在「选择窗口」内原地刷新重连。
+  - `6bef63d`（Build 25，[Run 50502463541](https://github.com/li2nengnai/SL/actions/runs/50502463541)）：放大普通与大画面视口、新增 90° 旋转全屏 `SLRemoteLandscapeCover`、接入原生触控/右键/滚轮/键盘控制指令（`SLPrivateRemoteViewer.swift` + `SLPrivateRemotePanel.swift`），并更新 `Tests/SLExperienceUITests.swift` 切后台保持断言。18/18 模拟器 UI 测试、`check_ipa.py`、`sl_device.prepare` 全通过。
+- **本机后台常驻（gitignored，未入库）**：
+  - `.local/SL-remote-view-creds/sl_remote_daemon.py` 已通过 `HKCU\...\Run\SL-RemoteView-Daemon` 以 `pythonw.exe` 静默开机自启并监听本机 Tailscale 网卡 `18756`，同时支持 `sl.remote.view.v1`（主屏 DXGI/GDI）、`sl.remote.windows.v1`（实时 `available_windows()`）与并发触控/键盘控制，已实测通过用户真机 Tailscale 直连与 TLS 1.3 证书固定。
+  - 原 `18754` R3 更新服务（`E:\SL-Resident-RealCandidate-20261219-baa45ed6\SLLoginEntry.ps1`）未修改，当前因原 `HKCU\Run` 注册项缺失未运行（`unverified login value`）；用户希望更新与远程服务均常驻长时效、不使用 `.bat`。
+- **交接给 Codex 的待修问题（来自 Build 25 真机反馈）**：
+  - 用户真机（iPhone 15 Pro，iOS 27.3，开启「按钮形状」）实测 Build 25 后指出**页面显得怪、不符合操作逻辑且不好看**。主要问题集中在 `App/SLPrivateRemotePanel.swift`：实况控制栏堆叠过多、部分按钮同时叠加实色 `.background` 与 `.slGlass` 造成双层发怪、90° 模拟横屏与键盘/灵动岛/操控手势逻辑不够顺手、整体留白与层次偏离 SL 原生简洁感。
+  - 建议 Codex 以 `6258ab6` 为视觉基准、以 `6bef63d` 的功能链路与 `18756` 协议为底，重新设计精炼美观且符合直觉的远程页与操控交互，并保持切后台不关窗与现有配对兼容。
+
+## 主屏幕原地查看与全空间界面精修 · antigravity/sl-remote-inline-polish（初始离线轮次记录）
 
 基于 `codex/sl-window-picker`（`6258ab6`）切出本地分支 `antigravity/sl-remote-inline-polish`。本轮落地「查看主屏幕」原地打开与全空间视觉/交互一致性打磨：
 
