@@ -9,6 +9,7 @@ import subprocess
 import time
 
 from aiohttp import web, WSMsgType
+import av
 import cv2
 import numpy as np
 
@@ -61,7 +62,7 @@ def parse_input(raw):
 
 
 def encode_screen(image, mode):
-    width, quality = {"light": (900, 55), "auto": (1280, 65), "detail": (2048, 85)}[mode]
+    width, quality = {"light": (800, 50), "auto": (1280, 65), "detail": (2048, 85)}[mode]
     h, w = image.shape[:2]
     if w > width:
         image = cv2.resize(image, (width, round(width*h/w)))
@@ -114,6 +115,7 @@ class Remote:
         self.mode = "auto"
         self.pending = deque()
         self.delay = 0
+        self.slow_until = 0
         self.changed = True
         jobs = []
         try:
@@ -128,7 +130,10 @@ class Remote:
                     break
                 if event[0] == "ack":
                     if self.pending:
-                        self.delay = round((time.monotonic()-self.pending.popleft())*1000)
+                        now = time.monotonic()
+                        self.delay = round((now-self.pending.popleft())*1000)
+                        if self.delay >= 100:
+                            self.slow_until = now + 3
                 elif event[0] == "quality":
                     self.mode = event[1]
                     self.changed = True
@@ -158,7 +163,7 @@ class Remote:
             while self.active and not ws.closed:
                 now = time.monotonic()
                 mode = self.mode
-                if mode == "auto" and (self.route == "中继" or self.delay > 300):
+                if mode == "auto" and (self.route == "中继" or now < self.slow_until):
                     mode = "light"
                 info = (self.control, self.route, self.cursor(), mode, self.delay)
                 if info != last_info:
@@ -166,8 +171,9 @@ class Remote:
                                             quality=mode, delay=self.delay))
                     last_info = info
                 # Bound outstanding frames by what the phone actually painted.
-                interval = .12 if unchanged >= 6 and not self.changed else .08 if mode == "light" else .04
-                if len(self.pending) < 2 and now-last_at >= interval:
+                interval = .12 if unchanged >= 6 and not self.changed else .04
+                limit = 1 if self.delay >= 140 else 2
+                if len(self.pending) < limit and now-last_at >= interval:
                     last_at = now
                     self.changed = False
                     frame = await asyncio.to_thread(self.capture, mode)
@@ -205,6 +211,8 @@ class Desktop:
     def __init__(self):
         import win32api
         self.api = win32api
+        self.graph = None
+        self.use_dxgi = True
 
     def size(self):
         return self.api.GetSystemMetrics(0), self.api.GetSystemMetrics(1)
@@ -212,9 +220,27 @@ class Desktop:
     def cursor(self):
         x, y = self.api.GetCursorPos()
         w, h = self.size()
-        return (x / w, y / h)
+        return (x / w, y / h, w, h)
 
     def capture(self, mode):
+        if self.use_dxgi:
+            try:
+                if self.graph is None:
+                    graph = av.filter.Graph()
+                    source = graph.add("ddagrab", "framerate=60:draw_mouse=0:dup_frames=1")
+                    graph.link_nodes(source, graph.add("hwdownload"), graph.add("format", "pix_fmts=bgra"),
+                                     graph.add("buffersink"))
+                    graph.configure()
+                    self.graph = graph
+                pixels = self.graph.pull().to_ndarray(format="bgra")
+                return encode_screen(pixels, mode)
+            except (av.FFmpegError, ValueError):
+                # Desktop Duplication can be unavailable on some display drivers.
+                self.graph = None
+                self.use_dxgi = False
+        return self.capture_gdi(mode)
+
+    def capture_gdi(self, mode):
         import win32con
         import win32gui
         import win32ui

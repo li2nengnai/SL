@@ -40,17 +40,27 @@ class Phone(AioHTTPTestCase):
     async def test_backpressure_and_resume(self):
         host = self.remote.host
         headers = {"Host":host, "Origin":"http://"+host}
-        frames = iter((b"first", b"second", b"third"))
-        self.remote.capture = lambda mode: next(frames, b"third")
+        captured = []
+        def capture(mode):
+            captured.append(mode)
+            return str(len(captured)).encode()
+        self.remote.capture = capture
         ws = await self.client.ws_connect("/live", headers=headers)
         await ws.receive_json()
-        self.assertEqual(await ws.receive_bytes(timeout=2), b"first")
-        self.assertEqual(await ws.receive_bytes(timeout=2), b"second")
+        self.assertEqual(await ws.receive_bytes(timeout=2), b"1")
+        self.assertEqual(await ws.receive_bytes(timeout=2), b"2")
         with self.assertRaises(asyncio.TimeoutError):
             await ws.receive(timeout=.18)
         await ws.send_json(["ack"])
-        await ws.receive_json()
-        self.assertEqual(await ws.receive_bytes(timeout=2), b"third")
+        status = await ws.receive_json(timeout=2)
+        self.assertGreaterEqual(status["delay"], 150)
+        self.assertEqual(status["quality"], "light")
+        with self.assertRaises(asyncio.TimeoutError):
+            await ws.receive(timeout=.12)
+        await ws.send_json(["ack"])
+        await ws.receive_json(timeout=2)
+        self.assertEqual(await ws.receive_bytes(timeout=2), b"3")
+        self.assertEqual(captured, ["auto", "auto", "light"])
         await ws.close()
 
     async def test_origin_peer_and_view_only(self):

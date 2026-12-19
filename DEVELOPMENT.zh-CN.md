@@ -4,12 +4,14 @@
 
 1. 电脑和原 iPhone 都连接 Tailscale。打开 Windows 桌面「SL 远程电脑」，点「开启共享」。出门前先在电脑上开启，需要时用「SL 开发助手」临时防止自动睡眠。共享整个主屏幕，先关闭敏感窗口。锁屏、安全桌面和提权窗口不支持远控。
 2. 用 iPhone 相机扫窗口里的二维码。首次打开后可收藏。Build 8 可以在 SL「资料库」新建「网页或项目」，保存窗口显示的完整私网地址。后续源码内置「远程电脑」，读取原电脑配对地址，在浏览器打开。无需重新配对或替换已装的 IPA。
-3. 默认仅查看。在电脑上勾选允许操控后，手机可以点屏幕、长按右键、双指缩放、拖动放大后的画面，或使用触控板。竖屏右边缘滚动。文字输入后点发送，回车单独点。状态栏毫秒数包含画面发送、解码和回执时间。自动画质在中继或响应慢时会降低分辨率。
+3. 默认仅查看。每次开启共享都要在电脑上勾选允许操控。手机可以点屏幕、长按右键、双指缩放、拖动放大后的画面，或使用触控板。指针先在手机跟手移动，电脑回传实际位置。竖屏右边缘滚动。文字输入后点发送，回车单独点。
 4. 手机切到后台即断开，回到前台尝试重连。手机点「断开」只断本次连接，电脑授权仍然有效。取消勾选可恢复只读。电脑点「停止共享」或关闭窗口结束授权与监听。下次开始仍为只读。
 
 仅在本人已连接的 Tailscale 私网使用。页面和 WebSocket 走 HTTP / WS，由 Tailscale 隧道加密，浏览器可能标为不安全。没有公网入口或独立网页密码。只监听电脑的 Tailscale IPv4 地址 TCP 18755，核对原手机地址、设备身份和所属账号。不要映射端口或转发链接。没有修改原 R3 更新服务或防火墙。断线先确认电脑未休眠、两端 Tailscale 在线和共享窗口状态。
 
-本机使用 Python 3.12、Tk、aiohttp、Pillow、qrcode、NumPy、OpenCV 和 pywin32，复用开发助手的本机配置。运行 `python -B -X utf8 tools/sl_remote_window.py`。更换电脑端代码后关闭窗口再打开，手机刷新页面。校验用 `python -B -X utf8 tools/test_sl_remote.py` 和 `python -B -X utf8 tools/test_sl_device.py`。参考 [Sharkode](https://github.com/challmy/Sharkode) 的屏幕和输入交互，用 [Tailscale](https://tailscale.com/docs/reference/connection-types) 负责直连与中继。画面为按变化发送的 JPEG，适合看代码和基础操作，没有音频或游戏级视频编码。
+手机顶部毫秒数包含画面发送、解码和回执，未计入电脑采集与压缩。自动画质在中继或回执达到 100 毫秒时降至省流，最近 3 秒无慢回执且直连时恢复。回执达到 140 毫秒后只允许一帧等待确认。可手动选择省流或高清。
+
+本机使用 Python 3.12、Tk、aiohttp、Pillow、qrcode、NumPy、OpenCV、PyAV 和 pywin32，复用开发助手的本机配置。优先用 DXGI 采集，驱动不支持时回退 GDI。运行 `python -B -X utf8 tools/sl_remote_window.py`。更换电脑端代码后关闭窗口再打开，手机刷新页面。校验用 `python -B -X utf8 tools/test_sl_remote.py` 和 `python -B -X utf8 tools/test_sl_device.py`。参考 [Sharkode](https://github.com/challmy/Sharkode) 的屏幕和输入交互，用 [Tailscale](https://tailscale.com/docs/reference/connection-types) 负责直连与中继。画面为按变化发送的 JPEG，适合看代码和基础操作，没有音频或游戏级视频编码。
 
 ## 日常使用 SL 开发助手
 

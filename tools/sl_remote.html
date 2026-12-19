@@ -141,18 +141,25 @@ function update() {
   document.body.classList.toggle('live',ready)
   for (const id of ['left','right','keyboard']) $(id).disabled = !control
   if (!control) keyboard(false)
-  $('hint').textContent = control ? '触控板 · 轻点左键，长按右键' : ready ? '操控需在电脑端勾选允许' : '触控板'
+  $('hint').textContent = control ? '触控板 · 轻点左键，长按右键' : ready ? '请在电脑勾选「允许操控」' : '触控板'
   $('mode').textContent = !ready ? '未连接' : control ? '可操控' : '仅查看'
   if (!ready) return
   $('status').textContent = info.route + (info.delay ? '  ·  '+info.delay+' ms' : '') +
     (info.quality === 'light' ? '  ·  省流' : '')
-  $('pointer').style.left = info.cursor[0]*100+'%'
-  $('pointer').style.top = info.cursor[1]*100+'%'
+  if (!gesture?.moved || gesture.scroll) point(info.cursor[0],info.cursor[1])
+}
+function point(u,v) {
+  $('pointer').style.left = u*100+'%'
+  $('pointer').style.top = v*100+'%'
 }
 function send(...args) {
   if (socket?.readyState === 1) socket.send(JSON.stringify(args))
 }
-function act(...args) { if (control) send(...args) }
+function act(...args) {
+  if (!control) return
+  if (args[0] === 'tap' || args[0] === 'context') point(args[1],args[2])
+  send(...args)
+}
 function disconnect() {
   clearTimeout(retry)
   const old = socket
@@ -279,7 +286,8 @@ let gesture
 $('pad').onpointerdown = e => {
   if (!control || !e.isPrimary) return
   $('pad').setPointerCapture(e.pointerId)
-  gesture = {initial:e,prev:e,scroll:e.target === $('scroll'),steps:0,moved:false}
+  gesture = {initial:e,prev:e,scroll:e.target === $('scroll'),steps:0,moved:false,
+             u:info.cursor[0],v:info.cursor[1]}
 }
 $('pad').onpointermove = e => {
   if (!gesture || !e.isPrimary) return
@@ -293,7 +301,13 @@ $('pad').onpointermove = e => {
     if (steps) { act('wheel',steps); g.steps -= steps }
   } else {
     const speed = Math.min(5,1+Math.hypot(dx,dy)/3)
-    act('move',clamp(dx*speed,-500,500),clamp(dy*speed,-500,500))
+    const mx = clamp(Math.round(dx*speed),-500,500), my = clamp(Math.round(dy*speed),-500,500)
+    if (info.cursor.length === 4) {
+      g.u = clamp(g.u+mx/info.cursor[2],0,1)
+      g.v = clamp(g.v+my/info.cursor[3],0,1)
+      point(g.u,g.v)
+    }
+    act('move',mx,my)
   }
 }
 $('pad').onpointerup = e => {

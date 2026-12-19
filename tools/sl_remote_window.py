@@ -86,6 +86,7 @@ async def window():
                     desktop = Desktop()
                     remote = Remote(local, peer, lambda: network(settings),
                                     desktop.capture, desktop.apply, desktop.cursor)
+                    del desktop
                     runner = web.AppRunner(remote.app(), access_log=None, shutdown_timeout=1)
                     await runner.setup()
                     await web.TCPSite(runner, local, PORT).start()
@@ -106,7 +107,9 @@ async def window():
             if remote:
                 state = "允许操控" if remote.control else "仅查看"
                 link = "iPhone 已连接  ·  "+remote.route if remote.socket else "等待原 iPhone 扫码"
-                status.configure(text=link+"  ·  "+state)
+                message = link+"  ·  "+state
+                if status["text"] != message:
+                    status.configure(text=message)
             await asyncio.sleep(.04)
     finally:
         await stop()
