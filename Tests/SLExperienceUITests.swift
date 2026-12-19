@@ -21,25 +21,64 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
-    func testRemoteTileLivesOnDailyHomeWithoutMovingCoreActions() {
+    func testRemoteTileCanBePlacedAndMovedInChosenSpace() {
         continueAfterFailure = false
-        let app = open(fixture: UUID())
-        let study = visible(app, "pin-learn")
-        let create = visible(app, "pin-make")
-        let remote = app.buttons["pin-remote-desktop"].firstMatch
-        XCTAssertTrue(remote.waitForExistence(timeout: 8))
-        XCTAssertTrue(remote.isHittable)
-        XCTAssertTrue(remote.label.contains("远程电脑"))
-        XCTAssertEqual(remote.frame.minX, study.frame.minX, accuracy: 3)
-        XCTAssertGreaterThanOrEqual(remote.frame.minY, max(study.frame.maxY, create.frame.maxY))
-        let note = visible(app, "main-action")
-        XCTAssertGreaterThan(note.frame.minY, remote.frame.maxY)
-        XCTAssertTrue(note.label.contains("随手记"))
-        remote.tap()
-        XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
-        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").exists)
-        XCTAssertFalse(app.descendants(matching: .any)["sl-remote-preview-canvas"].exists)
-        XCTAssertEqual(app.state, .runningForeground)
+        let fixture = UUID()
+        var app = open(fixture: fixture)
+        XCTAssertFalse(app.buttons["pin-remote-desktop"].exists)
+        visible(app, "pin-learn").tap()
+        visible(app, "pin-/flashcards")
+        visible(app, "library").tap()
+        visible(app, "pin-toggle-remote-desktop").tap()
+        visible(app, "done").tap()
+        XCTAssertTrue(app.buttons["pin-remote-desktop"].waitForExistence(timeout: 8))
+
+        let options = app.buttons["options"]
+        XCTAssertTrue(options.isHittable)
+        options.press(forDuration: 0.8)
+        let edit = app.buttons["布置桌面"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8))
+        edit.tap()
+        let moving = visible(app, "move-remote-desktop")
+        let original = moving.frame
+        let from = moving.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.12, thenDragTo: from.withOffset(CGVector(dx: 55, dy: 65)))
+        XCTAssertGreaterThan(abs(moving.frame.minY - original.minY), 20)
+        visible(app, "finish-edit").tap()
+        let saved = visible(app, "pin-remote-desktop").frame
+        app.terminate()
+        app = open(fixture: fixture)
+        let restored = visible(app, "pin-remote-desktop").frame
+        XCTAssertEqual(restored.minX, saved.minX, accuracy: 4)
+        XCTAssertEqual(restored.minY, saved.minY, accuracy: 4)
+    }
+
+    @MainActor
+    func testRemovedRemoteTileStaysRemovedAfterRelaunch() {
+        continueAfterFailure = false
+        let fixture = UUID()
+        var app = open(fixture: fixture)
+        XCTAssertFalse(app.buttons["pin-remote-desktop"].exists)
+        visible(app, "library").tap()
+        let control = visible(app, "pin-toggle-remote-desktop")
+        control.tap()
+        XCTAssertTrue(control.label.contains("从桌面移除"))
+        visible(app, "done").tap()
+        XCTAssertTrue(visible(app, "pin-remote-desktop").exists)
+
+        visible(app, "library").tap()
+        let existing = visible(app, "pin-toggle-remote-desktop")
+        XCTAssertTrue(existing.label.contains("从桌面移除"))
+        existing.tap()
+        visible(app, "done").tap()
+        XCTAssertFalse(app.buttons["pin-remote-desktop"].exists)
+        app.terminate()
+        app = open(fixture: fixture)
+        XCTAssertFalse(app.buttons["pin-remote-desktop"].exists)
+        XCTAssertTrue(visible(app, "main-action").label.contains("随手记"))
+        visible(app, "library").tap()
+        XCTAssertTrue(visible(app, "tool-remote-desktop").exists)
+        XCTAssertTrue(visible(app, "pin-toggle-remote-desktop").label.contains("放到桌面"))
     }
 
     @MainActor

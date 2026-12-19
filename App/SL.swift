@@ -157,13 +157,6 @@ struct Home: View {
     private var canvas: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let wantsShortcut = active.id == "personal" && !editing
-                && !active.pins.contains { $0.id == Tool.remoteDesktopID }
-            // A full or intentionally dense desktop keeps its exact layout.
-            // The existing Library entry is always available independently.
-            let shortcut = wantsShortcut ? SLHomeRemotePlacement.firstFree(
-                in: size, avoiding: active.pins.map { pinFrame($0, in: size) }
-            ) : nil
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -187,32 +180,15 @@ struct Home: View {
                         pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
                     }
                 }
-                if let shortcut {
-                    Button { launch(Tool.remoteDesktop) } label: {
-                        PinFace(item: Tool.remoteDesktop, size: 1)
-                            .frame(width: shortcut.width, height: shortcut.height)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel(Tool.remoteDesktop.name)
-                    .accessibilityHint("打开 SL 内的电脑连接页面")
-                    .accessibilityIdentifier("pin-remote-desktop")
-                    .offset(x: shortcut.minX, y: shortcut.minY)
-                }
             }.coordinateSpace(name: "sl-home-grid").id(active.id).transition(.opacity)
         }
     }
 
-    private func pinFrame(_ pin: Pin, in size: CGSize) -> CGRect {
+    private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
         let w = min(size.width, pin.size == 0 ? 52 : pin.size == 1 ? size.width * 0.46 : size.width * 0.92)
         let h = min(size.height, pin.size == 2 ? 124.0 : 52.0)
-        return CGRect(x: min(pin.x * size.width, size.width - w),
-                      y: min(pin.y * size.height, size.height - h), width: w, height: h)
-    }
-
-    private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
-        let frame = pinFrame(pin, in: size)
-        let w = frame.width, h = frame.height, x = frame.minX, y = frame.minY
+        let x = min(pin.x * size.width, size.width - w)
+        let y = min(pin.y * size.height, size.height - h)
         let dragging = drag == pin.id
         let delta = dragging ? translation : .zero
         return Group {

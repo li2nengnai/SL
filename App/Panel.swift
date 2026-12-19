@@ -272,7 +272,7 @@ struct Panel: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name)
-                            Text("在 SL 内打开")
+                            Text("在 SL 内打开，也可放到当前空间")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -301,7 +301,9 @@ struct Panel: View {
                 } label: {
                     Image(systemName:pinned ? "checkmark.circle.fill":"plus.circle")
                         .font(.title3).frame(width: 44,height: 44)
-                }.buttonStyle(.plain).accessibilityLabel(pinned ? "从桌面移除" : "放到桌面")
+                }.buttonStyle(.plain)
+                    .accessibilityLabel(pinned ? "从桌面移除" : "放到桌面")
+                    .accessibilityIdentifier("pin-toggle-" + item.id)
             }
         }
         .swipeActions {
