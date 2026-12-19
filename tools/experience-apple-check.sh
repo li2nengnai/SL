@@ -26,6 +26,10 @@ cp Media/Icon.png build/Assets.xcassets/AppIcon.appiconset/Icon.png
 model="$(mktemp -d "$PWD/build/experience-check.XXXXXXXX")"
 xcrun swiftc App/SLPageLayoutModel.swift App/SLFocusPolicy.swift tools/experience-model-check.swift -o "$model/model-check"
 "$model/model-check"
+xcrun swiftc App/SLPrivateRemoteViewingPolicy.swift App/SLRemotePreviewViewport.swift tools/sl-private-remote-viewing-policy-check.swift -o "$model/private-view-policy"
+"$model/private-view-policy"
+xcrun swiftc App/SLPrivateRemoteViewingPolicy.swift tools/sl-private-remote-apple-handshake.swift -o "$model/private-view-apple-handshake"
+"$model/private-view-apple-handshake"
 xcodegen generate
 derived="$model/Derived"
 xcodebuild -project SL.xcodeproj -scheme SL -configuration Debug \
@@ -60,7 +64,7 @@ require_xctest_pass() {
     return 1
   fi
 }
-for t in testAllStudyPagesHaveLiveLayoutEntry testLibraryDragSizeUndoRelaunchAndPageIsolation testBusinessSaveAndTextFocusAreBlockedOnlyWhileComposing testFocusPersistsInAppAndCanStopEvenWithoutLiveActivityAppearance testUnifiedRemoteEntryPreviewsBeforeAnyExplicitConnection testUnifiedRemoteLargeCanvasExpandsAndRestoresViewport testRemoteTileCanBePlacedAndMovedInChosenSpace testRemovedRemoteTileStaysRemovedAfterRelaunch testPrivateRemoteInvalidPairDoesNotSaveOrEnableConnection; do
+for t in testAllStudyPagesHaveLiveLayoutEntry testLibraryDragSizeUndoRelaunchAndPageIsolation testBusinessSaveAndTextFocusAreBlockedOnlyWhileComposing testFocusPersistsInAppAndCanStopEvenWithoutLiveActivityAppearance testUnifiedRemoteEntryPreviewsBeforeAnyExplicitConnection testUnifiedRemoteLargeCanvasExpandsAndRestoresViewport testRemoteTileCanBePlacedAndMovedInChosenSpace testRemovedRemoteTileStaysRemovedAfterRelaunch testPrivateRemoteInvalidPairDoesNotSaveOrEnableConnection testPrivateRemoteLiveLayoutExpandsRestoresAndDisconnects; do
   require_xctest_pass SLExperienceUITests "$t"
 done
 require_xctest_pass SLUITests testSpaceAndStudy

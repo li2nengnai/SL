@@ -5,7 +5,9 @@ import UIKit
 struct SLPrivateRemotePanel: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var viewer = SLPrivateRemoteViewerModel()
+    @ObservedObject var viewer: SLPrivateRemoteViewerModel
+    let large: Bool
+    let apertureHeight: CGFloat
     @State private var pair: SLPrivateRemotePair?
     @State private var storeIssue = false
     @State private var editingPair = false
@@ -18,7 +20,7 @@ struct SLPrivateRemotePanel: View {
         VStack(alignment: .leading, spacing: 13) {
             if editingPair {
                 pairing
-            } else if let pair {
+            } else if pair != nil || viewer.running {
                 livePanel(pair)
             } else {
                 Text(storeIssue ? "无法读取远程配对" : "尚未核对电脑")
@@ -32,6 +34,13 @@ struct SLPrivateRemotePanel: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("sl-private-view-pair")
                     .frame(minHeight: 44)
+                #if DEBUG && targetEnvironment(simulator)
+                if SLPrivateRemoteViewerModel.layoutFixtureAllowed {
+                    Button("显示合成画面") { viewer.showLayoutFixture() }
+                        .accessibilityIdentifier("sl-private-view-canvas-fixture")
+                        .frame(minHeight: 44)
+                }
+                #endif
                 if storeIssue {
                     Button("移除无法读取的配对", role: .destructive) { forgetPair = true }
                         .buttonStyle(.bordered)
@@ -71,29 +80,30 @@ struct SLPrivateRemotePanel: View {
         }
     }
 
-    private func livePanel(_ profile: SLPrivateRemotePair) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("远程查看").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Text(viewer.status.isEmpty ? "配对已保存 · 未连接" : viewer.status)
-                .font(.subheadline)
+    private func livePanel(_ profile: SLPrivateRemotePair?) -> some View {
+        VStack(alignment: .leading, spacing: large ? 4 : 10) {
+            if !large {
+                Text("远程查看").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            }
+            Label(viewer.status.isEmpty ? "配对已保存 · 未连接" : viewer.status,
+                  systemImage: viewer.running ? "eye" : "display")
+                .font(large ? .caption.weight(.semibold) : .subheadline)
                 .accessibilityIdentifier("sl-private-view-status")
             if scene == .active, viewer.running, let image = viewer.image {
-                SLPrivateRemoteCanvas(image: image, reduceMotion: reduceMotion)
-                    .accessibilityIdentifier("sl-private-view-image")
+                SLPrivateRemoteCanvas(image: image, reduceMotion: reduceMotion, large: large,
+                                      apertureHeight: apertureHeight)
             }
-            Button(viewer.running ? "断开连接" : "连接电脑 · 仅查看") {
-                message = ""
-                if viewer.running { viewer.disconnect("已断开") }
-                else if scene == .active {
+            if !viewer.running, let profile {
+                Button("连接电脑 · 仅查看") {
+                    message = ""
+                    guard scene == .active else { return }
                     // Re-read the verified pair so a stale state cannot launch after reset.
                     loadPair()
                     if pair == profile { viewer.connect(profile) }
                 }
-            }
-            .buttonStyle(.borderedProminent)
-            .accessibilityIdentifier("sl-private-view-connect")
-            .frame(minHeight: 44)
-            if !viewer.running {
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("sl-private-view-connect")
+                .frame(minHeight: 44)
                 ViewThatFits(in: .horizontal) {
                     HStack { pairChanges }
                     VStack(alignment: .leading) { pairChanges }
@@ -182,13 +192,16 @@ struct SLPrivateRemotePanel: View {
 private struct SLPrivateRemoteCanvas: View {
     let image: CGImage
     let reduceMotion: Bool
+    let large: Bool
+    let apertureHeight: CGFloat
+    @State private var regularViewport: SLRemotePreviewViewport?
     @State private var viewport = SLRemotePreviewViewport()
     @GestureState private var moving: SLRemotePreviewViewport?
 
     private var sourceSize: CGSize { CGSize(width: CGFloat(image.width), height: CGFloat(image.height)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 4) {
             GeometryReader { proxy in
                 let area = proxy.size
                 let frame = (moving ?? viewport).frame(in: area, source: sourceSize)
@@ -205,7 +218,8 @@ private struct SLPrivateRemoteCanvas: View {
                 .highPriorityGesture(gesture(area))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("电脑画面，仅查看")
-                .accessibilityValue("\(Int(viewport.zoom * 100))%")
+                .accessibilityValue("\(Int((viewport.zoom * 100).rounded()))%")
+                .accessibilityIdentifier("sl-private-view-image")
                 .accessibilityActions {
                     if viewport.zoom > 1 {
                         Button("向左查看") { pan(0.3, 0, area) }
@@ -214,22 +228,59 @@ private struct SLPrivateRemoteCanvas: View {
                         Button("向下查看") { pan(0, -0.3, area) }
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    HStack(spacing: 4) {
-                        Button { scale(1 / 1.3, area) } label: { Image(systemName: "minus").frame(minWidth: 44, minHeight: 44) }
-                            .accessibilityLabel("缩小画面")
-                        Button { scale(1.3, area) } label: { Image(systemName: "plus").frame(minWidth: 44, minHeight: 44) }
-                            .accessibilityLabel("放大画面")
-                        Button("适屏") { update(SLRemotePreviewViewport()) }.frame(minHeight: 44)
+                .onAppear { aperture = area }
+                .onChange(of: area) { _, new in aperture = new }
+                .onChange(of: large) { _, expanded in
+                    if expanded {
+                        regularViewport = viewport
+                        let fit = SLRemotePreviewViewport().frame(in: area, source: sourceSize).height
+                        let zoom = fit > 0 ? max(1.35, min(2.2, area.height / fit)) : 1
+                        viewport = viewport.scaled(to: max(viewport.zoom, zoom),
+                            at: CGPoint(x: area.width / 2, y: area.height / 2), in: area, source: sourceSize)
+                    } else {
+                        viewport = regularViewport ?? SLRemotePreviewViewport()
+                        regularViewport = nil
                     }
-                    .buttonStyle(.bordered)
-                    .padding(5).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    .padding(8)
                 }
             }
-            .frame(height: 310)
+            .frame(height: apertureHeight)
+
+            ViewThatFits(in: .horizontal) {
+                HStack { zoomButtons; Spacer(minLength: 2); fit }
+                VStack(alignment: .leading) { HStack { zoomButtons }; fit }
+            }
+            .buttonStyle(.bordered)
         }
-        .onChange(of: sourceSize) { _, _ in viewport = SLRemotePreviewViewport() }
+        .onChange(of: sourceSize) { _, _ in
+            viewport = SLRemotePreviewViewport()
+            regularViewport = nil
+        }
+    }
+
+    @State private var aperture = CGSize.zero
+
+    private var fit: some View {
+        Button { update(SLRemotePreviewViewport()) } label: {
+            Text("适屏").frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityIdentifier("sl-private-view-fit")
+    }
+
+    @ViewBuilder private var zoomButtons: some View {
+        Button { scale(1 / 1.3, aperture) } label: {
+            Image(systemName: "minus").frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("缩小画面")
+        .disabled(viewport.zoom <= SLRemotePreviewViewport.minimum)
+        Text("\(Int((viewport.zoom * 100).rounded()))%").monospacedDigit()
+            .accessibilityLabel("当前倍率")
+            .accessibilityValue("\(Int((viewport.zoom * 100).rounded()))%")
+        Button { scale(1.3, aperture) } label: {
+            Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("放大画面")
+        .accessibilityIdentifier("sl-private-view-plus")
+        .disabled(viewport.zoom >= SLRemotePreviewViewport.maximum)
     }
 
     private func update(_ value: SLRemotePreviewViewport) {

@@ -4,6 +4,9 @@ import Network
 import Security
 import SwiftUI
 import UniformTypeIdentifiers
+#if DEBUG && targetEnvironment(simulator)
+import UIKit
+#endif
 
 private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
     enum Event: Sendable { case connected, frame(CGImage), ended(String) }
@@ -30,7 +33,7 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
         let websocket = NWProtocolWebSocket.Options()
         websocket.autoReplyPing = true
         websocket.maximumMessageSize = Self.maxBytes
-        websocket.setSubprotocols(["sl.remote.view.v1"])
+        websocket.setSubprotocols([SLPrivateRemoteWire.protocolName])
         let settings = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         settings.defaultProtocolStack.applicationProtocols.insert(websocket, at: 0)
         connection = NWConnection(to: .url(endpoint), using: settings)
@@ -46,6 +49,10 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
                 switch state {
                 case .ready:
                     guard !self.connected else { return }
+                    guard SLPrivateRemoteWire.acceptsNegotiated(self.connection) else {
+                        self.finish("电脑未协商 SL 远程查看协议，连接已关闭。")
+                        return
+                    }
                     self.connected = true
                     self.callback(.connected)
                     self.receive()
@@ -77,7 +84,7 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
 
     private func receive() {
         connection.receiveMessage { [weak self] data, context, complete, error in
-            guard let self, !self.ended else { return }
+            guard let self, self.connected, !self.ended else { return }
             guard error == nil, complete,
                   let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                     as? NWProtocolWebSocket.Metadata, meta.opcode == .binary,
@@ -91,7 +98,7 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
 
     func displayed() {
         queue.async { [weak self] in
-            guard let self, !self.ended, self.pendingFrame else { return }
+            guard let self, self.connected, !self.ended, self.pendingFrame else { return }
             self.pendingFrame = false
             let meta = NWProtocolWebSocket.Metadata(opcode: .text)
             let context = NWConnection.ContentContext(identifier: "view-ack", metadata: [meta])
@@ -155,6 +162,29 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         socket = next
         next.start()
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    static var layoutFixtureAllowed: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        guard let suite = environment["SL_EXPERIENCE_UI_FIXTURE"], UUID(uuidString: suite) != nil else { return false }
+        return environment["SL_PRIVATE_REMOTE_CANVAS_FIXTURE"] == "1"
+    }
+
+    func showLayoutFixture() {
+        guard Self.layoutFixtureAllowed, !running else { return }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 180))
+        let art = renderer.image { draw in
+            draw.cgContext.setFillColor(UIColor.systemBlue.cgColor)
+            draw.cgContext.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+            draw.cgContext.setFillColor(UIColor.systemTeal.cgColor)
+            draw.cgContext.fill(CGRect(x: 22, y: 22, width: 276, height: 136))
+        }.cgImage
+        guard let art else { return }
+        image = art
+        status = "合成测试画面 · 仅查看"
+        running = true
+    }
+    #endif
 
     func disconnect(_ reason: String = "") {
         generation = nil

@@ -3,53 +3,94 @@ import SwiftUI
 /// Native private viewing is distinct from the explicitly offline zoom demonstration.
 struct SLRemoteDesktopEntry: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @StateObject private var viewer = SLPrivateRemoteViewerModel()
     @State private var showsPreview = false
+    @State private var large = false
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Image(systemName: "display")
-                        .font(.system(size: 27, weight: .medium))
-                        .frame(width: 58, height: 58)
-                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
-                        .accessibilityHidden(true)
-                    if !showsPreview { SLPrivateRemotePanel() }
-                    #if DEBUG && targetEnvironment(simulator)
-                    if let profile = SLPrivateRemoteFixtureProfile.fromTestEnvironment() {
-                        SLPrivateRemoteFixturePane(profile: profile)
-                    }
-                    #endif
-                    Divider()
-                    Button {
-                        showsPreview = true
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label("体验缩放", systemImage: "viewfinder")
-                                .font(.subheadline.weight(.semibold))
-                            Text("只看离线示例，不连接电脑")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            GeometryReader { available in
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: large ? 7 : 16) {
+                            if !large {
+                                Image(systemName: "display")
+                                    .font(.system(size: 27, weight: .medium))
+                                    .frame(width: 58, height: 58)
+                                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
+                                    .accessibilityHidden(true)
+                            }
+                            if !showsPreview {
+                                SLPrivateRemotePanel(viewer: viewer, large: large, apertureHeight:
+                                    SLPrivateRemoteViewingLayout.apertureHeight(available: available.size.height,
+                                        large: large, accessibility: typeSize.isAccessibilitySize))
+                            }
+                            #if DEBUG && targetEnvironment(simulator)
+                            if !viewer.running, let profile = SLPrivateRemoteFixtureProfile.fromTestEnvironment() {
+                                SLPrivateRemoteFixturePane(profile: profile)
+                            }
+                            #endif
+                            if !viewer.running { offlineExample }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .id("sl-remote-entry-top")
+                        .padding(large ? 0 : 20)
+                        .background {
+                            if !large {
+                                RoundedRectangle(cornerRadius: 24).fill(Color(uiColor: .secondarySystemBackground))
+                            }
+                        }
+                        .padding(.horizontal, large ? 10 : 16)
+                        .padding(.vertical, large ? 5 : 16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("sl-remote-native-example")
+                    .scrollBounceBehavior(.basedOnSize)
+                    .onChange(of: large) { _, _ in scroll.scrollTo("sl-remote-entry-top", anchor: .top) }
                 }
-                .padding(20)
-                .background(Color(uiColor: .secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 24))
-                .padding(16)
             }
-            .navigationTitle("远程电脑")
+            .navigationTitle(large ? "仅查看" : "远程电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if viewer.running && viewer.image != nil {
+                        Button(large ? "退出大画面" : "大画面") {
+                            large.toggle()
+                        }
+                        .accessibilityIdentifier("sl-private-view-large")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .accessibilityIdentifier("sl-remote-native-close")
+                    if viewer.running {
+                        Button("断开") { viewer.disconnect("已断开") }
+                            .accessibilityIdentifier("sl-private-view-toolbar-disconnect")
+                    } else {
+                        Button("完成") { dismiss() }
+                            .accessibilityIdentifier("sl-remote-native-close")
+                    }
                 }
             }
+            .onChange(of: viewer.running) { _, now in if !now { large = false } }
             .fullScreenCover(isPresented: $showsPreview) { SLRemotePreview() }
+        }
+    }
+
+    private var offlineExample: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Divider()
+            Button {
+                showsPreview = true
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("体验缩放", systemImage: "viewfinder")
+                        .font(.subheadline.weight(.semibold))
+                    Text("只看离线示例，不连接电脑")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("sl-remote-native-example")
         }
     }
 }

@@ -147,6 +147,55 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testPrivateRemoteLiveLayoutExpandsRestoresAndDisconnects() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["SL_EXPERIENCE_UI_FIXTURE"] = UUID().uuidString
+        app.launchEnvironment["SL_PRIVATE_REMOTE_CANVAS_FIXTURE"] = "1"
+        app.launch()
+        visible(app, "library").tap()
+        visible(app, "tool-remote-desktop").tap()
+        visible(app, "sl-private-view-canvas-fixture").tap()
+        let canvas = visible(app, "sl-private-view-image")
+        let normalFrame = canvas.frame
+        XCTAssertGreaterThan(normalFrame.height, 160)
+        XCTAssertEqual(canvas.value as? String, "100%")
+        let plus = app.buttons["sl-private-view-plus"]
+        if !plus.isHittable { app.swipeUp() }
+        XCTAssertTrue(plus.isHittable)
+        plus.tap()
+        XCTAssertEqual(canvas.value as? String, "130%")
+
+        let expand = app.buttons["sl-private-view-large"]
+        XCTAssertTrue(expand.isHittable)
+        expand.tap()
+        XCTAssertTrue(app.navigationBars["仅查看"].waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(canvas.frame.height, normalFrame.height + 50)
+        XCTAssertGreaterThan(canvas.frame.width, normalFrame.width + 20)
+        XCTAssertTrue(app.buttons["sl-private-view-toolbar-disconnect"].isHittable)
+        expand.tap()
+        XCTAssertTrue(app.navigationBars["远程电脑"].waitForExistence(timeout: 8))
+        XCTAssertEqual(canvas.frame.height, normalFrame.height, accuracy: 3)
+        XCTAssertEqual(canvas.value as? String, "130%")
+
+        expand.tap()
+        app.buttons["sl-private-view-toolbar-disconnect"].tap()
+        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").label.contains("尚未核对"))
+        XCTAssertFalse(canvas.exists)
+        XCTAssertFalse(expand.exists)
+
+        visible(app, "sl-private-view-canvas-fixture").tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").label.contains("尚未核对"))
+        XCTAssertFalse(canvas.exists)
+        XCTAssertFalse(app.buttons["sl-private-view-toolbar-disconnect"].exists)
+    }
+
+    @MainActor
     func testUnifiedRemoteLargeCanvasExpandsAndRestoresViewport() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
