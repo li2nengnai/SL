@@ -70,6 +70,13 @@ struct Home: View {
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay {
+            if ProcessInfo.processInfo.environment["SL_WIDGET_PROOF"] == "1" {
+                SLWidgetProof(open: openWidget)
+            }
+        }
+        #endif
         .sheet(item: $page, onDismiss: afterPanel) { selected in
             Panel(start: selected, homePinArea: homePinArea, choose: { item in
                 pending = item
@@ -105,6 +112,7 @@ struct Home: View {
             StudyView(start: tool.value)
         }
         .fullScreenCover(isPresented: $remotePreview) { SLRemoteDesktopEntry() }
+        .onOpenURL(perform: openWidget)
         .onAppear {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["SL_VALIDATE"] == "yes" {
@@ -370,6 +378,20 @@ struct Home: View {
     private func afterPanel() {
         if let item = pending { pending = nil; launch(item) }
     }
+    private func openWidget(_ url: URL) {
+        // Never dismiss an unfinished note, layout, study session or live connection.
+        guard let action = SLWidgetAction(url: url), !editing, editor == nil,
+              homeTool == nil, study == nil, !remotePreview, page == nil else { return }
+        let id: String
+        switch action {
+        case .note: id = "new"
+        case .remote: id = Tool.remoteDesktopID
+        case .focus: id = "/plan"
+        case .library: page = .library; return
+        }
+        if let item = Tool.builtins.first(where: { $0.id == id }) { launch(item) }
+    }
+
     private func launch(_ item: Tool, fromHome: Bool = false) {
         if fromHome && (item.id == Tool.remoteDesktopID || item.kind == .study) {
             homeTool = item

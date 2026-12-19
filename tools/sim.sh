@@ -45,6 +45,6 @@ root = Path("build/remote-attachments")
 for test in json.loads((root / "manifest.json").read_text()):
     for item in test["attachments"]:
         name = item["suggestedHumanReadableName"]
-        if name.startswith(("remote-portrait", "remote-landscape")):
+        if name.startswith(("remote-portrait", "remote-landscape", "widget-")):
             shutil.copyfile(root / item["exportedFileName"], Path("build/checks") / name)
 PY

@@ -4,7 +4,69 @@ import WidgetKit
 
 @main
 struct SLFocusWidget: WidgetBundle {
-    var body: some Widget { SLFocusActivity() }
+    var body: some Widget {
+        SLQuickLaunch()
+        SLCloudClock()
+        SLFocusActivity()
+    }
+}
+
+private struct SLWidgetTime: TimelineEntry {
+    let date: Date
+}
+
+private struct SLTimeProvider: TimelineProvider {
+    let clock: Bool
+
+    func placeholder(in context: Context) -> SLWidgetTime { SLWidgetTime(date: .now) }
+
+    func getSnapshot(in context: Context, completion: @escaping (SLWidgetTime) -> Void) {
+        completion(placeholder(in: context))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SLWidgetTime>) -> Void) {
+        guard clock || context.family == .systemMedium else {
+            completion(Timeline(entries: [placeholder(in: context)], policy: .never))
+            return
+        }
+        let start = Calendar.current.dateInterval(of: .minute, for: .now)!.start
+        let entries = (0...60).map { SLWidgetTime(date: start.addingTimeInterval(Double($0 * 60))) }
+        completion(Timeline(entries: entries, policy: .atEnd))
+    }
+}
+
+private struct SLCloudClock: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "SLCloudClock", provider: SLTimeProvider(clock: true)) { entry in
+            SLWidgetClock(date: entry.date)
+                .widgetURL(SLWidgetAction.focus.url)
+                .containerBackground(for: .widget) { SLWidgetPaper() }
+        }
+        .configurationDisplayName("云时")
+        .description("看时间与日期，轻点进入计划与专注。")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
+private struct SLQuickLaunch: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "SLQuickLaunch", provider: SLTimeProvider(clock: false)) { entry in
+            SLQuickLaunchView(date: entry.date)
+                .containerBackground(for: .widget) { SLWidgetPaper() }
+        }
+        .configurationDisplayName("快捷启动")
+        .description("随手记、远程电脑、专注和资料库。中号同时显示云时。")
+        .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+private struct SLQuickLaunchView: View {
+    @Environment(\.widgetFamily) private var family
+    let date: Date
+
+    var body: some View {
+        SLWidgetLaunchPad(date: date, showsClock: family == .systemMedium)
+    }
 }
 
 private struct SLFocusActivity: Widget {
