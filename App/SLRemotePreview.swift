@@ -1,12 +1,18 @@
 import SwiftUI
 
-/// A visual fixture only; no desktop, pairing, network stack or input sender participates.
+/// The canvas never connects. The separate, explicit action only hands the existing URL to the system browser.
 struct SLRemotePreview: View {
+    let existingDesktopURL: () -> URL?
+    let didOpenBrowser: () -> Void
+
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var camera = SLRemotePreviewViewport()
     @GestureState private var liveCamera: SLRemotePreviewViewport?
+    @State private var openingBrowser = false
+    @State private var connectionIssue: String?
 
     var body: some View {
         NavigationStack {
@@ -27,6 +33,7 @@ struct SLRemotePreview: View {
                                     heading
                                     actions(aperture)
                                     footnote
+                                    connectButton
                                 }.frame(width: 220)
                             }
                         } else {
@@ -35,6 +42,7 @@ struct SLRemotePreview: View {
                                 display(aperture)
                                 actions(aperture)
                                 footnote
+                                connectButton
                             }
                         }
                     }
@@ -45,8 +53,16 @@ struct SLRemotePreview: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .background(Color(uiColor: .systemBackground))
-            .navigationTitle("电脑画面预览")
+            .navigationTitle("远程电脑")
             .navigationBarTitleDisplayMode(.inline)
+            .alert("电脑连接", isPresented: Binding(
+                get: { connectionIssue != nil },
+                set: { if !$0 { connectionIssue = nil } }
+            )) {
+                Button("知道了", role: .cancel) { connectionIssue = nil }
+            } message: {
+                Text(connectionIssue ?? "")
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -63,10 +79,10 @@ struct SLRemotePreview: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(.thinMaterial, in: Capsule())
-            Text("看清桌面的细节")
+            Text("先看看画面")
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text("这不是你的电脑。预览不会连接设备，也不会发送操作。")
+            Text("这是离线示例。查看预览不会连接你的电脑。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -78,6 +94,43 @@ struct SLRemotePreview: View {
             .font(.footnote)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var connectButton: some View {
+        Button(action: openExistingRemote) {
+            HStack(spacing: 10) {
+                Image(systemName: "display").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("连接我的电脑").font(.subheadline.weight(.semibold))
+                    Text("在系统浏览器打开").font(.caption).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(.bordered)
+        .disabled(openingBrowser)
+        .accessibilityHint("使用你原来配对的电脑。只有点这个按钮才会打开浏览器")
+        .accessibilityIdentifier("sl-remote-preview-connect")
+    }
+
+    private func openExistingRemote() {
+        guard !openingBrowser else { return }
+        guard let url = existingDesktopURL() else {
+            connectionIssue = "请先在设置的「电脑更新」中配对，再在电脑上开启共享。"
+            return
+        }
+        openingBrowser = true
+        openURL(url) { opened in
+            openingBrowser = false
+            if opened { didOpenBrowser() }
+            else { connectionIssue = "没能打开浏览器。请确认手机的 Tailscale 已连接，且电脑端已开启共享。" }
+        }
     }
 
     private func display(_ aperture: CGSize) -> some View {

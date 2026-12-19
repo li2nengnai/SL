@@ -88,7 +88,12 @@ struct Home: View {
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
         }
-        .fullScreenCover(isPresented: $remotePreview) { SLRemotePreview() }
+        .fullScreenCover(isPresented: $remotePreview) {
+            SLRemotePreview(
+                existingDesktopURL: existingRemoteDesktopURL,
+                didOpenBrowser: { desk.data.touch(Tool.remoteDesktopID) }
+            )
+        }
         .onAppear {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["SL_VALIDATE"] == "yes" {
@@ -327,8 +332,17 @@ struct Home: View {
     private func afterPanel() {
         if let item = pending { pending = nil; launch(item) }
     }
+    private func existingRemoteDesktopURL() -> URL? {
+        #if DEBUG && targetEnvironment(simulator)
+        // Tests of the App-only preview may simulate an unpaired phone, never an actual link.
+        if let input = ProcessInfo.processInfo.environment["SL_EXPERIENCE_UI_FIXTURE"],
+           UUID(uuidString: input) != nil { return nil }
+        #endif
+        return Tool.remoteDesktop.url
+    }
+
     private func launch(_ item: Tool) {
-        if item.id == Tool.remotePreviewID {
+        if item.id == Tool.remoteDesktopID {
             remotePreview = true
             return
         }
@@ -343,14 +357,8 @@ struct Home: View {
             if let url = item.url {
                 openURL(url) { success in
                     if success { desk.data.touch(item.id) }
-                    else {
-                        desk.problem = item.id == "remote-desktop"
-                            ? "没能打开远程电脑。确认手机已连接 Tailscale，且电脑上的共享窗口已开启。"
-                            : "打不开这个地址，请检查链接或快捷指令。"
-                    }
+                    else { desk.problem = "打不开这个地址，请检查链接或快捷指令。" }
                 }
-            } else if item.id == "remote-desktop" {
-                desk.problem = "请先在设置的「电脑更新」中配对，再在电脑上开启共享。"
             }
         case .graph:
             desk.data.touch(item.id)
