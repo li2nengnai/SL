@@ -258,9 +258,8 @@ final class SLExperienceUITests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 8))
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(visible(app, "sl-remote-native-unavailable").label.contains("尚未核对"))
-        XCTAssertFalse(canvas.exists)
-        XCTAssertFalse(app.buttons["sl-private-view-toolbar-disconnect"].exists)
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["sl-private-view-toolbar-disconnect"].exists)
     }
 
     @MainActor

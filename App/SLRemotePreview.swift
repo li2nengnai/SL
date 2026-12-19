@@ -28,8 +28,8 @@ struct SLRemoteDesktopEntry: View {
                             #endif
                         }
                         .id("sl-remote-entry-top")
-                        .padding(.horizontal, large ? 10 : 22)
-                        .padding(.vertical, large ? 5 : 12)
+                        .padding(.horizontal, large ? 2 : (viewer.running ? 14 : 22))
+                        .padding(.vertical, large ? 4 : 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .scrollBounceBehavior(.basedOnSize)

@@ -12,6 +12,7 @@ struct SLPrivateRemotePanel: View {
     let example: () -> Void
     @State private var devices = false
     @State private var windows = false
+    @State private var landscapeFullScreen = false
     @State private var pair: SLPrivateRemotePair?
     @State private var storeIssue = false
     @State private var editingPair = false
@@ -76,6 +77,26 @@ struct SLPrivateRemotePanel: View {
                 .presentationCornerRadius(36)
                 .presentationBackground(Color.paper)
         }
+        .fullScreenCover(isPresented: $landscapeFullScreen) {
+            SLRemoteLandscapeCover(frames: viewer.frames, reduceMotion: reduceMotion, controls: controlHooks) {
+                landscapeFullScreen = false
+            }
+        }
+        .onChange(of: viewer.running) { _, running in
+            if !running { landscapeFullScreen = false }
+        }
+    }
+
+    private var controlHooks: SLRemoteControlHooks {
+        SLRemoteControlHooks(
+            onTap: { x, y in viewer.sendTap(x: x, y: y) },
+            onDoubleTap: { x, y in viewer.sendDoubleTap(x: x, y: y) },
+            onRightClick: { x, y in viewer.sendRightClick(x: x, y: y) },
+            onWheel: { step in viewer.sendWheel(step) },
+            onKey: { key in viewer.sendKey(key) },
+            onText: { text in viewer.sendText(text) },
+            onLandscape: { landscapeFullScreen = true }
+        )
     }
 
     private var remoteSurface: some View {
@@ -330,7 +351,8 @@ struct SLPrivateRemotePanel: View {
             if viewer.running {
                 if viewer.hasFrame {
                     SLPrivateRemoteFeed(frames: viewer.frames, reduceMotion: reduceMotion,
-                                        large: large, apertureHeight: apertureHeight)
+                                        large: large, apertureHeight: apertureHeight,
+                                        controls: controlHooks)
                 } else {
                     connectingStage
                 }
@@ -340,7 +362,7 @@ struct SLPrivateRemotePanel: View {
 
             if !large {
                 HStack(spacing: 10) {
-                    Text(viewer.running ? "仅查看 · 离开页面即断开" : "未连接电脑 · 可原地重试或返回待机")
+                    Text(viewer.running ? "支持触控、键盘与横屏全屏 · 离开页面即断开" : "未连接电脑 · 可原地重试或返回待机")
                         .font(.footnote).foregroundStyle(.secondary)
                     Spacer(minLength: 4)
                     if let pair, viewer.running && viewer.target == nil {
@@ -661,16 +683,29 @@ private struct SLWindowPicker: View {
     }
 }
 
+private struct SLRemoteControlHooks {
+    let onTap: (Double, Double) -> Void
+    let onDoubleTap: (Double, Double) -> Void
+    let onRightClick: (Double, Double) -> Void
+    let onWheel: (Int) -> Void
+    let onKey: (String) -> Void
+    let onText: (String) -> Void
+    let onLandscape: () -> Void
+}
+
+private enum SLRemoteClickKind { case left, double, right }
+
 private struct SLPrivateRemoteFeed: View {
     @ObservedObject var frames: SLPrivateRemoteFrames
     let reduceMotion: Bool
     let large: Bool
     let apertureHeight: CGFloat
+    let controls: SLRemoteControlHooks
 
     var body: some View {
         if let image = frames.image {
             SLPrivateRemoteCanvas(image: image, reduceMotion: reduceMotion, large: large,
-                                  apertureHeight: apertureHeight)
+                                  apertureHeight: apertureHeight, controls: controls)
         }
     }
 }
@@ -681,9 +716,16 @@ private struct SLPrivateRemoteCanvas: View {
     let reduceMotion: Bool
     let large: Bool
     let apertureHeight: CGFloat
+    let controls: SLRemoteControlHooks
     @State private var regularViewport: SLRemotePreviewViewport?
     @State private var viewport = SLRemotePreviewViewport()
     @GestureState private var moving: SLRemotePreviewViewport?
+    @State private var controlEnabled = true
+    @State private var rightClickNext = false
+    @State private var showKeyboard = false
+    @State private var draftText = ""
+    @State private var ripplePoint: CGPoint?
+    @State private var rippleID = 0
 
     private var sourceSize: CGSize { CGSize(width: CGFloat(image.width), height: CGFloat(image.height)) }
     private var zoomBinding: Binding<Double> {
@@ -697,11 +739,11 @@ private struct SLPrivateRemoteCanvas: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             GeometryReader { proxy in
                 let area = proxy.size
                 let frame = (moving ?? viewport).frame(in: area, source: sourceSize)
-                let shape = RoundedRectangle(cornerRadius: large ? 16 : 20, style: .continuous)
+                let shape = RoundedRectangle(cornerRadius: large ? 12 : 18, style: .continuous)
                 ZStack(alignment: .topLeading) {
                     Color(white: 0.075)
                     Image(decorative: image, scale: 1)
@@ -709,13 +751,23 @@ private struct SLPrivateRemoteCanvas: View {
                         .frame(width: frame.width, height: frame.height)
                         .position(x: frame.midX, y: frame.midY)
                         .accessibilityHidden(true)
+                    if let pt = ripplePoint {
+                        Circle()
+                            .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                            .background(Circle().fill(Color.white.opacity(0.22)))
+                            .frame(width: 28, height: 28)
+                            .position(pt)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .clipShape(shape)
                 .overlay { shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
                 .contentShape(shape)
-                .highPriorityGesture(gesture(area))
+                .simultaneousGesture(tapGesture(area))
+                .simultaneousGesture(gesture(area))
+                .sensoryFeedback(.impact(weight: .light), trigger: rippleID)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("电脑画面，仅查看")
+                .accessibilityLabel(controlEnabled ? "电脑画面，可轻点操控" : "电脑画面，仅查看")
                 .accessibilityValue("\(Int((viewport.zoom * 100).rounded()))%")
                 .accessibilityIdentifier("sl-private-view-image")
                 .accessibilityActions {
@@ -744,12 +796,72 @@ private struct SLPrivateRemoteCanvas: View {
             .frame(height: apertureHeight)
 
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { zoomControls; fit }
-                VStack(alignment: .leading, spacing: 8) { HStack(spacing: 8) { zoomControls }; fit }
+                HStack(spacing: 6) { zoomControls; fit; landscapeButton }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) { zoomControls }
+                    HStack(spacing: 8) { fit; landscapeButton }
+                }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .slGlass(Capsule(), interactive: true)
             .buttonStyle(SoftPress())
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        controlEnabled.toggle()
+                        if !controlEnabled { rightClickNext = false }
+                    } label: {
+                        Label(controlEnabled ? "操控中" : "仅查看",
+                              systemImage: controlEnabled ? "hand.tap.fill" : "eye")
+                            .font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 38)
+                            .foregroundStyle(controlEnabled ? Color.paper : Color.primary)
+                            .background(controlEnabled ? Color.primary : Color.clear, in: Capsule())
+                            .slGlass(Capsule(), interactive: true)
+                    }
+                    .accessibilityIdentifier("sl-private-view-control-toggle")
+
+                    if controlEnabled {
+                        Button { rightClickNext.toggle() } label: {
+                            Label(rightClickNext ? "点画面右键" : "右键", systemImage: "computermouse")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 13).frame(minHeight: 38)
+                                .foregroundStyle(rightClickNext ? Color.paper : Color.primary)
+                                .background(rightClickNext ? Color.sea : Color.clear, in: Capsule())
+                                .slGlass(Capsule(), interactive: true)
+                        }
+                        Button { controls.onWheel(3) } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.footnote.weight(.bold))
+                                .frame(width: 38, height: 38)
+                                .slGlass(Circle(), interactive: true)
+                        }
+                        .accessibilityLabel("向上滚动")
+                        Button { controls.onWheel(-3) } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.footnote.weight(.bold))
+                                .frame(width: 38, height: 38)
+                                .slGlass(Circle(), interactive: true)
+                        }
+                        .accessibilityLabel("向下滚动")
+                        Button { showKeyboard.toggle() } label: {
+                            Label("键盘", systemImage: "keyboard")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 13).frame(minHeight: 38)
+                                .foregroundStyle(showKeyboard ? Color.paper : Color.primary)
+                                .background(showKeyboard ? Color.primary : Color.clear, in: Capsule())
+                                .slGlass(Capsule(), interactive: true)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .buttonStyle(SoftPress())
+
+            if controlEnabled && showKeyboard {
+                SLRemoteKeyboardBar(draftText: $draftText, onKey: controls.onKey, onText: controls.onText)
+            }
         }
         .onChange(of: sourceSize) { _, _ in
             viewport = SLRemotePreviewViewport()
@@ -762,34 +874,80 @@ private struct SLPrivateRemoteCanvas: View {
     private var fit: some View {
         Button { update(SLRemotePreviewViewport()) } label: {
             Text("适屏").font(.footnote.weight(.semibold))
-                .padding(.horizontal, 14).frame(minWidth: 44, minHeight: 40)
+                .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 38)
                 .background(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
         }
         .accessibilityIdentifier("sl-private-view-fit")
     }
 
+    private var landscapeButton: some View {
+        Button { controls.onLandscape() } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.footnote.weight(.bold))
+                .frame(width: 38, height: 38)
+                .background(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), in: Circle())
+        }
+        .accessibilityLabel("横屏全屏")
+        .accessibilityIdentifier("sl-private-view-landscape")
+    }
+
     @ViewBuilder private var zoomControls: some View {
         Button { scale(1 / 1.3, aperture) } label: {
             Image(systemName: "minus").font(.footnote.weight(.bold))
-                .frame(minWidth: 40, minHeight: 40)
+                .frame(minWidth: 38, minHeight: 38)
                 .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: Circle())
         }
         .accessibilityLabel("缩小画面")
         .disabled(viewport.zoom <= SLRemotePreviewViewport.minimum)
         Slider(value: zoomBinding, in: Double(SLRemotePreviewViewport.minimum)...Double(SLRemotePreviewViewport.maximum))
             .tint(Color.primary)
-            .frame(minWidth: 92)
+            .frame(minWidth: 78)
             .accessibilityLabel("缩放进度")
             .accessibilityValue("\(Int((viewport.zoom * 100).rounded()))%")
             .accessibilityIdentifier("sl-private-view-slider")
         Button { scale(1.3, aperture) } label: {
             Image(systemName: "plus").font(.footnote.weight(.bold))
-                .frame(minWidth: 40, minHeight: 40)
+                .frame(minWidth: 38, minHeight: 38)
                 .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: Circle())
         }
         .accessibilityLabel("放大画面")
         .accessibilityIdentifier("sl-private-view-plus")
         .disabled(viewport.zoom >= SLRemotePreviewViewport.maximum)
+    }
+
+    private func tapGesture(_ area: CGSize) -> some Gesture {
+        SpatialTapGesture(count: 2)
+            .exclusively(before: SpatialTapGesture(count: 1))
+            .onEnded { value in
+                guard controlEnabled else { return }
+                switch value {
+                case .first(let tap):
+                    triggerClick(at: tap.location, in: area, kind: .double)
+                case .second(let tap):
+                    let kind: SLRemoteClickKind = rightClickNext ? .right : .left
+                    rightClickNext = false
+                    triggerClick(at: tap.location, in: area, kind: kind)
+                }
+            }
+    }
+
+    private func triggerClick(at point: CGPoint, in area: CGSize, kind: SLRemoteClickKind) {
+        let frame = viewport.frame(in: area, source: sourceSize)
+        guard frame.width > 1, frame.height > 1 else { return }
+        let nx = Double((point.x - frame.minX) / frame.width)
+        let ny = Double((point.y - frame.minY) / frame.height)
+        guard (0...1).contains(nx), (0...1).contains(ny) else { return }
+        ripplePoint = point
+        rippleID += 1
+        let current = rippleID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            if rippleID == current { ripplePoint = nil }
+        }
+        switch kind {
+        case .left: controls.onTap(nx, ny)
+        case .double: controls.onDoubleTap(nx, ny)
+        case .right: controls.onRightClick(nx, ny)
+        }
     }
 
     private func update(_ value: SLRemotePreviewViewport) {
@@ -816,7 +974,259 @@ private struct SLPrivateRemoteCanvas: View {
             let point = CGPoint(x: pinch.startAnchor.x * area.width, y: pinch.startAnchor.y * area.height)
             return viewport.scaled(to: viewport.zoom * pinch.magnification, at: point, in: area, source: sourceSize)
         }
-        if let drag = value.second { return viewport.panned(by: drag.translation, in: area, source: sourceSize) }
+        if let drag = value.second, viewport.zoom > SLRemotePreviewViewport.minimum {
+            return viewport.panned(by: drag.translation, in: area, source: sourceSize)
+        }
+        return viewport
+    }
+}
+
+private struct SLRemoteKeyboardBar: View {
+    @Environment(\.colorScheme) private var scheme
+    @Binding var draftText: String
+    let onKey: (String) -> Void
+    let onText: (String) -> Void
+
+    private let quickKeys: [(label: String, key: String)] = [
+        ("回车", "Enter"), ("退格", "Backspace"), ("Esc", "Escape"), ("Tab", "Tab"),
+        ("←", "Left"), ("↑", "Up"), ("↓", "Down"), ("→", "Right"), ("空格", "Space")
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("输入文字发到电脑", text: $draftText)
+                    .font(.subheadline)
+                    .submitLabel(.send)
+                    .onSubmit { sendDraft() }
+                    .padding(.horizontal, 14).frame(minHeight: 40)
+                    .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.06), in: Capsule())
+                Button { sendDraft() } label: {
+                    Text("发送")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 16).frame(minHeight: 40)
+                        .foregroundStyle(Color.paper)
+                        .background(Color.primary, in: Capsule())
+                }
+                .disabled(draftText.isEmpty)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(quickKeys, id: \.key) { item in
+                        Button { onKey(item.key) } label: {
+                            Text(item.label)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12).frame(minHeight: 34)
+                                .background(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .slGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
+        .buttonStyle(SoftPress())
+    }
+
+    private func sendDraft() {
+        guard !draftText.isEmpty else { return }
+        let payload = draftText
+        draftText = ""
+        onText(payload)
+    }
+}
+
+private struct SLRemoteLandscapeCover: View {
+    @ObservedObject var frames: SLPrivateRemoteFrames
+    let reduceMotion: Bool
+    let controls: SLRemoteControlHooks
+    let onClose: () -> Void
+    @State private var viewport = SLRemotePreviewViewport()
+    @GestureState private var moving: SLRemotePreviewViewport?
+    @State private var controlEnabled = true
+    @State private var rightClickNext = false
+    @State private var showBar = true
+    @State private var showKeyboard = false
+    @State private var draftText = ""
+    @State private var ripplePoint: CGPoint?
+    @State private var rippleID = 0
+
+    var body: some View {
+        GeometryReader { full in
+            let w = full.size.height
+            let h = full.size.width
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let image = frames.image {
+                    let source = CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
+                    let area = CGSize(width: w, height: h)
+                    let frame = (moving ?? viewport).frame(in: area, source: source)
+                    ZStack(alignment: .topLeading) {
+                        Color.black
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                        if let pt = ripplePoint {
+                            Circle()
+                                .stroke(Color.white.opacity(0.95), lineWidth: 2)
+                                .background(Circle().fill(Color.white.opacity(0.24)))
+                                .frame(width: 30, height: 30)
+                                .position(pt)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: w, height: h)
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(
+                        SpatialTapGesture(count: 2)
+                            .exclusively(before: SpatialTapGesture(count: 1))
+                            .onEnded { value in
+                                guard controlEnabled else { return }
+                                switch value {
+                                case .first(let tap):
+                                    fireClick(at: tap.location, area: area, source: source, kind: .double)
+                                case .second(let tap):
+                                    let kind: SLRemoteClickKind = rightClickNext ? .right : .left
+                                    rightClickNext = false
+                                    fireClick(at: tap.location, area: area, source: source, kind: kind)
+                                }
+                            }
+                    )
+                    .simultaneousGesture(
+                        MagnifyGesture(minimumScaleDelta: 0.015)
+                            .simultaneously(with: DragGesture(minimumDistance: 8))
+                            .updating($moving) { value, interim, transaction in
+                                transaction.animation = nil
+                                interim = relative(value, area: area, source: source)
+                            }
+                            .onEnded { value in
+                                viewport = relative(value, area: area, source: source)
+                            }
+                    )
+                    .sensoryFeedback(.impact(weight: .light), trigger: rippleID)
+                    .overlay(alignment: .bottom) {
+                        VStack(spacing: 8) {
+                            if showBar && controlEnabled && showKeyboard {
+                                SLRemoteKeyboardBar(draftText: $draftText, onKey: controls.onKey, onText: controls.onText)
+                                    .frame(maxWidth: 520)
+                            }
+                            HStack(spacing: 8) {
+                                if showBar {
+                                    Button {
+                                        controlEnabled.toggle()
+                                        if !controlEnabled { rightClickNext = false }
+                                    } label: {
+                                        Label(controlEnabled ? "操控中" : "仅查看",
+                                              systemImage: controlEnabled ? "hand.tap.fill" : "eye")
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 12).frame(minHeight: 36)
+                                            .foregroundStyle(controlEnabled ? Color.black : Color.white)
+                                            .background(controlEnabled ? Color.white : Color.white.opacity(0.16), in: Capsule())
+                                    }
+                                    if controlEnabled {
+                                        Button { rightClickNext.toggle() } label: {
+                                            Text(rightClickNext ? "点右键" : "右键")
+                                                .font(.caption.weight(.semibold))
+                                                .padding(.horizontal, 11).frame(minHeight: 36)
+                                                .foregroundStyle(Color.white)
+                                                .background(rightClickNext ? Color.sea : Color.white.opacity(0.16), in: Capsule())
+                                        }
+                                        Button { controls.onWheel(3) } label: {
+                                            Image(systemName: "arrow.up")
+                                                .font(.caption.weight(.bold)).foregroundStyle(Color.white)
+                                                .frame(width: 36, height: 36)
+                                                .background(Color.white.opacity(0.16), in: Circle())
+                                        }
+                                        Button { controls.onWheel(-3) } label: {
+                                            Image(systemName: "arrow.down")
+                                                .font(.caption.weight(.bold)).foregroundStyle(Color.white)
+                                                .frame(width: 36, height: 36)
+                                                .background(Color.white.opacity(0.16), in: Circle())
+                                        }
+                                        Button { showKeyboard.toggle() } label: {
+                                            Image(systemName: "keyboard")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(showKeyboard ? Color.black : Color.white)
+                                                .frame(width: 36, height: 36)
+                                                .background(showKeyboard ? Color.white : Color.white.opacity(0.16), in: Circle())
+                                        }
+                                    }
+                                    Button {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                            viewport = SLRemotePreviewViewport()
+                                        }
+                                    } label: {
+                                        Text("适屏")
+                                            .font(.caption.weight(.semibold)).foregroundStyle(Color.white)
+                                            .padding(.horizontal, 11).frame(minHeight: 36)
+                                            .background(Color.white.opacity(0.16), in: Capsule())
+                                    }
+                                    Button { onClose() } label: {
+                                        Text("退出")
+                                            .font(.caption.weight(.semibold)).foregroundStyle(Color.white)
+                                            .padding(.horizontal, 12).frame(minHeight: 36)
+                                            .background(Color.white.opacity(0.22), in: Capsule())
+                                    }
+                                }
+                                Button {
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                        showBar.toggle()
+                                        if !showBar { showKeyboard = false }
+                                    }
+                                } label: {
+                                    Image(systemName: showBar ? "chevron.down" : "slider.horizontal.3")
+                                        .font(.caption.weight(.bold)).foregroundStyle(Color.white)
+                                        .frame(width: 36, height: 36)
+                                        .background(Color.white.opacity(0.2), in: Circle())
+                                }
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .buttonStyle(SoftPress())
+                        }
+                        .padding(.bottom, 16)
+                        .padding(.horizontal, 44)
+                    }
+                    .frame(width: w, height: h)
+                    .rotationEffect(.degrees(90))
+                    .position(x: full.size.width / 2, y: full.size.height / 2)
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
+    }
+
+    private func fireClick(at point: CGPoint, area: CGSize, source: CGSize, kind: SLRemoteClickKind) {
+        let frame = viewport.frame(in: area, source: source)
+        guard frame.width > 1, frame.height > 1 else { return }
+        let nx = Double((point.x - frame.minX) / frame.width)
+        let ny = Double((point.y - frame.minY) / frame.height)
+        guard (0...1).contains(nx), (0...1).contains(ny) else { return }
+        ripplePoint = point
+        rippleID += 1
+        let current = rippleID
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            if rippleID == current { ripplePoint = nil }
+        }
+        switch kind {
+        case .left: controls.onTap(nx, ny)
+        case .double: controls.onDoubleTap(nx, ny)
+        case .right: controls.onRightClick(nx, ny)
+        }
+    }
+
+    private func relative(_ value: SimultaneousGesture<MagnifyGesture, DragGesture>.Value,
+                          area: CGSize, source: CGSize) -> SLRemotePreviewViewport {
+        if let pinch = value.first {
+            let point = CGPoint(x: pinch.startAnchor.x * area.width, y: pinch.startAnchor.y * area.height)
+            return viewport.scaled(to: viewport.zoom * pinch.magnification, at: point, in: area, source: source)
+        }
+        if let drag = value.second, viewport.zoom > SLRemotePreviewViewport.minimum {
+            return viewport.panned(by: drag.translation, in: area, source: source)
+        }
         return viewport
     }
 }

@@ -39,9 +39,9 @@ struct SLWindowTarget: Identifiable, Decodable, Sendable {
 enum SLPrivateRemoteViewingLayout {
     static func apertureHeight(available: CGFloat, large: Bool, accessibility: Bool) -> CGFloat {
         let height = max(1, available.isFinite ? available : 1)
-        let regular = min(520, max(160, (height * 0.51).rounded(.down)))
+        let regular = min(540, max(160, (height * 0.58).rounded(.down)))
         guard large else { return regular }
-        let reserve: CGFloat = accessibility ? 170 : 128
+        let reserve: CGFloat = accessibility ? 132 : 82
         // A small landscape or large type can scroll; it must not hide Disconnect.
         return max(regular + 60, min(776, height - reserve))
     }

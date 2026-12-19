@@ -132,6 +132,16 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
         }
     }
 
+    func sendControl(_ payload: Data) {
+        queue.async { [weak self] in
+            guard let self, self.connected, !self.ended, !self.waitingForChoice else { return }
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let context = NWConnection.ContentContext(identifier: "control-event", metadata: [meta])
+            self.connection.send(content: payload, contentContext: context, isComplete: true,
+                                 completion: .contentProcessed { _ in })
+        }
+    }
+
     private func send(_ data: Data, catalog: Bool) {
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "view-reply", metadata: [meta])
@@ -223,6 +233,45 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         target = item
         status = item == nil ? "正在读取电脑窗口" : "正在打开窗口"
         socket?.choose(item)
+    }
+
+    func sendTap(x: Double, y: Double) {
+        sendControlPayload(["tap", clampedUnit(x), clampedUnit(y)])
+    }
+
+    func sendDoubleTap(x: Double, y: Double) {
+        sendControlPayload(["double", clampedUnit(x), clampedUnit(y)])
+    }
+
+    func sendRightClick(x: Double, y: Double) {
+        sendControlPayload(["context", clampedUnit(x), clampedUnit(y)])
+    }
+
+    func sendWheel(_ step: Int) {
+        let clamped = max(-8, min(8, step))
+        guard clamped != 0 else { return }
+        sendControlPayload(["wheel", clamped])
+    }
+
+    func sendKey(_ name: String) {
+        guard !name.isEmpty else { return }
+        sendControlPayload(["key", name])
+    }
+
+    func sendText(_ text: String) {
+        guard !text.isEmpty, text.count <= 512 else { return }
+        sendControlPayload(["text", text])
+    }
+
+    private func clampedUnit(_ value: Double) -> Double {
+        max(0, min(1, value))
+    }
+
+    private func sendControlPayload(_ array: [Any]) {
+        guard running, hasFrame,
+              let data = try? JSONSerialization.data(withJSONObject: array)
+        else { return }
+        socket?.sendControl(data)
     }
 
     #if DEBUG && targetEnvironment(simulator)
