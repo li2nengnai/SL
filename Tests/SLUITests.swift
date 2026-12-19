@@ -6,6 +6,7 @@ final class SLUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN"]
+        app.launchEnvironment["SL_EXPERIENCE_UI_FIXTURE"] = UUID().uuidString
         app.launch()
         func tap(_ key: String) {
             let target = app.descendants(matching:.any)[key].firstMatch

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>SLContentGitHubClientID</key>
+	<string>Iv23lidM6KhjmjyIVWve</string>
+	<key>SLContentGitHubOwnerID</key>
+	<string>278030577</string>
+	<key>SLContentGitHubRepositoryID</key>
+	<string>1501383691</string>
+	<key>SLContentMinimumRevision</key>
+	<string>1</string>
+	<key>SLContentSigningPublicKey</key>
+	<string>VafzuQio3jr0mRrjhXHX0gmk0XJw92IKcQziygWMbHk=</string>
+</dict>
+</plist>

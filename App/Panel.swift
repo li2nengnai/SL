@@ -1,8 +1,11 @@
 import SwiftUI
 
 struct Panel: View {
+    @EnvironmentObject private var layouts: SLPageLayouts
     @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var experienceUpdates: ExperienceUpdates
     @Environment(\.dismiss) private var dismiss
+    @State private var composing = false
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -29,11 +32,19 @@ struct Panel: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                switch mode {
-                case .options: options
-                case .spaces: spaces
-                default: catalog
+            SLComposedPage(key: SLPageKey.panel(mode),
+                           titles: [.context: "页面说明", .main: "当前列表", .actions: "顺手操作"], composing: $composing) { part in
+                switch part {
+                case .context:
+                    SLRouteStrip(label: panelContext, icon: "circle.grid.2x2")
+                case .main:
+                    switch mode {
+                    case .options: options
+                    case .spaces: spaces
+                    default: catalog
+                    }
+                case .actions:
+                    panelAction
                 }
             }
             .navigationTitle(mode.rawValue)
@@ -46,7 +57,8 @@ struct Panel: View {
                     if primaryList {
                         Button("返回") { primaryList = false }
                     } else if mode == .spaces {
-                        Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
+                        Button(reorder ? "保存" : "排序") { if !composing { withAnimation { reorder.toggle() } } }
+                            .disabled(composing)
                     }
                 }
             }
@@ -62,6 +74,7 @@ struct Panel: View {
             TextField("名称", text: $rename)
             Button("取消", role:.cancel) {}
             Button("保存") {
+                guard !composing else { return }
                 let title = rename.trimmingCharacters(in: .whitespacesAndNewlines)
                 if create {
                     let space = Space(name: title)
@@ -69,10 +82,75 @@ struct Panel: View {
                     desk.data.current = space.id
                     dismiss()
                 } else { desk.data.active.name = title }
-            }.disabled(rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }.disabled(composing || rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("删除空间",role:.destructive) { desk.data.remove(active.id); dismiss() }
+            Button("删除空间",role:.destructive) {
+                guard !composing else { return }
+                desk.data.remove(active.id); dismiss()
+            }
+        }
+    }
+
+    private var panelContext: String {
+        switch mode {
+        case .library: return "把常用工具留在手边。"
+        case .spaces: return "不同空间，各自的布置。"
+        case .recent: return "继续上一次打开的内容。"
+        case .options: return "设置只在这台设备上生效。"
+        case .add: return "在当前空间放入一件东西。"
+        case .primary: return "选择一个最常用的动作。"
+        }
+    }
+
+    @ViewBuilder private var panelAction: some View {
+        if mode == .library || mode == .add {
+            HStack(spacing: 7) {
+                    Menu {
+                        Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
+                        Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
+                        Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
+                        Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
+                        Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
+                        Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
+                        Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
+                    } label: { Label("新建并放到桌面",systemImage:"plus.circle.fill").frame(minHeight: 44).padding(.horizontal, 8) }
+                    .accessibilityIdentifier("create-item")
+
+                if mode == .library {
+                    Menu {
+                        Button("摆放桌面组件", systemImage: "rectangle.grid.2x2", action: edit)
+                        Button("编排首页", systemImage: "rectangle.3.group") {
+                            layouts.requestedEditor = SLPageKey.home(active.id)
+                            dismiss()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                    }.accessibilityLabel("桌面编排")
+                }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 12).buttonStyle(.plain)
+        } else {
+            Button {
+                switch mode {
+                case .options:
+                    layouts.requestedEditor = SLPageKey.home(active.id)
+                    dismiss()
+                case .spaces:
+                    create = true
+                    rename = active.name.isEmpty ? "我的空间" : ""
+                    showName = true
+                default: dismiss()
+                }
+            } label: {
+                Label(mode == .spaces ? "新建空间" : mode == .options ? "编排首页" : "回到空间",
+                      systemImage: mode == .spaces ? "plus" : mode == .options ? "rectangle.3.group" : "chevron.down")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .slGlass(Capsule(), interactive: true)
+            }.accessibilityIdentifier(mode == .options ? "home-layout-start" : "panel-main-action")
+                .buttonStyle(SoftPress()).padding(.horizontal, 17).padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -137,6 +215,12 @@ struct Panel: View {
                 Button { choose(desk.data.tool("/import-export")!) } label: {
                     Label("学习备份",systemImage:"archivebox")
                 }
+                NavigationLink { ExperienceUpdateView() } label: {
+                    Label("体验更新", systemImage: "square.and.arrow.down")
+                }.accessibilityIdentifier("experience-updates")
+                NavigationLink { SLBridgeUpdateView() } label: {
+                    Label("电脑更新", systemImage: "desktopcomputer")
+                }.accessibilityIdentifier("sl-bridge-settings")
                 LabeledContent("SL", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
             } footer: { Text("在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") }
         }
@@ -144,21 +228,6 @@ struct Panel: View {
 
     private var catalog: some View {
         List {
-            if mode == .library || mode == .add {
-                Section {
-                    Menu {
-                        Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
-                        Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
-                        Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
-                        Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
-                        Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
-                        Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
-                        Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
-                    } label: { Label("新建并放到桌面",systemImage:"plus.circle.fill").frame(minHeight: 34) }
-                    .accessibilityIdentifier("create-item")
-                    if mode == .library { Button(action:edit) { Label("布置桌面",systemImage:"rectangle.3.group") } }
-                }
-            }
             if mode == .recent {
                 Section(active.name) {
                     ForEach(results) { row($0) }
@@ -183,6 +252,7 @@ struct Panel: View {
 
     private func row(_ item: Tool) -> some View {
         let pinned = active.pins.contains { $0.id == item.id }
+        let rowHeight: CGFloat = mode == .library && experienceUpdates.density == .spacious ? 56 : 40
         return HStack {
             Button {
                 switch mode {
@@ -197,7 +267,7 @@ struct Panel: View {
                 }
             } label: {
                 Label(item.name,systemImage:item.icon).lineLimit(2)
-                    .frame(maxWidth: .infinity,minHeight: 40,alignment: .leading).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity,minHeight: rowHeight,alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("tool-" + item.id)
             if mode == .primary {
                 if active.primary == item.id { Image(systemName: "checkmark") }

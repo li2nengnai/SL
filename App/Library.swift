@@ -137,7 +137,17 @@ struct Library: Codable {
 @MainActor final class Desk: ObservableObject {
     @Published var data: Library { didSet { persist() } }
     @Published var problem: String?
-    static let directory = URL.applicationSupportDirectory.appending(path: "SL", directoryHint: .isDirectory)
+    static let directory: URL = {
+        let support = URL.applicationSupportDirectory
+        #if DEBUG && targetEnvironment(simulator)
+        if let input = ProcessInfo.processInfo.environment["SL_EXPERIENCE_UI_FIXTURE"],
+           let id = UUID(uuidString: input) {
+            return support.appending(path: "SL-ExperienceUITests", directoryHint: .isDirectory)
+                .appending(path: id.uuidString, directoryHint: .isDirectory)
+        }
+        #endif
+        return support.appending(path: "SL", directoryHint: .isDirectory)
+    }()
     static let file = directory.appending(path: "Spaces.json")
     static func photo(_ id: String) -> URL { directory.appending(path: id + ".jpg") }
 

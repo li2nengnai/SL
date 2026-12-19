@@ -81,22 +81,26 @@ struct CardEditor: View {
     @EnvironmentObject private var study: Learning
     @Environment(\.dismiss) private var dismiss
     @State var card: Card
+    @State private var composing = false
     var body: some View {
         NavigationStack {
+            SLDetailLayout(key: "detail.card-editor", description: "正面提问，背面留下解释。", icon: "rectangle.stack", composing: $composing) {
             Form {
                 SubjectMenu(value:$card.subject_id,own:true)
                 Section("正面") { TextField("问题或概念",text:$card.front_md,axis:.vertical).lineLimit(2...7) }
                 Section("背面") { TextField("答案和解析",text:$card.back_md,axis:.vertical).lineLimit(3...10) }
                 TextField("提示（可选）",text:$card.mnemonic_hint,axis:.vertical)
+            }
             }.navigationTitle("知识卡").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement:.confirmationAction) {
                         Button("保存") {
+                            guard !composing else { return }
                             if let i = study.progress.cards.firstIndex(where: { $0.id == card.id }) { study.progress.cards[i] = card }
                             else { study.progress.cards.insert(card,at:0) }
                             dismiss()
-                        }.disabled(card.front_md.isEmpty || card.back_md.isEmpty)
+                        }.disabled(composing || card.front_md.isEmpty || card.back_md.isEmpty).accessibilityIdentifier("save-card")
                     }
                 }
         }
