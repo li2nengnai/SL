@@ -26,20 +26,12 @@ final class SLExperienceUITests: XCTestCase {
         for (action, destination) in [("remote", "sl-remote-device"), ("note", "note-editor"),
                                       ("focus", "focus-start"), ("library", "tool-remote-desktop")] {
             let app = XCUIApplication()
-            let appearance = action == "note" ? "Dark" : "Light"
-            app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
-                                   "-AppleInterfaceStyle", appearance]
+            app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
             app.launchEnvironment["SL_EXPERIENCE_UI_FIXTURE"] = UUID().uuidString
             app.launchEnvironment["SL_WIDGET_PROOF"] = "1"
             app.launch()
             let button = visible(app, "widget-" + action)
             XCTAssertTrue(button.isHittable)
-            if action == "remote" || action == "note" {
-                let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-                screenshot.name = "widget-" + appearance
-                screenshot.lifetime = .keepAlways
-                add(screenshot)
-            }
             button.tap()
             visible(app, destination)
             XCTAssertFalse(app.buttons["sl-private-view-toolbar-disconnect"].exists)

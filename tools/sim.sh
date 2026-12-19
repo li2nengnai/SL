@@ -23,7 +23,16 @@ xcrun simctl io "$DEVICE" screenshot "build/checks/cloud.png"
 xcrun simctl ui "$DEVICE" appearance dark
 sleep 2
 xcrun simctl io "$DEVICE" screenshot "build/checks/night.png"
+SIMCTL_CHILD_SL_WIDGET_PROOF=1 xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+sleep 4
+xcrun simctl io "$DEVICE" screenshot "build/checks/widget-dark.png"
 xcrun simctl ui "$DEVICE" appearance light
+sleep 2
+xcrun simctl io "$DEVICE" screenshot "build/checks/widget-light.png"
+if cmp -s build/checks/widget-dark.png build/checks/widget-light.png; then
+  echo 'Widget appearance did not change' >&2
+  exit 1
+fi
 capture /practice practice
 capture /flashcards cards
 capture /mock-exam exam
@@ -45,6 +54,6 @@ root = Path("build/remote-attachments")
 for test in json.loads((root / "manifest.json").read_text()):
     for item in test["attachments"]:
         name = item["suggestedHumanReadableName"]
-        if name.startswith(("remote-portrait", "remote-landscape", "widget-")):
+        if name.startswith(("remote-portrait", "remote-landscape")):
             shutil.copyfile(root / item["exportedFileName"], Path("build/checks") / name)
 PY
