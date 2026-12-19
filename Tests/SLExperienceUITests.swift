@@ -268,6 +268,10 @@ final class SLExperienceUITests: XCTestCase {
         let input = visible(app, "sl-private-view-input")
         input.tap()
         input.typeText("SL")
+        checkRemoteInput(app, input, name: "remote-portrait")
+        app.buttons["sl-private-view-copy"].tap()
+        app.buttons["sl-private-view-paste"].tap()
+        XCTAssertEqual(input.value as? String, "SL")
         visible(app, "sl-private-view-hide-keyboard").tap()
         visible(app, "sl-private-view-keyboard").tap()
         XCTAssertEqual(input.value as? String, "SL")
@@ -278,6 +282,13 @@ final class SLExperienceUITests: XCTestCase {
         let horizontal = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in app.frame.width > app.frame.height }, object: app)
         XCTAssertEqual(XCTWaiter.wait(for: [horizontal], timeout: 6), .completed)
+        visible(app, "sl-private-view-keyboard").tap()
+        let landscapeInput = visible(app, "sl-private-view-input")
+        landscapeInput.tap()
+        landscapeInput.typeText("27")
+        checkRemoteInput(app, landscapeInput, name: "remote-landscape")
+        XCTAssertEqual(landscapeInput.value as? String, "SL27")
+        visible(app, "sl-private-view-hide-keyboard").tap()
         exit.tap()
         XCTAssertTrue(expand.waitForExistence(timeout: 6))
         XCTAssertEqual(canvas.value as? String, "130%")
@@ -294,6 +305,28 @@ final class SLExperienceUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(canvas.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["sl-private-view-toolbar-disconnect"].exists)
+    }
+
+    @MainActor
+    private func checkRemoteInput(_ app: XCUIApplication, _ input: XCUIElement, name: String) {
+        XCTAssertTrue(input.isHittable)
+        XCTAssertFalse(app.buttons["sl-private-view-wheel"].exists)
+        XCTAssertFalse(app.buttons["退格"].exists)
+        var previous = input.frame
+        for id in ["copy", "paste", "run", "hide-keyboard"] {
+            let button = app.buttons["sl-private-view-" + id]
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.minX, previous.maxX - 1)
+            XCTAssertEqual(button.frame.midY, input.frame.midY, accuracy: 2)
+            previous = button.frame
+        }
+        if app.keyboards.firstMatch.exists {
+            XCTAssertLessThanOrEqual(input.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+        }
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     @MainActor

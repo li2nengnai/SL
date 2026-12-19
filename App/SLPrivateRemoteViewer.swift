@@ -193,7 +193,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     private var generation: UUID?
     private var socket: SLPrivateRemoteViewerSocket?
 
-    func connect(_ profile: SLPrivateRemotePair, windows: Bool = false) {
+    func connect(_ profile: SLPrivateRemotePair, windows: Bool = false, runOnConnect: Bool = false) {
         guard !running, let url = profile.endpoint else { return }
         let id = UUID()
         generation = id
@@ -215,7 +215,10 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
                     defer { self.socket?.displayed() }
                     if windows && self.target == nil { return }
                     self.frames.image = frame
-                    if !self.hasFrame { self.hasFrame = true }
+                    if !self.hasFrame {
+                        self.hasFrame = true
+                        if runOnConnect && !windows { self.sendKey("Win+R") }
+                    }
                     if self.status != "已连接" { self.status = "已连接" }
                 case .ended(let reason):
                     self.fail(reason)
@@ -259,7 +262,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     }
 
     func sendText(_ text: String) {
-        guard !text.isEmpty, text.count <= 512 else { return }
+        guard !text.isEmpty, text.unicodeScalars.count <= 512 else { return }
         sendControlPayload(["text", text])
     }
 

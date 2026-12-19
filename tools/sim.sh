@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 mkdir -p build/checks
+xcrun swiftc App/SLRemotePreviewViewport.swift tools/sl-remote-preview-model-check.swift -o build/checks-viewport
+build/checks-viewport
 RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and ".iOS-" in r["identifier"]][-1])')
 DEVICE=$(xcrun simctl create "iPhone 15 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro "$RUNTIME")
 xcrun simctl boot "$DEVICE" || xcrun simctl bootstatus "$DEVICE"
@@ -34,3 +36,15 @@ cat build/checks/checks.txt
 xcrun simctl terminate "$DEVICE" com.li2nengnai.sl
 xcodebuild -project SL.xcodeproj -scheme SL -configuration Debug -destination "id=$DEVICE" -derivedDataPath build/Simulator -parallel-testing-enabled NO test | tee build/uitest.log | grep -E "error:|warning:|Test (case|Case)|failed|passed|tap |Tap " || { tail -n 110 build/uitest.log; xcrun simctl io "$DEVICE" screenshot build/checks/failure.png; exit 1; }
 grep "Test Case" build/uitest.log >build/checks/ui.txt
+result=$(ls -td build/Simulator/Logs/Test/*.xcresult | head -1)
+xcrun xcresulttool export attachments --path "$result" --output-path build/remote-attachments
+python3 - <<'PY'
+import json, shutil
+from pathlib import Path
+root = Path("build/remote-attachments")
+for test in json.loads((root / "manifest.json").read_text()):
+    for item in test["attachments"]:
+        name = item["suggestedHumanReadableName"]
+        if name.startswith(("remote-portrait", "remote-landscape")):
+            shutil.copyfile(root / item["exportedFileName"], Path("build/checks") / name)
+PY

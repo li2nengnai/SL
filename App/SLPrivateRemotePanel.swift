@@ -14,6 +14,7 @@ private struct SLRemoteButtonSurface: ViewModifier {
 
 struct SLPrivateRemotePanel: View {
     @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var viewer: SLPrivateRemoteViewerModel
     let large: Bool
@@ -114,6 +115,7 @@ struct SLPrivateRemotePanel: View {
                     } label: {
                         HStack(spacing: 5) {
                             Text(viewer.target?.title ?? "主屏幕").font(.headline).lineLimit(1)
+                                .truncationMode(.middle)
                             Image(systemName: "chevron.down").font(.caption2.bold())
                         }
                     }
@@ -124,7 +126,7 @@ struct SLPrivateRemotePanel: View {
         }
         .fullScreenCover(isPresented: $landscapeFullScreen) {
             SLRemoteConsole(viewer: viewer, large: false, fullscreen: true,
-                            controlEnabled: $controlEnabled, draft: $draft) {
+                            controlEnabled: $controlEnabled, draft: $draft, runOnDesktop: runOnDesktop) {
                 landscapeFullScreen = false
             }
             .background(SLRemoteRotation())
@@ -133,10 +135,10 @@ struct SLPrivateRemotePanel: View {
             .statusBarHidden()
         }
         .onChange(of: viewer.hasFrame) { _, ready in
-            if !ready {
-                landscapeFullScreen = false
-                draft = ""
-            }
+            if !ready { landscapeFullScreen = false }
+        }
+        .onChange(of: viewer.running) { _, running in
+            if !running { draft = "" }
         }
     }
 
@@ -209,6 +211,7 @@ struct SLPrivateRemotePanel: View {
             }
         }
         .buttonStyle(SoftPress())
+        .animation(SLMotion.press(reduced: reduced), value: showingInlineStage)
         .disabled(windows)
     }
 
@@ -334,7 +337,7 @@ struct SLPrivateRemotePanel: View {
     @ViewBuilder private var inlineStage: some View {
         if viewer.hasFrame {
             SLRemoteConsole(viewer: viewer, large: large, fullscreen: false,
-                            controlEnabled: $controlEnabled, draft: $draft) {
+                            controlEnabled: $controlEnabled, draft: $draft, runOnDesktop: runOnDesktop) {
                 landscapeFullScreen = true
             }
             .frame(height: max(180, landingHeight - (large ? 10 : 22)))
@@ -391,11 +394,17 @@ struct SLPrivateRemotePanel: View {
         .accessibilityIdentifier("sl-private-view-error")
     }
 
-    private func connect(_ profile: SLPrivateRemotePair, windows: Bool) {
+    private func runOnDesktop() {
+        guard let pair else { return }
+        viewer.disconnect("")
+        connect(pair, windows: false, runOnConnect: true)
+    }
+
+    private func connect(_ profile: SLPrivateRemotePair, windows: Bool, runOnConnect: Bool = false) {
         message = ""
         loadPair()
         if pair == profile {
-            viewer.connect(profile, windows: windows)
+            viewer.connect(profile, windows: windows, runOnConnect: runOnConnect)
             self.windows = windows && viewer.running
         }
     }
@@ -492,6 +501,7 @@ private struct SLWindowPicker: View {
     let onReconnect: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var query = ""
 
     private var cardSurface: Color {
@@ -552,10 +562,13 @@ private struct SLWindowPicker: View {
                         .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
                     }
-                    Text("选择最小化的窗口会将它恢复。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
+                    if viewer.choices?.contains(where: { $0.minimized }) == true {
+                        Text("选择最小化的窗口会将它恢复。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
+                    .animation(SLMotion.press(reduced: reduced), value: viewer.choices != nil)
             }
             .scrollDismissesKeyboard(.interactively)
             HStack(spacing: 8) {
@@ -609,11 +622,14 @@ private struct SLWindowPicker: View {
                                         .background(.primary.opacity(0.07), in: Capsule())
                                 }
                             }
-                            Text(item.title).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                            if item.title != item.app {
+                                Text(item.title).font(.subheadline).foregroundStyle(.secondary)
+                                    .lineLimit(2).truncationMode(.middle)
+                            }
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }.padding(.vertical, 10).frame(minHeight: 64).contentShape(Rectangle())
+                    }.padding(.vertical, 12).frame(minHeight: 64).contentShape(Rectangle())
                 }.buttonStyle(SoftPress())
             }
         }

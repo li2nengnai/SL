@@ -6,6 +6,7 @@ struct SLRemoteConsole: View {
     let fullscreen: Bool
     @Binding var controlEnabled: Bool
     @Binding var draft: String
+    let runOnDesktop: () -> Void
     let toggleFullscreen: () -> Void
 
     private enum Tool { case rightClick, wheel, keyboard, zoom }
@@ -16,6 +17,9 @@ struct SLRemoteConsole: View {
     @State private var tool: Tool?
     @State private var regular: SLRemotePreviewViewport?
     @State private var viewport = SLRemotePreviewViewport()
+    @State private var beforeTyping: (view: SLRemotePreviewViewport, size: CGSize)?
+    @State private var lastTap: CGPoint?
+    @State private var confirmDesktop = false
     @GestureState private var moving: SLRemotePreviewViewport?
     @State private var wheelDistance: CGFloat = 0
     @State private var source = CGSize.zero
@@ -26,9 +30,9 @@ struct SLRemoteConsole: View {
 
     var body: some View {
         GeometryReader { bounds in
-            VStack(spacing: fullscreen ? 2 : 10) {
+            VStack(spacing: fullscreen ? 2 : 6) {
                 canvas
-                    .frame(maxHeight: large || fullscreen || tool == .keyboard ? .infinity : bounds.size.height * 0.68)
+                    .frame(maxHeight: large || fullscreen || tool == .keyboard ? .infinity : bounds.size.height * 0.76)
                     .frame(maxHeight: .infinity)
                 if tool == .keyboard {
                     keyboard
@@ -66,12 +70,15 @@ struct SLRemoteConsole: View {
             action(controlEnabled ? "操控" : "仅查看", controlEnabled ? "hand.tap" : "eye",
                    "control-toggle", selected: controlEnabled) {
                 tool = nil
-                controlEnabled.toggle()
+                withAnimation(SLMotion.press(reduced: reduced)) { controlEnabled.toggle() }
             }
             if controlEnabled {
                 action("右键", "computermouse", "right", selected: tool == .rightClick) { toggle(.rightClick) }
                 action("滚轮", "arrow.up.arrow.down", "wheel", selected: tool == .wheel) { toggle(.wheel) }
-                action("键盘", "keyboard", "keyboard", selected: false) { toggle(.keyboard) }
+                action("键盘", "keyboard", "keyboard", selected: false) {
+                    beforeTyping = (viewport, aperture)
+                    tool = .keyboard
+                }
             }
             action(percent, "magnifyingglass", "zoom", selected: tool == .zoom) { toggle(.zoom) }
             action(fullscreen ? "退出" : "横屏",
@@ -82,6 +89,8 @@ struct SLRemoteConsole: View {
             }
         }
         .frame(maxWidth: 510)
+        .padding(4)
+        .background(.primary.opacity(fullscreen ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 19))
         .padding(.horizontal, fullscreen ? 8 : 0)
     }
 
@@ -114,14 +123,14 @@ struct SLRemoteConsole: View {
 
     private func toggle(_ next: Tool) {
         wheelDistance = 0
-        withAnimation(SLMotion.selection(reduced: reduced)) { tool = tool == next ? nil : next }
+        withAnimation(SLMotion.press(reduced: reduced)) { tool = tool == next ? nil : next }
     }
 
     @ViewBuilder private var accessory: some View {
         switch tool {
         case .zoom:
             HStack(spacing: 4) {
-                Button { scale(to: viewport.zoom / 1.3) } label: {
+                Button { withAnimation(SLMotion.selection(reduced: reduced)) { scale(to: viewport.zoom / 1.3) } } label: {
                     Image(systemName: "minus").frame(width: 44, height: 44)
                 }.accessibilityLabel("缩小画面").disabled(viewport.zoom <= SLRemotePreviewViewport.minimum)
                 Slider(value: Binding(get: { viewport.zoom }, set: { scale(to: $0) }),
@@ -129,11 +138,13 @@ struct SLRemoteConsole: View {
                     .tint(.primary)
                     .accessibilityLabel("缩放进度").accessibilityValue(percent)
                     .accessibilityIdentifier("sl-private-view-slider")
-                Button { scale(to: viewport.zoom * 1.3) } label: {
+                Button { withAnimation(SLMotion.selection(reduced: reduced)) { scale(to: viewport.zoom * 1.3) } } label: {
                     Image(systemName: "plus").frame(width: 44, height: 44)
                 }.accessibilityLabel("放大画面").disabled(viewport.zoom >= SLRemotePreviewViewport.maximum)
                     .accessibilityIdentifier("sl-private-view-plus")
-                Button("适屏") { viewport = SLRemotePreviewViewport() }
+                Button("适屏") {
+                    withAnimation(SLMotion.selection(reduced: reduced)) { viewport = SLRemotePreviewViewport() }
+                }
                     .frame(minWidth: 48, minHeight: 44)
                     .accessibilityIdentifier("sl-private-view-fit")
             }.font(.subheadline.weight(.semibold)).frame(maxWidth: 500)
@@ -160,42 +171,56 @@ struct SLRemoteConsole: View {
 
     private var keyboard: some View {
         VStack(spacing: 2) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 3) {
-                    ForEach(Self.quickKeys, id: \.key) { key in
-                        Button { viewer.sendKey(key.key) } label: {
-                            Text(key.label).font(.subheadline).frame(minWidth: 46, minHeight: 44)
-                                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-                        }
-                    }
-                }
-            }
-            HStack {
-                Button { tool = nil } label: {
-                    Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
-                }.accessibilityLabel("收起键盘").accessibilityIdentifier("sl-private-view-hide-keyboard")
-                TextField("发送到电脑", text: $draft)
-                    .textFieldStyle(.roundedBorder).focused($typing)
+            HStack(spacing: 2) {
+                TextField("发到电脑", text: $draft)
+                    .textFieldStyle(.plain).focused($typing)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .padding(.horizontal, 12).frame(minHeight: 44)
+                    .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
                     .onAppear { typing = true }
                     .submitLabel(.send).onSubmit(sendDraft)
                     .accessibilityIdentifier("sl-private-view-input")
-                Button { sendDraft() } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.title2).frame(width: 44, height: 44)
-                }.disabled(draft.isEmpty || draft.count > 512).accessibilityLabel("发送文字")
+                shortcut("复制", "doc.on.doc", "copy") { viewer.sendKey("Ctrl+C") }
+                shortcut("粘贴", "doc.on.clipboard", "paste") { viewer.sendKey("Ctrl+V") }
+                shortcut("Win+R", nil, "run") {
+                    if viewer.target == nil { viewer.sendKey("Win+R") }
+                    else { confirmDesktop = true }
+                }
+                .alert("切到主屏幕并打开「运行」？", isPresented: $confirmDesktop) {
+                    Button("取消", role: .cancel) { typing = true }
+                    Button("查看主屏幕并打开", action: runOnDesktop)
+                } message: {
+                    Text("Win+R 会打开独立窗口。切换后将显示整个电脑桌面。")
+                }
+                shortcut("收起键盘", "keyboard.chevron.compact.down", "hide-keyboard") {
+                    typing = false
+                    if let beforeTyping { viewport = beforeTyping.view }
+                    beforeTyping = nil
+                    tool = nil
+                }
             }
-            if draft.count > 512 {
+            if draft.unicodeScalars.count > 512 {
                 Text("每次最多发送 512 个字符，请分段发送。").font(.caption)
             }
         }.padding(.horizontal, fullscreen ? 8 : 0)
     }
 
-    private static let quickKeys: [(label: String, key: String)] = [
-        ("回车", "Enter"), ("退格", "Backspace"), ("Esc", "Escape"), ("Tab", "Tab"),
-        ("←", "Left"), ("↑", "Up"), ("↓", "Down"), ("→", "Right"), ("空格", "Space")
-    ]
+    private func shortcut(_ name: String, _ icon: String?, _ id: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Group {
+                if let icon { Image(systemName: icon).font(.system(size: 17, weight: .medium)) }
+                else { Text(name).font(.system(size: 14, weight: .semibold)) }
+            }
+            .frame(width: icon == nil ? 56 : 44, height: 44)
+            .background(.primary.opacity(shapes ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("sl-private-view-" + id)
+    }
 
     private func sendDraft() {
-        guard !draft.isEmpty, draft.count <= 512 else { return }
+        guard !draft.isEmpty, draft.unicodeScalars.count <= 512 else { return }
         viewer.sendText(draft)
         draft = ""
         typing = true
@@ -239,7 +264,13 @@ struct SLRemoteConsole: View {
                     Button("向下查看") { pan(0, -0.3) }
                 }
             }
-            .onChange(of: area, initial: true) { _, size in aperture = size }
+            .onChange(of: area, initial: true) { _, size in
+                aperture = size
+                if let beforeTyping {
+                    viewport = beforeTyping.view.forKeyboard(from: beforeTyping.size, to: size,
+                                                             source: source, focus: lastTap)
+                }
+            }
         }
     }
 
@@ -264,6 +295,7 @@ struct SLRemoteConsole: View {
                 case .second(let tap): point = tap.location; double = false
                 }
                 guard let target = viewport.remotePoint(point, in: area, source: source) else { return }
+                lastTap = target
                 let x = Double(target.x), y = Double(target.y)
                 if tool == .rightClick {
                     tool = nil
@@ -300,6 +332,7 @@ struct SLRemoteConsole: View {
             }
             .onEnded { value in
                 wheelDistance = 0
+                lastTap = nil
                 viewport = relative(value, area)
             }
     }
