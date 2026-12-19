@@ -2,7 +2,7 @@ name: SL iPhone
 on:
   push:
     tags:
-      - sl-internal-build8-once-20261219-8f54b1d9
+      - sl-internal-build8-once-20261219-d43be6a1
 permissions:
   contents: read
 concurrency:
@@ -13,7 +13,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.repository == 'li2nengnai/SL' &&
       github.repository_id == '1501383691' && github.event.repository.private == true &&
-      github.ref == 'refs/tags/sl-internal-build8-once-20261219-8f54b1d9' &&
+      github.ref == 'refs/tags/sl-internal-build8-once-20261219-d43be6a1' &&
       github.event.ref == github.ref && github.event.before == '0000000000000000000000000000000000000000' &&
       github.event.after == github.sha && github.event.created == true &&
       github.event.deleted == false && github.event.forced == false &&
@@ -27,13 +27,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Verify isolated native and existing pair experiences, then build unsigned IPA
+      - name: Preflight, Apple tests, device Release build and IPA validation
         id: verified_ipa
         shell: bash
         run: |
           set -euo pipefail
           log="$(mktemp "$RUNNER_TEMP/sl-build8-gated-log.XXXXXXXX")"
-          bash tools/build_sl_private_native8_github.sh | tee "$log"
+          bash tools/build_sl_private_native8_github.sh 2>&1 | tee "$log"
           python3 -B - "$RUNNER_TEMP/sl-private-build8-approved-artifact" "$log" "$GITHUB_SHA" <<'PY'
           import hashlib,pathlib,re,sys
           root,log,head=pathlib.Path(sys.argv[1]),pathlib.Path(sys.argv[2]),sys.argv[3]
@@ -52,6 +52,13 @@ jobs:
           if not re.fullmatch(r'[a-f0-9]{40}',head):
               raise SystemExit('Bad native checkout identity; no upload')
           lines=log.read_text(encoding='utf-8',errors='replace').splitlines()
+          required=('preflight','apple-pairing','simulator-provision','simulator-build-ui',
+                    'device-release-build','archive-verification')
+          markers=[line for line in lines if line.startswith('SL_BUILD8_STAGE_')]
+          expected_markers=[f'SL_BUILD8_STAGE_{result} {phase}'
+                            for phase in required for result in ('START','PASS')]
+          if markers!=expected_markers:
+              raise SystemExit('Missing, failed or out-of-order native stages; no upload')
           full=f'SL_PRIVATE_NATIVE_BUILD8_IPA_PASS head={head} build=8 widget=verified-unsigned ipa_sha256={digest}'
           if (lines.count(full)!=1 or
               lines.count('SL_BUILD8_EXPERIENCE_APPLE_PASS (fresh simulator, no real pair/account)')!=1 or

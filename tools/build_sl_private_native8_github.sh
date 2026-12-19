@@ -4,9 +4,32 @@ set -euo pipefail
 umask 077
 export LC_ALL=C TZ=UTC
 die() { printf '%s\n' "$*" >&2; exit 2; }
+phase=preflight
+complete=no
+sim=''
+begin_phase() { phase="$1"; printf 'SL_BUILD8_STAGE_START %s\n' "$phase"; }
+pass_phase() { printf 'SL_BUILD8_STAGE_PASS %s\n' "$phase"; }
+cleanup() {
+  local original_status=$?
+  trap - EXIT
+  if [[ "$original_status" -eq 0 && "$complete" != yes ]]; then
+    original_status=2
+    printf '%s\n' 'Native packager exited before its final verified receipt.' >&2
+  fi
+  if [[ "$original_status" -ne 0 ]]; then
+    printf 'SL_BUILD8_STAGE_FAIL %s exit=%s\n' "$phase" "$original_status" >&2
+  fi
+  if [[ "$sim" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]]; then
+    xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true
+    xcrun simctl delete "$sim" >/dev/null 2>&1 || true
+  fi
+  exit "$original_status"
+}
+trap cleanup EXIT
+begin_phase preflight
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || die 'Requires the standard Apple Silicon runner.'
-audited_parent='d80c1dea0d16eae1410d6f3f03fc4fda24d75ce0'
-expected_ref='refs/tags/sl-internal-build8-once-20261219-8f54b1d9'
+audited_parent='cc369fbb8354adf98ea26aed91eee4e06a55eb9d'
+expected_ref='refs/tags/sl-internal-build8-once-20261219-d43be6a1'
 APPROVED_FIRST_PACK_SHA='253d88f4a52e2983fe8a96dfcdb4325bf622eb244ccaa89e2e2420f62d6e264e'
 [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == push &&
    "${GITHUB_REPOSITORY:-}" == li2nengnai/SL && "${GITHUB_REPOSITORY_ID:-}" == 1501383691 &&
@@ -38,7 +61,9 @@ if changed!=[b'M',b'.github/workflows/iphone.yml',b'M',b'tools/build_sl_private_
     raise SystemExit('The Apple candidate differs outside the trigger-only authorization')
 PY
 
-for tool in node git xcrun xcodebuild; do command -v "$tool" >/dev/null || die "Missing required tool: $tool"; done
+for tool in node git xcrun xcodebuild python3 plutil; do command -v "$tool" >/dev/null || die "Missing required tool: $tool"; done
+[[ -x /usr/bin/codesign ]] || die 'Missing required tool: codesign.'
+python3 -B -c 'from hashlib import file_digest; assert callable(file_digest)'
 [[ "$(xcodebuild -version | head -n 1)" =~ ^Xcode\ 26\. ]] || die 'Xcode 26 required for native Liquid Glass.'
 [[ "$(xcrun --sdk iphoneos --show-sdk-version)" =~ ^26\. ]] || die 'iPhoneOS SDK 26 required.'
 [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" =~ ^26\. ]] || die 'Simulator SDK 26 required.'
@@ -69,22 +94,15 @@ fi
 approved_xcodegen "$v" || die 'Expected approved XcodeGen 2.49.1.'
 export PATH="$(dirname "$xcodegen_bin"):$PATH"
 [[ "$(command -v xcodegen)" == "$xcodegen_bin" ]] || die 'Unexpected XcodeGen path.'
+pass_phase
 
 # Fresh simulated data; no previously installed phone app, pair, or real learning archive is accessed.
+begin_phase apple-pairing
 bash tools/sl-bridge-pair-import-check.sh
+pass_phase
+begin_phase simulator-provision
 xcrun simctl list runtimes --json > "$scratch/runtimes.json"
 xcrun simctl list devicetypes --json > "$scratch/devices.json"
-sim=''
-cleanup() {
-  local original_status=$?
-  trap - EXIT
-  if [[ "$sim" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]]; then
-    xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true
-    xcrun simctl delete "$sim" >/dev/null 2>&1 || true
-  fi
-  exit "$original_status"
-}
-trap cleanup EXIT
 python3 -B - "$scratch/runtimes.json" "$scratch/devices.json" > "$scratch/sim-candidates.txt" <<'PY'
 import json,sys
 with open(sys.argv[1]) as f: runtimes=json.load(f)["runtimes"]
@@ -109,9 +127,14 @@ done < "$scratch/sim-candidates.txt"
 [[ "$sim" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || die 'No approved iPhone on an installed iOS 26 simulator.'
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim" -b
+pass_phase
+
+begin_phase simulator-build-ui
 bash tools/experience-apple-check.sh "$sim"
+pass_phase
 
 # Simulator tests above are required before a fresh unsigned, arm64 device build is produced.
+begin_phase device-release-build
 xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$scratch/Xcode" 'OTHER_LDFLAGS=$(inherited) -Wl,-no_adhoc_codesign' \
   CODE_SIGN_IDENTITY='' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
@@ -123,6 +146,9 @@ for bundle in "$app" "$app/PlugIns/SLFocusWidget.appex"; do
 done
 xcrun lipo "$app/SL" -verify_arch arm64
 xcrun lipo "$app/PlugIns/SLFocusWidget.appex/SLFocusWidget" -verify_arch arm64
+pass_phase
+
+begin_phase archive-verification
 python3 -B tools/sl_bridge_build8_focus.py pack "${opts[@]}" --app "$app" --output "$output"
 ipa="$output/SL-ios-unsigned.ipa"; read -r ipa_sha artifact_name < "$ipa.sha256"
 [[ "$artifact_name" == SL-ios-unsigned.ipa && "$ipa_sha" =~ ^[a-f0-9]{64}$ ]] || die 'Unexpected archive receipt.'
@@ -137,4 +163,6 @@ if {f.name for f in rows}!=expected or not all(f.is_file() and not f.is_symlink(
 if sum(f.stat().st_size for f in rows)>12*1024*1024:
     raise SystemExit('Private artifact exceeds 12 MiB')
 PY
+pass_phase
 printf 'SL_PRIVATE_NATIVE_BUILD8_IPA_PASS head=%s build=8 widget=verified-unsigned ipa_sha256=%s\n' "$APPROVED_HEAD" "$ipa_sha"
+complete=yes
