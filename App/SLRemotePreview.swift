@@ -21,6 +21,11 @@ struct SLRemoteDesktopEntry: View {
                     Text("电脑还没有可在 SL 内安全打开的远程地址。已有的浏览器远控没有更改。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if let profile = SLPrivateRemoteFixtureProfile.fromTestEnvironment() {
+                        SLPrivateRemoteFixturePane(profile: profile)
+                    }
+                    #endif
                     Divider()
                     Button {
                         showsPreview = true
