@@ -1,7 +1,21 @@
 import SwiftUI
 
 enum Kind: String, Codable {
-    case study, compose, memo, link, shortcut, clock, countdown, counter, space, graph, photo
+    case study, compose, memo, link, shortcut, clock, countdown, counter, space, photo
+}
+
+enum LibraryFolder: String, CaseIterable {
+    case personal = "个人与创作"
+    case study = "学习"
+    case spaces = "空间"
+
+    var icon: String {
+        switch self {
+        case .personal: return "scribble.variable"
+        case .study: return "book"
+        case .spaces: return "square.grid.2x2"
+        }
+    }
 }
 
 struct Tool: Identifiable, Codable, Equatable {
@@ -19,7 +33,6 @@ struct Tool: Identifiable, Codable, Equatable {
     static let remoteDesktop = Tool(id: remoteDesktopID, name: "远程电脑", icon: "display", kind: .link)
     static let builtins: [Tool] = [
         Tool(id: "new", name: "随手记", icon: "square.and.pencil", kind: .compose),
-        Tool(id: "graph", name: "函数实验室", icon: "waveform.path.ecg", kind: .graph),
         remoteDesktop,
         .study("/practice", "刷题", "pencil.line"),
         .study("/flashcards", "背卡", "rectangle.stack"),
@@ -35,6 +48,13 @@ struct Tool: Identifiable, Codable, Equatable {
         .study("/", "学习总览", "globe.asia.australia"),
         .study("/settings", "学习偏好", "gearshape"),
     ]
+
+    var folder: LibraryFolder? {
+        if id == Self.remoteDesktopID || kind == .compose { return nil }
+        if kind == .space { return .spaces }
+        if kind == .study && id != "/ai-tools" { return .study }
+        return .personal
+    }
 
     var url: URL? {
         if id == Self.remoteDesktopID {
@@ -95,7 +115,7 @@ struct Library: Codable {
             Pin(id: "/history", x: 0, y: 0.16), Pin(id: "/wrong-book", x: 0.54, y: 0.16)
         ]),
         Space(id: "make", name: "创作", icon: "scribble.variable", pins: [
-            Pin(id: "graph", x: 0, y: 0), Pin(id: "/ai-tools", x: 0.54, y: 0)
+            Pin(id: "/ai-tools", x: 0, y: 0)
         ])
     ]
     var current = "personal"
@@ -144,6 +164,13 @@ struct Library: Codable {
         return false
     }
 
+    static func restored(from bytes: Data) throws -> Library {
+        var library = try JSONDecoder().decode(Library.self, from: bytes)
+        // Built-in tools are stored as IDs in pins, recents and primary actions.
+        library.remove("graph")
+        return library
+    }
+
     mutating func remove(_ id: String) {
         if spaces.count > 1 { spaces.removeAll { $0.id == id } }
         items.removeAll { $0.id == id }
@@ -177,7 +204,7 @@ struct Library: Codable {
         do {
             try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: Self.file.path) {
-                data = try JSONDecoder().decode(Library.self, from: Data(contentsOf: Self.file))
+                data = try Library.restored(from: Data(contentsOf: Self.file))
             } else { data = Library() }
         } catch {
             data = Library()

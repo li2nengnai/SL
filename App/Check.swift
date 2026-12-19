@@ -41,6 +41,15 @@ extension Learning {
         precondition(progress.exams.first?.maximum == 500 && progress.exams.first?.score == 0)
         try restore(backup)
         var home = Library()
+        let originalSpaces = home.spaces
+        home.active.pins.append(Pin(id: "graph", x: 0, y: 0.65))
+        home.active.primary = "graph"
+        home.active.recent = ["graph"]
+        home = try Library.restored(from: JSONEncoder().encode(home))
+        precondition(home.spaces == originalSpaces && home.tool("graph") == nil)
+        precondition(home.tool("/ai-tools")?.folder == .personal)
+        precondition(home.tool("/practice")?.folder == .study)
+        precondition(home.tool("make")?.folder == .spaces && Tool.remoteDesktop.folder == nil)
         let desk = Space(name:"试验")
         home.spaces.append(desk)
         home.current = desk.id

@@ -12,6 +12,7 @@ struct Panel: View {
     let edit: () -> Void
     @State private var query = ""
     @State private var searching = false
+    @State private var folders: [LibraryFolder] = []
     @State private var newItem: Tool?
     @State private var rename = ""
     @State private var showName = false
@@ -39,7 +40,7 @@ struct Panel: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $folders) {
             SLComposedPage(key: SLPageKey.panel(mode),
                            titles: [.context: "页面说明", .main: "当前列表", .actions: "顺手操作"], composing: $composing) { part in
                 switch part {
@@ -58,6 +59,21 @@ struct Panel: View {
             }
             .navigationTitle(mode.rawValue)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: LibraryFolder.self) { folder in
+                let entries = results.filter { $0.folder == folder }
+                List {
+                    ForEach(entries) { row($0) }
+                }
+                .overlay {
+                    if entries.isEmpty { ContentUnavailableView("这里还没有内容", systemImage: "folder") }
+                }
+                .navigationTitle(folder.rawValue)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { dismiss() }.accessibilityIdentifier("done")
+                    }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }.accessibilityIdentifier("done")
@@ -112,7 +128,7 @@ struct Panel: View {
 
     private var panelContext: String {
         switch mode {
-        case .library: return "把常用工具留在手边。"
+        case .library: return "点开目录，或直接搜索全部内容。"
         case .spaces: return "不同空间，各自的布置。"
         case .recent: return "继续上一次打开的内容。"
         case .options: return active.name
@@ -276,15 +292,25 @@ struct Panel: View {
                         if !active.recent.isEmpty { Button("清空最近列表",role:.destructive) { confirmClear = true } }
                     }
                 }
-            } else {
-                let groups = Dictionary(grouping: matches) { tool in
-                    tool.kind == .space ? "空间" : tool.kind == .study ? "学习" : "个人"
-                }
-                ForEach(["个人", "学习", "空间"], id: \.self) { name in
-                    if let items = groups[name] {
-                        Section(name) { ForEach(items) { row($0) } }
+            } else if searchTerm.isEmpty {
+                let groups = Dictionary(grouping: matches, by: \.folder)
+                Section("常用") { ForEach(groups[nil] ?? []) { row($0) } }
+                Section("目录") {
+                    ForEach(LibraryFolder.allCases, id: \.self) { folder in
+                        if let items = groups[folder] {
+                            NavigationLink(value: folder) {
+                                LabeledContent {
+                                    Text("\(items.count)").foregroundStyle(.secondary).monospacedDigit()
+                                } label: {
+                                    Label(folder.rawValue, systemImage: folder.icon)
+                                }.frame(minHeight: 44)
+                            }
+                            .accessibilityIdentifier("folder-" + folder.rawValue)
+                        }
                     }
                 }
+            } else {
+                ForEach(matches) { row($0) }
             }
             if matches.isEmpty && !searchTerm.isEmpty {
                 ContentUnavailableView {
@@ -328,6 +354,7 @@ struct Panel: View {
                 switch mode {
                 case .primary:
                     desk.data.active.primary = item.id
+                    folders.removeAll()
                     if primaryList { query = ""; primaryList = false } else { dismiss() }
                 case .add:
                     if pinned || addToCurrentSpace(item) { dismiss() }

@@ -40,7 +40,7 @@ details = {
  "App/Exams.swift": {"detail.exam.","detail.answer.","detail.repeat."},
  "App/Practice.swift": {"detail.mistakes.group","detail.mistake."},
  "App/StudyTools.swift": {"detail.knowledge.","detail.knowledge-practice.","detail.article-editor","detail.school."},
- "App/Tools.swift": {"detail.tool-editor.","lab.graph"},
+ "App/Tools.swift": {"detail.tool-editor."},
 }
 for path, expect in details.items():
     assert set(re.findall(r'SLDetailLayout\(key: "([^"]+)"',read(path))) == expect
@@ -102,5 +102,5 @@ for path in protected:
     assert raw == blob, path
     print("unchanged",hashlib.sha256(raw).hexdigest(),path)
 print("PASS manifest target/embed, 13 study routes, 6 panel variants, Home spaces")
-print("PASS 12 detail/editor wiring identities, App-owned focus, guards, per-page-only persistence")
+print(f"PASS {sum(map(len, details.values()))} detail/editor wiring identities, App-owned focus, guards, per-page-only persistence")
 print("PASS protected media, learning engine/data and update files unchanged; no build/remote verification")

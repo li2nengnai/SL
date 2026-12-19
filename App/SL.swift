@@ -40,7 +40,6 @@ struct Home: View {
     @State private var study: Tool?
     @State private var editing = false
     @State private var homePinArea = CGSize.zero
-    @State private var graph = false
     @State private var remotePreview = false
     @State private var layoutBeforeEdit: Space?
     @State private var blocked = false
@@ -64,7 +63,7 @@ struct Home: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background {
-            Sky(active: page == nil && editor == nil && study == nil && !graph && !remotePreview && !editing,
+            Sky(active: page == nil && editor == nil && study == nil && !remotePreview && !editing,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -84,7 +83,6 @@ struct Home: View {
         .sheet(item: $editor) { item in
             NavigationStack { ToolEditor(item: item) }.presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $graph) { GraphLab() }
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
         }
@@ -371,9 +369,6 @@ struct Home: View {
                     else { desk.problem = "打不开这个地址，请检查链接或快捷指令。" }
                 }
             }
-        case .graph:
-            desk.data.touch(item.id)
-            graph = true
         case .counter:
             var next = item
             next.value = String((Int(item.value) ?? 0) + 1)

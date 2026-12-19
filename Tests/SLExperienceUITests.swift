@@ -21,7 +21,7 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
-    func testNoteUndoDiscardAndDirectGraphGesture() {
+    func testNoteUndoDiscardAndReturn() {
         continueAfterFailure = false
         let app = open(fixture: UUID())
         visible(app, "main-action").tap()
@@ -36,16 +36,7 @@ final class SLExperienceUITests: XCTestCase {
         XCTAssertEqual(note.value as? String, "SL-123")
         visible(app, "save-tool").tap()
         visible(app, "pin-make").tap()
-        visible(app, "pin-graph").tap()
-        let plot = visible(app, "graph-plot")
-        let slider = visible(app, "graph-point")
-        let left = plot.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
-        let right = plot.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
-        left.press(forDuration: 0.1, thenDragTo: right)
-        let rightValue = slider.value as? String
-        right.press(forDuration: 0.1, thenDragTo: left)
-        XCTAssertNotEqual(slider.value as? String, rightValue)
-        visible(app, "close-graph").tap()
+        XCTAssertFalse(app.buttons["pin-graph"].exists)
         visible(app, "return-home").tap()
         visible(app, "resume").tap()
         XCTAssertEqual(visible(app, "note-editor").value as? String, "SL-123")
@@ -59,25 +50,31 @@ final class SLExperienceUITests: XCTestCase {
         visible(app, "pin-make").tap()
         visible(app, "options").tap()
         visible(app, "choose-primary").tap()
-        visible(app, "tool-graph").tap()
+        visible(app, "folder-个人与创作").tap()
+        visible(app, "tool-/ai-tools").tap()
         visible(app, "done").tap()
-        XCTAssertTrue(visible(app, "main-action").label.contains("函数实验室"))
+        XCTAssertTrue(visible(app, "main-action").label.contains("AI 工坊"))
         visible(app, "library").tap()
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 8))
         search.tap()
         search.typeText("999999")
         visible(app, "clear-search").tap()
-        visible(app, "pin-toggle-graph").tap()
+        XCTAssertFalse(app.buttons["tool-/practice"].exists)
+        visible(app, "folder-个人与创作").tap()
+        visible(app, "pin-toggle-/ai-tools").tap()
         visible(app, "done").tap()
         visible(app, "return-home").tap()
         XCTAssertTrue(visible(app, "main-action").label.contains("随手记"))
         app.terminate()
         app = open(fixture: fixture)
         visible(app, "pin-make").tap()
-        visible(app, "pin-/ai-tools")
-        XCTAssertFalse(app.buttons["pin-graph"].exists)
-        XCTAssertTrue(visible(app, "main-action").label.contains("函数实验室"))
+        XCTAssertTrue(visible(app, "main-action").label.contains("AI 工坊"))
+        XCTAssertFalse(app.buttons["pin-/ai-tools"].exists)
+        visible(app, "library").tap()
+        visible(app, "folder-学习").tap()
+        visible(app, "tool-/practice")
+        XCTAssertFalse(app.buttons["tool-/ai-tools"].exists)
     }
 
     @MainActor
