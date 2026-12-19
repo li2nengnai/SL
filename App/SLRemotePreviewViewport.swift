@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// A source point and magnification, independent of the current phone orientation.
 struct SLRemotePreviewViewport: Equatable {
