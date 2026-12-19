@@ -5,6 +5,7 @@ import UIKit
 struct SLPrivateRemotePanel: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var viewer: SLPrivateRemoteViewerModel
     let large: Bool
     let apertureHeight: CGFloat
@@ -20,16 +21,27 @@ struct SLPrivateRemotePanel: View {
     @State private var code = ""
     @State private var message = ""
 
+    private var showingInlineStage: Bool {
+        (viewer.running && !windows) || viewer.inlineError != nil
+    }
+    private var cardSurface: Color {
+        scheme == .dark ? Color(white: 0.14) : Color(white: 1.0)
+    }
+    private var cardBorder: Color {
+        scheme == .dark ? .white.opacity(0.11) : .black.opacity(0.07)
+    }
+    private var ribbonHeight: CGFloat {
+        max(168, min(370, landingHeight - 348))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: large ? 6 : 14) {
             if editingPair {
                 pairing
-            } else if viewer.running && !windows {
-                livePanel
             } else {
-                landing
+                remoteSurface
                 #if DEBUG && targetEnvironment(simulator)
-                if SLPrivateRemoteViewerModel.layoutFixtureAllowed {
+                if !showingInlineStage && SLPrivateRemoteViewerModel.layoutFixtureAllowed {
                     Button("显示合成画面") { viewer.showLayoutFixture() }
                         .accessibilityIdentifier("sl-private-view-canvas-fixture")
                         .frame(minHeight: 44)
@@ -57,7 +69,7 @@ struct SLPrivateRemotePanel: View {
             SLWindowPicker(viewer: viewer)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(38)
+                .presentationCornerRadius(36)
                 .presentationBackground(Color.paper)
         }
         .onChange(of: viewer.running) { _, running in
@@ -67,83 +79,126 @@ struct SLPrivateRemotePanel: View {
             deviceSheet
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(38)
+                .presentationCornerRadius(36)
                 .presentationBackground(Color.paper)
         }
     }
 
-    private var landing: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ViewThatFits(in: .horizontal) {
-                HStack { shortcuts }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading) { shortcuts }
-            }
-            if !viewer.status.isEmpty && pair != nil {
-                Text(viewer.status).font(.subheadline).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("sl-private-view-status")
-            }
-            SLRemoteRibbon(paused: devices || windows)
-                .frame(height: max(160, min(380, landingHeight - 350)))
-            VStack(alignment: .leading, spacing: 6) {
-                Text("随心变换，").foregroundStyle(.secondary)
-                HStack(spacing: 0) {
-                    Text("自由")
-                    Text("生长").padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay {
-                            GeometryReader { box in
-                                Path { path in
-                                    for x in [CGFloat.zero, box.size.width] {
-                                        for y in [CGFloat.zero, box.size.height] {
-                                            path.move(to: CGPoint(x: x, y: y + (y == 0 ? 7 : -7)))
-                                            path.addLine(to: CGPoint(x: x, y: y))
-                                            path.addLine(to: CGPoint(x: x + (x == 0 ? 7 : -7), y: y))
-                                        }
-                                    }
-                                }.stroke(.secondary, lineWidth: 1)
-                            }.accessibilityHidden(true)
-                        }
+    private var remoteSurface: some View {
+        VStack(alignment: .leading, spacing: large ? 6 : 14) {
+            if !large {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        devicePill
+                        Spacer(minLength: 8)
+                        mainDisplayPill
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        devicePill
+                        mainDisplayPill
+                    }
                 }
             }
-            .font(.custom("SongtiSC-Bold", size: 39, relativeTo: .largeTitle))
-            .accessibilityElement(children: .combine)
-            .padding(.leading, 8)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 16) { actions }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading) { actions }
-            }
-            .padding(.top, 8)
-            if pair == nil {
-                Text(storeIssue ? "无法读取远程配对" : "尚未核对电脑")
-                    .accessibilityIdentifier("sl-remote-native-unavailable")
-                    .font(.footnote).foregroundStyle(.secondary)
+
+            if showingInlineStage {
+                inlineStage
             } else {
-                Text("仅查看 · 离开页面即断开").font(.footnote).foregroundStyle(.secondary)
+                if !viewer.status.isEmpty && pair != nil {
+                    Text(viewer.status).font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("sl-private-view-status")
+                }
+                SLRemoteRibbon(paused: devices || windows)
+                    .frame(height: ribbonHeight)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("随心变换，").foregroundStyle(.secondary)
+                    HStack(spacing: 0) {
+                        Text("自由")
+                        Text("生长").padding(.horizontal, 6).padding(.vertical, 2)
+                            .overlay {
+                                GeometryReader { box in
+                                    Path { path in
+                                        for x in [CGFloat.zero, box.size.width] {
+                                            for y in [CGFloat.zero, box.size.height] {
+                                                path.move(to: CGPoint(x: x, y: y + (y == 0 ? 7 : -7)))
+                                                path.addLine(to: CGPoint(x: x, y: y))
+                                                path.addLine(to: CGPoint(x: x + (x == 0 ? 7 : -7), y: y))
+                                            }
+                                        }
+                                    }.stroke(Color.secondary.opacity(0.65), lineWidth: 1)
+                                }.accessibilityHidden(true)
+                            }
+                    }
+                }
+                .font(.custom("SongtiSC-Bold", size: 39, relativeTo: .largeTitle))
+                .accessibilityElement(children: .combine)
+                .padding(.leading, 6)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { actions }.fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: 10) { actions }
+                }
+                .padding(.top, 6)
+                if pair == nil {
+                    Text(storeIssue ? "无法读取远程配对" : "尚未核对电脑")
+                        .accessibilityIdentifier("sl-remote-native-unavailable")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                        .padding(.bottom, 6)
+                } else {
+                    Text("仅查看 · 离开页面即断开").font(.footnote).foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                        .padding(.bottom, 6)
+                }
             }
         }
         .buttonStyle(SoftPress())
         .disabled(windows)
     }
 
-    @ViewBuilder private var shortcuts: some View {
+    private var devicePill: some View {
         Button { devices = true } label: {
             HStack(spacing: 8) {
                 Image(systemName: "laptopcomputer")
-                Text("我的电脑")
-                Image(systemName: "chevron.down").font(.caption)
+                Text("我的电脑").lineLimit(1)
+                Image(systemName: "chevron.down").font(.caption.weight(.semibold))
             }
+            .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 16).frame(minHeight: 44).slGlass(Capsule(), interactive: true)
         }
         .accessibilityIdentifier("sl-remote-device")
+    }
+
+    @ViewBuilder private var mainDisplayPill: some View {
         if let pair {
-            Button { connect(pair, windows: false) } label: {
-                Label("查看主屏幕", systemImage: "display")
-                    .padding(.horizontal, 15).frame(minHeight: 44)
-                    .background(.primary.opacity(0.055), in: Capsule())
+            let mainActive = (viewer.running && viewer.sessionKind == .mainDisplay)
+                || (viewer.inlineError != nil && viewer.sessionKind == .mainDisplay)
+            Button {
+                if mainActive {
+                    viewer.disconnect("已断开")
+                } else {
+                    if viewer.running { viewer.disconnect("") }
+                    connect(pair, windows: false)
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    if mainActive && viewer.running {
+                        Circle().fill(Color.sea).frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "display")
+                    }
+                    Text(mainActive ? "断开主屏幕" : "查看主屏幕").lineLimit(1)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                .foregroundStyle(mainActive ? Color.paper : Color.primary)
+                .background(mainActive ? Color.primary : cardSurface.opacity(scheme == .dark ? 0.86 : 0.86), in: Capsule())
+                .slSmoothPill(prominent: mainActive, scheme: scheme)
             }
             .accessibilityIdentifier("sl-private-view-connect")
         } else {
-            Label("仅查看", systemImage: "eye").font(.subheadline).foregroundStyle(.secondary)
-                .padding(.leading, 8)
+            Label("仅查看", systemImage: "eye").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.horizontal, 14).frame(minHeight: 44)
+                .slGlass(Capsule())
         }
     }
 
@@ -152,17 +207,20 @@ struct SLPrivateRemotePanel: View {
             if let pair { connect(pair, windows: true) }
             else { clearDraft(); editingPair = true }
         } label: {
-            HStack {
+            HStack(spacing: 8) {
                 Text(pair == nil ? "核对电脑" : "选择窗口")
                 Image(systemName: pair == nil ? "arrow.right" : "rectangle.on.rectangle")
             }
             .font(.headline).padding(.horizontal, 24).frame(minHeight: 54)
             .foregroundStyle(Color.paper).background(Color.primary, in: Capsule())
+            .slSmoothPill(prominent: true, scheme: scheme)
         }
         .accessibilityIdentifier(pair == nil ? "sl-private-view-pair" : "sl-window-picker")
         Button(action: example) {
             Label("体验缩放", systemImage: "viewfinder")
-                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18).frame(minHeight: 50)
+                .slGlass(Capsule(), interactive: true)
         }
         .accessibilityHint("只看离线示例，不连接电脑")
         .accessibilityIdentifier("sl-remote-native-example")
@@ -170,15 +228,22 @@ struct SLPrivateRemotePanel: View {
 
     private var deviceSheet: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 HStack {
                     Label("我的电脑", systemImage: "laptopcomputer").font(.title3.bold())
                     Spacer()
-                    Button("完成") { devices = false }.frame(minHeight: 44)
+                    Button("完成") { devices = false }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityIdentifier("sl-remote-device-close")
                 }
-                Text(pair != nil ? "配对已保存 · 未连接" : storeIssue ? "无法读取远程配对" : "尚未核对电脑")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(viewer.running ? Color.sea : (pair != nil ? Color.secondary.opacity(0.45) : Color.secondary.opacity(0.25)))
+                        .frame(width: 8, height: 8)
+                    Text(viewer.running ? "当前正在查看 · 仅查看" : pair != nil ? "配对已保存 · 未连接" : storeIssue ? "无法读取远程配对" : "尚未核对电脑")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
                 VStack(alignment: .leading, spacing: 0) {
                     Button {
                         devices = false
@@ -189,7 +254,7 @@ struct SLPrivateRemotePanel: View {
                             .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
                     }
                     if pair != nil || storeIssue {
-                        Divider()
+                        Divider().padding(.leading, 34)
                         Button(role: .destructive) { forgetPair = true } label: {
                             Label("移除配对", systemImage: "trash")
                                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
@@ -197,9 +262,11 @@ struct SLPrivateRemotePanel: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 23))
+                .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
                 Text("使用 Tailscale 私网和远程专用配对，不能用「电脑更新」配对。请先在电脑开启对应共享。单窗口模式只列出允许的窗口。")
-                    .font(.subheadline).foregroundStyle(.secondary).lineSpacing(4)
+                    .font(.footnote).foregroundStyle(.secondary).lineSpacing(4)
+                    .padding(.horizontal, 4)
             }.padding(22)
         }
         .confirmationDialog("移除本机远程配对？", isPresented: $forgetPair, titleVisibility: .visible) {
@@ -221,28 +288,129 @@ struct SLPrivateRemotePanel: View {
         }
     }
 
-    private var livePanel: some View {
-        VStack(alignment: .leading, spacing: large ? 4 : 10) {
-            if !large {
-                Text("远程查看").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    private var inlineStage: some View {
+        VStack(alignment: .leading, spacing: large ? 5 : 12) {
+            if let target = viewer.target, viewer.running, !large {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(target.app).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text(target.title).font(.subheadline.weight(.medium)).lineLimit(2)
+                    }
+                    Spacer(minLength: 6)
+                    Button("换窗口") { windows = true; viewer.choose(nil) }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .background(cardSurface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(cardBorder, lineWidth: 1))
+                        .fixedSize().disabled(!viewer.hasFrame)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Label(viewer.status.isEmpty ? "配对已保存 · 未连接" : viewer.status,
+                          systemImage: viewer.inlineError != nil ? "exclamationmark.circle" : (viewer.running ? "eye" : "display"))
+                        .font(large ? .caption.weight(.semibold) : .footnote.weight(.medium))
+                        .foregroundStyle(viewer.inlineError != nil ? Color.primary : Color.secondary)
+                        .accessibilityIdentifier("sl-private-view-status")
+                    Spacer(minLength: 4)
+                }
             }
-            Label(viewer.status.isEmpty ? "配对已保存 · 未连接" : viewer.status,
-                  systemImage: viewer.running ? "eye" : "display")
-                .font(large ? .caption.weight(.semibold) : .subheadline)
-                .accessibilityIdentifier("sl-private-view-status")
+
             if scene == .active, viewer.running {
-                if let target = viewer.target, !large {
-                    HStack {
-                        Text(target.title).font(.subheadline).lineLimit(2)
-                        Spacer()
-                        Button("换窗口") { windows = true; viewer.choose(nil) }
-                            .frame(minHeight: 44).fixedSize().disabled(viewer.image == nil)
+                if viewer.hasFrame {
+                    SLPrivateRemoteFeed(frames: viewer.frames, reduceMotion: reduceMotion,
+                                        large: large, apertureHeight: apertureHeight)
+                } else {
+                    connectingStage
+                }
+            } else if let errorText = viewer.inlineError {
+                errorStage(errorText)
+            }
+
+            if !large {
+                HStack(spacing: 10) {
+                    Text(viewer.running ? "仅查看 · 离开页面即断开" : "未连接电脑 · 可原地重试或返回待机")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if let pair, viewer.running && viewer.target == nil {
+                        Button {
+                            viewer.disconnect("")
+                            connect(pair, windows: true)
+                        } label: {
+                            Label("选择窗口", systemImage: "rectangle.on.rectangle")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14).frame(minHeight: 40)
+                                .slGlass(Capsule(), interactive: true)
+                        }
                     }
                 }
-                SLPrivateRemoteFeed(frames: viewer.frames, reduceMotion: reduceMotion,
-                                    large: large, apertureHeight: apertureHeight)
+                .padding(.top, 2)
             }
         }
+    }
+
+    private var connectingStage: some View {
+        VStack(spacing: 14) {
+            ProgressView().controlSize(.regular)
+            Text(viewer.status.isEmpty ? "正在连接电脑…" : viewer.status)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+            Text("主屏幕画面将在原位显示，离开页面会自动断开。")
+                .font(.footnote).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("取消连接") { viewer.disconnect("已断开") }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18).frame(minHeight: 44)
+                .background(.primary.opacity(0.08), in: Capsule())
+                .accessibilityIdentifier("sl-private-view-cancel-connect")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, minHeight: max(220, apertureHeight), alignment: .center)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+        .accessibilityIdentifier("sl-private-view-connecting")
+    }
+
+    private func errorStage(_ reason: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.title2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 48, height: 48)
+                .background(.primary.opacity(0.06), in: Circle())
+            Text("暂时未能显示画面")
+                .font(.headline)
+            Text(reason)
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 8)
+            HStack(spacing: 12) {
+                if let pair {
+                    Button {
+                        let asWindows = viewer.sessionKind == .window
+                        connect(pair, windows: asWindows)
+                    } label: {
+                        Label("重试", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 22).frame(minHeight: 46)
+                            .foregroundStyle(Color.paper)
+                            .background(Color.primary, in: Capsule())
+                            .slSmoothPill(prominent: true, scheme: scheme)
+                    }
+                    .accessibilityIdentifier("sl-private-view-retry")
+                }
+                Button("返回待机") { viewer.clearError() }
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 18).frame(minHeight: 46)
+                    .slGlass(Capsule(), interactive: true)
+                    .accessibilityIdentifier("sl-private-view-back-idle")
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, minHeight: max(220, apertureHeight), alignment: .center)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+        .accessibilityIdentifier("sl-private-view-error")
     }
 
     private func connect(_ profile: SLPrivateRemotePair, windows: Bool) {
@@ -256,56 +424,76 @@ struct SLPrivateRemotePanel: View {
     }
 
     private var pairing: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("核对电脑").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("核对电脑").font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
             Text("粘贴专用的远程配对资料，再输入电脑窗口单独显示的 12 位核对码。保存不会连接。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            TextEditor(text: $pairText)
-                .font(.footnote.monospaced())
-                .frame(minHeight: 85)
-                .padding(4)
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.35)) }
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityLabel("远程配对资料")
-                .accessibilityIdentifier("sl-private-view-pair-text")
-                .onChange(of: pairText) { _, value in
-                    if value.utf8.count > SLPrivateRemotePair.maxBytes + 8 {
-                        pairText = ""
-                        message = "配对资料超出长度限制，没有保存。"
+                .lineSpacing(3)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("远程配对资料").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                TextEditor(text: $pairText)
+                    .font(.footnote.monospaced())
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 96)
+                    .padding(10)
+                    .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("远程配对资料")
+                    .accessibilityIdentifier("sl-private-view-pair-text")
+                    .onChange(of: pairText) { _, value in
+                        if value.utf8.count > SLPrivateRemotePair.maxBytes + 8 {
+                            pairText = ""
+                            message = "配对资料超出长度限制，没有保存。"
+                        }
                     }
-                }
-            TextField("电脑显示的 12 位核对码", text: $code)
-                .textFieldStyle(.roundedBorder)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("sl-private-view-pair-code")
-            Button("核对并保存") {
-                do {
-                    let data = Data(pairText.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-                    pair = try SLPrivateRemotePairStore.confirmAndSave(data, code: code)
-                    storeIssue = false
-                    clearDraft()
-                    editingPair = false
-                    message = "已保存，尚未连接电脑。"
-                } catch SLPrivateRemoteIssue.code {
-                    code = ""
-                    message = "核对码不匹配，没有保存。"
-                } catch SLPrivateRemoteIssue.certificate {
-                    message = "不是有效的远程专用证书，没有保存。"
-                } catch SLPrivateRemoteIssue.storage {
-                    message = "手机未能保存配对，请重试。"
-                } catch {
-                    message = "配对资料格式不正确，没有保存。"
-                }
+                Text("12 位核对码").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                TextField("电脑显示的 12 位核对码", text: $code)
+                    .font(.body.monospaced())
+                    .padding(.horizontal, 14).frame(minHeight: 48)
+                    .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("sl-private-view-pair-code")
             }
-            .accessibilityIdentifier("sl-private-view-save")
-            .buttonStyle(.borderedProminent)
-            .frame(minHeight: 44)
-            Button("取消") { clearDraft(); editingPair = false }
-                .accessibilityIdentifier("sl-private-view-cancel")
-                .frame(minHeight: 44)
+            HStack(spacing: 12) {
+                Button {
+                    do {
+                        let data = Data(pairText.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+                        pair = try SLPrivateRemotePairStore.confirmAndSave(data, code: code)
+                        storeIssue = false
+                        clearDraft()
+                        editingPair = false
+                        message = "已保存，尚未连接电脑。"
+                    } catch SLPrivateRemoteIssue.code {
+                        code = ""
+                        message = "核对码不匹配，没有保存。"
+                    } catch SLPrivateRemoteIssue.certificate {
+                        message = "不是有效的远程专用证书，没有保存。"
+                    } catch SLPrivateRemoteIssue.storage {
+                        message = "手机未能保存配对，请重试。"
+                    } catch {
+                        message = "配对资料格式不正确，没有保存。"
+                    }
+                } label: {
+                    Text("核对并保存")
+                        .font(.headline)
+                        .padding(.horizontal, 22).frame(minHeight: 48)
+                        .foregroundStyle(Color.paper)
+                        .background(Color.primary, in: Capsule())
+                }
+                .accessibilityIdentifier("sl-private-view-save")
+                Button("取消") { clearDraft(); editingPair = false }
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16).frame(minHeight: 48)
+                    .accessibilityIdentifier("sl-private-view-cancel")
+            }
+            .buttonStyle(SoftPress())
+            .padding(.top, 4)
         }
     }
 
@@ -315,7 +503,7 @@ struct SLPrivateRemotePanel: View {
     }
     private func clearDraft() { pairText = ""; code = ""; message = "" }
     private func endAndClear() {
-        if viewer.running { viewer.disconnect("已断开") }
+        if viewer.running || viewer.inlineError != nil { viewer.disconnect("已断开") }
         clearDraft()
         editingPair = false
         forgetPair = false
@@ -327,40 +515,59 @@ struct SLPrivateRemotePanel: View {
 private struct SLWindowPicker: View {
     @ObservedObject var viewer: SLPrivateRemoteViewerModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var query = ""
+
+    private var cardSurface: Color {
+        scheme == .dark ? Color(white: 0.14) : Color(white: 1.0)
+    }
+    private var cardBorder: Color {
+        scheme == .dark ? .white.opacity(0.11) : .black.opacity(0.07)
+    }
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("选择窗口").font(.title3.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { viewer.choose(nil) } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .background(.primary.opacity(0.06), in: Circle())
                 }.accessibilityLabel("刷新窗口列表").disabled(viewer.choices == nil)
-                Button("取消") { dismiss() }.frame(minHeight: 44)
+                Button("取消") { dismiss() }
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let windows = viewer.choices {
                         list(windows)
                     } else {
-                        HStack {
+                        HStack(spacing: 10) {
                             ProgressView()
-                            Text(viewer.status)
-                        }.padding()
+                            Text(viewer.status).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(18)
+                        .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
                     }
                     Text("仅查看已允许的窗口。选择最小化的窗口会将它恢复。")
                         .font(.footnote).foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollDismissesKeyboard(.interactively)
-            HStack {
-                Image(systemName: "magnifyingglass")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("应用或窗口标题", text: $query).autocorrectionDisabled()
                     .accessibilityIdentifier("sl-window-query")
                 if !query.isEmpty {
                     Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
                     }.accessibilityLabel("清除搜索")
                 }
             }
@@ -377,29 +584,42 @@ private struct SLWindowPicker: View {
         return LazyVStack(alignment: .leading, spacing: 0) {
             if matches.isEmpty {
                 Text(windows.isEmpty ? "请在电脑上选择共享窗口，然后刷新。" : "没有匹配的窗口")
-                    .font(.subheadline).foregroundStyle(.secondary).padding()
+                    .font(.subheadline).foregroundStyle(.secondary).padding(18)
             }
             ForEach(matches) { item in
-                if item.id != matches.first?.id { Divider().padding(.leading, 38) }
+                if item.id != matches.first?.id { Divider().padding(.leading, 50) }
                 Button {
                     viewer.choose(item)
                     dismiss()
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "macwindow").frame(width: 26).accessibilityHidden(true)
+                        Image(systemName: "macwindow")
+                            .font(.body.weight(.medium))
+                            .frame(width: 34, height: 34)
+                            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(item.app).font(.headline)
+                            HStack(spacing: 6) {
+                                Text(item.app).font(.headline).lineLimit(1)
+                                if item.minimized {
+                                    Text("已最小化")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(.primary.opacity(0.07), in: Capsule())
+                                }
+                            }
                             Text(item.title).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                            if item.minimized { Text("已最小化").font(.caption).foregroundStyle(.secondary) }
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 8).frame(minHeight: 62).contentShape(Rectangle())
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }.padding(.vertical, 10).frame(minHeight: 64).contentShape(Rectangle())
                 }.buttonStyle(SoftPress())
             }
         }
         .padding(.horizontal, 16)
-        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 23))
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(cardBorder, lineWidth: 1))
     }
 }
 
@@ -418,6 +638,7 @@ private struct SLPrivateRemoteFeed: View {
 }
 
 private struct SLPrivateRemoteCanvas: View {
+    @Environment(\.colorScheme) private var scheme
     let image: CGImage
     let reduceMotion: Bool
     let large: Bool
@@ -427,12 +648,22 @@ private struct SLPrivateRemoteCanvas: View {
     @GestureState private var moving: SLRemotePreviewViewport?
 
     private var sourceSize: CGSize { CGSize(width: CGFloat(image.width), height: CGFloat(image.height)) }
+    private var zoomBinding: Binding<Double> {
+        Binding(
+            get: { Double((moving ?? viewport).zoom) },
+            set: { next in
+                let center = CGPoint(x: aperture.width / 2, y: aperture.height / 2)
+                viewport = viewport.scaled(to: CGFloat(next), at: center, in: aperture, source: sourceSize)
+            }
+        )
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 10) {
             GeometryReader { proxy in
                 let area = proxy.size
                 let frame = (moving ?? viewport).frame(in: area, source: sourceSize)
+                let shape = RoundedRectangle(cornerRadius: large ? 16 : 20, style: .continuous)
                 ZStack(alignment: .topLeading) {
                     Color(white: 0.075)
                     Image(decorative: image, scale: 1)
@@ -441,8 +672,9 @@ private struct SLPrivateRemoteCanvas: View {
                         .position(x: frame.midX, y: frame.midY)
                         .accessibilityHidden(true)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .contentShape(Rectangle())
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 1).allowsHitTesting(false) }
+                .contentShape(shape)
                 .highPriorityGesture(gesture(area))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("电脑画面，仅查看")
@@ -474,10 +706,12 @@ private struct SLPrivateRemoteCanvas: View {
             .frame(height: apertureHeight)
 
             ViewThatFits(in: .horizontal) {
-                HStack { zoomButtons; Spacer(minLength: 2); fit }
-                VStack(alignment: .leading) { HStack { zoomButtons }; fit }
+                HStack(spacing: 8) { zoomControls; fit }
+                VStack(alignment: .leading, spacing: 8) { HStack(spacing: 8) { zoomControls }; fit }
             }
-            .buttonStyle(.bordered)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .slGlass(Capsule(), interactive: true)
+            .buttonStyle(SoftPress())
         }
         .onChange(of: sourceSize) { _, _ in
             viewport = SLRemotePreviewViewport()
@@ -489,22 +723,31 @@ private struct SLPrivateRemoteCanvas: View {
 
     private var fit: some View {
         Button { update(SLRemotePreviewViewport()) } label: {
-            Text("适屏").frame(minWidth: 44, minHeight: 44)
+            Text("适屏").font(.footnote.weight(.semibold))
+                .padding(.horizontal, 14).frame(minWidth: 44, minHeight: 40)
+                .background(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
         }
         .accessibilityIdentifier("sl-private-view-fit")
     }
 
-    @ViewBuilder private var zoomButtons: some View {
+    @ViewBuilder private var zoomControls: some View {
         Button { scale(1 / 1.3, aperture) } label: {
-            Image(systemName: "minus").frame(minWidth: 44, minHeight: 44)
+            Image(systemName: "minus").font(.footnote.weight(.bold))
+                .frame(minWidth: 40, minHeight: 40)
+                .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: Circle())
         }
         .accessibilityLabel("缩小画面")
         .disabled(viewport.zoom <= SLRemotePreviewViewport.minimum)
-        Text("\(Int((viewport.zoom * 100).rounded()))%").monospacedDigit()
-            .accessibilityLabel("当前倍率")
+        Slider(value: zoomBinding, in: Double(SLRemotePreviewViewport.minimum)...Double(SLRemotePreviewViewport.maximum))
+            .tint(Color.primary)
+            .frame(minWidth: 92)
+            .accessibilityLabel("缩放进度")
             .accessibilityValue("\(Int((viewport.zoom * 100).rounded()))%")
+            .accessibilityIdentifier("sl-private-view-slider")
         Button { scale(1.3, aperture) } label: {
-            Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
+            Image(systemName: "plus").font(.footnote.weight(.bold))
+                .frame(minWidth: 40, minHeight: 40)
+                .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: Circle())
         }
         .accessibilityLabel("放大画面")
         .accessibilityIdentifier("sl-private-view-plus")

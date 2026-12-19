@@ -33,6 +33,7 @@ struct Home: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.openURL) private var openURL
     @State private var page: Page?
     @State private var editor: Tool?
@@ -137,30 +138,31 @@ struct Home: View {
                 Button("完成", action: finishEdit).bold().frame(height: 44).accessibilityIdentifier("finish-edit")
             } else {
                 Button { page = .spaces } label: {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
                             Text(context.date, format: .dateTime.month(.defaultDigits).day().weekday(.wide))
                                 .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        HStack(spacing: 9) {
+                        HStack(spacing: 8) {
                             Text(active.name)
                                 .font(.system(size: min(headerSize, 48), weight: .bold))
-                                .tracking(-0.9).lineLimit(1).minimumScaleFactor(0.65)
+                                .tracking(-0.8).lineLimit(1).minimumScaleFactor(0.68)
                                 .contentTransition(.interpolate)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 13, weight: .bold))
-                                .frame(width: 24, height: 24).background(.primary.opacity(0.07), in: Circle())
+                                .font(.system(size: 12, weight: .bold))
+                                .frame(width: 24, height: 24).background(.primary.opacity(0.075), in: Circle())
                         }
-                    }.contentShape(Rectangle())
-                }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
+                    }
+                    .contentShape(Rectangle())
+                }.buttonStyle(SoftPress()).accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
                     .accessibilityValue("第 \(desk.data.spaceIndex + 1) 个空间，共 \(desk.data.spaces.count) 个")
                 Spacer(minLength: 8)
                 Button { page = .recent } label: {
                     Image(systemName: "clock.arrow.circlepath").frame(width: 46, height: 46).slGlass(Circle(), interactive: true)
-                }.accessibilityLabel("最近").padding(.trailing, 8)
+                }.buttonStyle(SoftPress()).accessibilityLabel("最近").padding(.trailing, 8)
                 Button { page = .options } label: {
                     Image(systemName: "slider.horizontal.3").frame(width: 46, height: 46).slGlass(Circle(), interactive: true)
-                }.accessibilityLabel("空间设置").accessibilityIdentifier("options")
+                }.buttonStyle(SoftPress()).accessibilityLabel("空间设置").accessibilityIdentifier("options")
                     .contextMenu {
                         Button("编排当前页面", systemImage: "rectangle.3.group") { layouts.requestedEditor = SLPageKey.home(active.id) }
                         Button("摆放桌面组件", systemImage: "rectangle.grid.2x2", action: beginEdit)
@@ -332,6 +334,7 @@ struct Home: View {
                     .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
                     .foregroundStyle(Color(uiColor: .systemBackground))
                     .background(.primary, in: Capsule())
+                    .slSmoothPill(prominent: true, scheme: scheme)
                 }.accessibilityIdentifier("main-action")
                 Button { page = editing ? .add : .library } label: {
                     Image(systemName: editing ? "plus" : "square.grid.2x2")
@@ -424,8 +427,8 @@ struct SoftPress: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) var reduce
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduce ? 0.954 : 1)
-            .opacity(configuration.isPressed ? 0.78 : 1)
+            .scaleEffect(configuration.isPressed && !reduce ? 0.964 : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
             .animation(SLMotion.press(reduced: reduce), value: configuration.isPressed)
     }
 }

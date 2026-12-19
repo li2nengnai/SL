@@ -4,6 +4,7 @@ import SwiftUI
 struct SLRemoteDesktopEntry: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @StateObject private var viewer = SLPrivateRemoteViewerModel()
     @State private var showsPreview = false
     @State private var large = false
@@ -47,9 +48,11 @@ struct SLRemoteDesktopEntry: View {
                     }
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    if viewer.running && viewer.image != nil {
+                    if viewer.running && viewer.hasFrame {
                         Button(large ? "退出大画面" : "大画面") {
-                            large.toggle()
+                            withAnimation(SLMotion.selection(reduced: reduced)) {
+                                large.toggle()
+                            }
                         }
                         .accessibilityIdentifier("sl-private-view-large")
                     }
@@ -75,6 +78,7 @@ struct SLRemotePreview: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
     @State private var camera = SLRemotePreviewViewport()
     @State private var largeScreen = false
     @State private var regularCamera: SLRemotePreviewViewport?
@@ -241,44 +245,49 @@ struct SLRemotePreview: View {
 
     private func actions(_ aperture: CGSize) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) { zoomControls(aperture); Spacer(minLength: 4); fitButton }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) { zoomControls(aperture) }
+            HStack(spacing: 8) { zoomControls(aperture); fitButton }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) { zoomControls(aperture) }
                 fitButton
             }
         }
-        .padding(7)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .slGlass(Capsule(), interactive: true)
+        .buttonStyle(SoftPress())
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private func zoomControls(_ aperture: CGSize) -> some View {
         Button { step(1 / 1.3, aperture: aperture) } label: {
-            Image(systemName: "minus").frame(minWidth: 44, minHeight: 44)
+            Image(systemName: "minus").font(.footnote.weight(.bold))
+                .frame(minWidth: 40, minHeight: 40)
+                .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: Circle())
         }
-        .buttonStyle(.bordered)
         .accessibilityLabel("缩小画面")
         .accessibilityIdentifier("sl-remote-preview-minus")
         .disabled(camera.zoom <= SLRemotePreviewViewport.minimum)
 
-        Text(zoomText)
-            .font(.subheadline.monospacedDigit().weight(.medium))
-            .frame(minWidth: 42, minHeight: 44)
-            .accessibilityLabel("当前倍率")
-            .accessibilityValue(zoomText)
-            .accessibilityIdentifier("sl-remote-preview-percent")
-            .accessibilityAdjustableAction { direction in
-                switch direction {
-                case .increment: step(1.3, aperture: aperture)
-                case .decrement: step(1 / 1.3, aperture: aperture)
-                @unknown default: break
+        Slider(
+            value: Binding(
+                get: { Double((liveCamera ?? camera).zoom) },
+                set: { next in
+                    let center = CGPoint(x: aperture.width / 2, y: aperture.height / 2)
+                    camera = camera.scaled(to: CGFloat(next), at: center, in: aperture)
                 }
-            }
+            ),
+            in: Double(SLRemotePreviewViewport.minimum)...Double(SLRemotePreviewViewport.maximum)
+        )
+        .tint(Color.primary)
+        .frame(minWidth: 92)
+        .accessibilityLabel("当前倍率")
+        .accessibilityValue(zoomText)
+        .accessibilityIdentifier("sl-remote-preview-percent")
 
         Button { step(1.3, aperture: aperture) } label: {
-            Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
+            Image(systemName: "plus").font(.footnote.weight(.bold))
+                .frame(minWidth: 40, minHeight: 40)
+                .background(Color.primary.opacity(scheme == .dark ? 0.12 : 0.065), in: Circle())
         }
-        .buttonStyle(.bordered)
         .accessibilityLabel("放大画面")
         .accessibilityIdentifier("sl-remote-preview-plus")
         .disabled(camera.zoom >= SLRemotePreviewViewport.maximum)
@@ -288,10 +297,10 @@ struct SLRemotePreview: View {
         Button {
             settle(SLRemotePreviewViewport())
         } label: {
-            Text("适屏").font(.subheadline.weight(.semibold))
-                .frame(minWidth: 44, minHeight: 44)
+            Text("适屏").font(.footnote.weight(.semibold))
+                .padding(.horizontal, 14).frame(minWidth: 44, minHeight: 40)
+                .background(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
         }
-        .buttonStyle(.bordered)
         .accessibilityHint("还原为完整的居中画面")
         .accessibilityIdentifier("sl-remote-preview-fit")
     }

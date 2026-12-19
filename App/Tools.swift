@@ -103,27 +103,32 @@ struct ToolEditor: View {
         Group {
             if item.kind == .memo {
                 VStack(spacing: 12) {
-                    TextField("标题（可选）", text: $item.name).font(.title2.bold()).padding(.horizontal, 4)
+                    TextField("标题（可选）", text: $item.name).font(.title2.bold()).padding(.horizontal, 4).padding(.top, 4)
                     TextEditor(text: $item.value).font(.body).lineSpacing(6).focused($focus)
+                        .scrollContentBackground(.hidden)
                         .accessibilityIdentifier("note-editor")
                         .overlay(alignment: .topLeading) {
                             if item.value.isEmpty {
                                 Text("想法、项目进展，或下一条指令…").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 5).allowsHitTesting(false)
                             }
                         }
+                    Divider().opacity(0.6)
                     HStack {
                         ShareLink(item: item.value) { Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44) }
                         Spacer()
-                        Text("\(item.value.count) 字").font(.footnote).foregroundStyle(.secondary)
+                        Text("\(item.value.count) 字").font(.footnote).monospacedDigit().foregroundStyle(.secondary)
                         Spacer()
                         if saved { deleteButton }
                         else if item.value.isEmpty && !clearedNote.isEmpty {
-                            Button("撤销清空") { item.value = clearedNote; clearedNote = "" }
+                            Button("撤销清空") { item.value = clearedNote; clearedNote = "" }.frame(minHeight: 44)
                         } else {
-                            Button("清空") { clearedNote = item.value; item.value = "" }.disabled(item.value.isEmpty)
+                            Button("清空") { clearedNote = item.value; item.value = "" }.frame(minHeight: 44).disabled(item.value.isEmpty)
                         }
                     }
-                }.padding(.horizontal, 20)
+                    .padding(.bottom, 4)
+                }
+                .padding(.horizontal, 20)
+                .background(Color.paper)
             } else {
                 Form {
                     Section("名称") {

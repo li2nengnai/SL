@@ -1,6 +1,10 @@
 # SL 项目交接提示词
 
-## 最新接手点 · 远程界面与首页展开
+## 最新接手点 · 主屏幕原地查看与界面精修
+
+当前工作树为正式根目录下的 `.local/SL-space-polish`，本地分支 `antigravity/sl-remote-inline-polish`（基于 `codex/sl-window-picker` 基线 `6258ab6`）。已实现原生 SwiftUI 与 Windows 预览的「查看主屏幕」原地替换点阵区域（从首页组件展开沿用同一面板，连接中/失败/重试原位显示，断开回待机），并统一远程页、底部面板、首页、资料库、设置与随手记细节。本机打开 `build/SL-Preview/index.html`（加 `#remote` 直达远程页）即可体验。仅完成 Windows 离线验证与结构/单测，尚未推送私库、未运行 Xcode/模拟器、未构建新 IPA、未装机。
+
+## 上一接手点 · 远程界面与首页展开
 
 给反重力的完整提示词见 [ANTIGRAVITY.zh-CN.md](ANTIGRAVITY.zh-CN.md)。请在正式根目录下的 `.local/SL-space-polish` 工作，分支 `codex/sl-window-picker`，界面提交 `93687cf`。本机打开 `build/SL-Preview/index.html`，加 `#remote` 可直达远程合成演示。不要从根目录 main 或旧 18751 接续。本轮只有 Windows 预览和本地检查，未编译、未合入、未生成新 IPA。
 

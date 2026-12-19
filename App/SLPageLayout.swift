@@ -327,10 +327,10 @@ struct SLRouteStrip: View {
     var icon: String
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            Image(systemName: icon).foregroundStyle(Color.sea).accessibilityHidden(true)
+            Image(systemName: icon).font(.footnote.weight(.semibold)).foregroundStyle(Color.sea).accessibilityHidden(true)
             Text(label).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
             Spacer(minLength: 0)
-        }.padding(.horizontal, 18).frame(minHeight: 44)
+        }.padding(.horizontal, 20).frame(minHeight: 42)
     }
 }
 

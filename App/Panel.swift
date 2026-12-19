@@ -59,11 +59,14 @@ struct Panel: View {
             }
             .navigationTitle(mode.rawValue)
             .navigationBarTitleDisplayMode(.inline)
+            .background(Color.paper.ignoresSafeArea())
             .navigationDestination(for: LibraryFolder.self) { folder in
                 let entries = results.filter { $0.folder == folder }
                 List {
                     ForEach(entries) { row($0) }
                 }
+                .scrollContentBackground(.hidden)
+                .background(Color.paper)
                 .overlay {
                     if entries.isEmpty { ContentUnavailableView("这里还没有内容", systemImage: "folder") }
                 }
@@ -148,7 +151,12 @@ struct Panel: View {
                         Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
                         Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
                         Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
-                    } label: { Label("新建并放到桌面",systemImage:"plus.circle.fill").frame(minHeight: 44).padding(.horizontal, 8) }
+                    } label: {
+                        Label("新建并放到桌面", systemImage: "plus.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 44)
+                            .slGlass(Capsule(), interactive: true)
+                    }
                     .accessibilityIdentifier("create-item")
 
                 if mode == .library {
@@ -160,10 +168,11 @@ struct Panel: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                            .slGlass(Circle(), interactive: true)
                     }.accessibilityLabel("桌面编排")
                 }
                 Spacer(minLength: 0)
-            }.padding(.horizontal, 12).buttonStyle(.plain)
+            }.padding(.horizontal, 16).padding(.vertical, 5).buttonStyle(SoftPress())
         } else {
             Button {
                 switch mode {
@@ -207,7 +216,10 @@ struct Panel: View {
                     }.disabled(reorder)
                 }.onMove { src, dest in desk.data.spaces.move(fromOffsets: src, toOffset: dest) }
             } footer: { Text("也可以在云海上左右轻扫切换空间。") }
-        }.environment(\.editMode, .constant(reorder ? .active : .inactive))
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.paper)
+        .environment(\.editMode, .constant(reorder ? .active : .inactive))
     }
 
     private var options: some View {
@@ -260,7 +272,11 @@ struct Panel: View {
                 NavigationLink { SLBridgeUpdateView() } label: {
                     Label("电脑更新", systemImage: "desktopcomputer")
                 }.accessibilityIdentifier("sl-bridge-settings")
-                LabeledContent("App 版本", value: experienceUpdates.appVersion)
+                LabeledContent {
+                    Text(experienceUpdates.appVersion).foregroundStyle(.secondary)
+                } label: {
+                    Label("App 版本", systemImage: "info.circle")
+                }
             } header: { Text("备份与更新") } footer: {
                 Text("体验更新和电脑更新可应用支持的内容与样式。新版界面和原生功能需要用原签名覆盖安装 IPA。")
             }
@@ -322,6 +338,8 @@ struct Panel: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.paper)
         .searchable(text: $query, isPresented: $searching,
                     placement: .navigationBarDrawer(displayMode: mode == .recent ? .automatic : .always),
                     prompt: mode == .recent ? "搜索最近打开的内容" : "搜索工具、笔记、空间")

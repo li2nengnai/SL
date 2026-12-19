@@ -169,13 +169,17 @@ final class SLPrivateRemoteFrames: ObservableObject {
 
 @MainActor
 final class SLPrivateRemoteViewerModel: ObservableObject {
+    enum SessionKind: Equatable { case none, mainDisplay, window }
     // Only the canvas subscribes to frames. The first and last frame also change connection status.
     let frames = SLPrivateRemoteFrames()
     var image: CGImage? { frames.image }
     @Published private(set) var running = false
+    @Published private(set) var hasFrame = false
     @Published private(set) var status = ""
     @Published private(set) var choices: [SLWindowTarget]?
     @Published private(set) var target: SLWindowTarget?
+    @Published private(set) var sessionKind: SessionKind = .none
+    @Published private(set) var inlineError: String?
     private var generation: UUID?
     private var socket: SLPrivateRemoteViewerSocket?
 
@@ -184,6 +188,9 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         let id = UUID()
         generation = id
         running = true
+        hasFrame = false
+        sessionKind = windows ? .window : .mainDisplay
+        inlineError = nil
         status = "正在核对电脑"
         let next = SLPrivateRemoteViewerSocket(profile, endpoint: url, windows: windows) { [weak self] event in
             Task { @MainActor [weak self] in
@@ -198,9 +205,10 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
                     defer { self.socket?.displayed() }
                     if windows && self.target == nil { return }
                     self.frames.image = frame
+                    if !self.hasFrame { self.hasFrame = true }
                     if self.status != "已连接 · 仅查看" { self.status = "已连接 · 仅查看" }
                 case .ended(let reason):
-                    self.disconnect(reason)
+                    self.fail(reason)
                 }
             }
         }
@@ -211,6 +219,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     func choose(_ item: SLWindowTarget?) {
         choices = nil
         frames.image = nil
+        hasFrame = false
         target = item
         status = item == nil ? "正在读取电脑窗口" : "正在打开窗口"
         socket?.choose(item)
@@ -234,19 +243,47 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         }.cgImage
         guard let art else { return }
         frames.image = art
+        hasFrame = true
         status = "合成测试画面 · 仅查看"
+        sessionKind = .mainDisplay
+        inlineError = nil
         running = true
     }
     #endif
+
+    func clearError() {
+        inlineError = nil
+        sessionKind = .none
+        status = ""
+    }
+
+    private func fail(_ reason: String) {
+        let kind = sessionKind
+        generation = nil
+        choices = nil
+        target = nil
+        frames.image = nil
+        hasFrame = false
+        socket?.stop()
+        socket = nil
+        running = false
+        sessionKind = kind
+        let text = reason.isEmpty ? "连接已关闭，请重试。" : reason
+        status = text
+        inlineError = text
+    }
 
     func disconnect(_ reason: String = "") {
         generation = nil
         choices = nil
         target = nil
         frames.image = nil
+        hasFrame = false
         socket?.stop()
         socket = nil
         running = false
+        sessionKind = .none
+        inlineError = nil
         status = reason
     }
 }

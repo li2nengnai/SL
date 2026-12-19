@@ -226,6 +226,7 @@ final class SLExperienceUITests: XCTestCase {
         visible(app, "tool-remote-desktop").tap()
         visible(app, "sl-private-view-canvas-fixture").tap()
         let canvas = visible(app, "sl-private-view-image")
+        XCTAssertTrue(app.buttons["sl-remote-device"].exists)
         let normalFrame = canvas.frame
         XCTAssertGreaterThan(normalFrame.height, 160)
         XCTAssertEqual(canvas.value as? String, "100%")
