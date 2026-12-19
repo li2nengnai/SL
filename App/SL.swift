@@ -40,6 +40,7 @@ struct Home: View {
     @State private var study: Tool?
     @State private var editing = false
     @State private var graph = false
+    @State private var remotePreview = false
     @State private var drag: String?
     @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
@@ -63,7 +64,7 @@ struct Home: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background {
-            Sky(active: page == nil && editor == nil && study == nil && !graph && !editing,
+            Sky(active: page == nil && editor == nil && study == nil && !graph && !remotePreview && !editing,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -87,6 +88,7 @@ struct Home: View {
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
         }
+        .fullScreenCover(isPresented: $remotePreview) { SLRemotePreview() }
         .onAppear {
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["SL_VALIDATE"] == "yes" {
@@ -326,6 +328,10 @@ struct Home: View {
         if let item = pending { pending = nil; launch(item) }
     }
     private func launch(_ item: Tool) {
+        if item.id == Tool.remotePreviewID {
+            remotePreview = true
+            return
+        }
         switch item.kind {
         case .space: switchSpace(item.id)
         case .study:

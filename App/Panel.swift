@@ -266,19 +266,19 @@ struct Panel: View {
                     choose(item)
                 }
             } label: {
-                if item.id == "remote-desktop" && mode != .add && mode != .primary {
+                if (item.id == "remote-desktop" || item.id == Tool.remotePreviewID) && mode != .add && mode != .primary {
                     HStack(spacing: 12) {
                         Image(systemName: item.icon)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name)
-                            Text("在系统浏览器打开")
+                            Text(item.id == Tool.remotePreviewID ? "App 内离线示例" : "在系统浏览器打开")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        Image(systemName: "arrow.up.right")
+                        Image(systemName: item.id == Tool.remotePreviewID ? "chevron.right" : "arrow.up.right")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)

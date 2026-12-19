@@ -1,0 +1,35 @@
+import Foundation
+
+@main
+struct SLRemotePreviewModelCheck {
+    static func close(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a-b) < 0.00001 }
+
+    static func main() {
+        let fitted = SLRemotePreviewViewport()
+        for area in [CGSize(width: 361, height: 432), CGSize(width: 343, height: 341),
+                     CGSize(width: 578, height: 308)] {
+            let initial = fitted.frame(in: area)
+            precondition(close(initial.midX, area.width / 2) && close(initial.midY, area.height / 2))
+            precondition(initial.width <= area.width + 1e-6 && initial.height <= area.height + 1e-6)
+            precondition(close(initial.width / initial.height, 1.6))
+
+            let anchor = CGPoint(x: area.width * 0.45, y: area.height * 0.52)
+            let closeUp = fitted.scaled(to: 3.2, at: anchor, in: area)
+            let result = closeUp.frame(in: area)
+            let projectedX = result.minX + (anchor.x - initial.minX) / initial.width * result.width
+            let projectedY = result.minY + (anchor.y - initial.minY) / initial.height * result.height
+            precondition(close(projectedX, anchor.x) && close(projectedY, anchor.y))
+
+            let shoved = closeUp.panned(by: CGSize(width: -100_000, height: 100_000), in: area)
+            let panned = shoved.frame(in: area)
+            precondition(close(panned.maxX, area.width) && close(panned.minY, 0))
+            precondition(fitted.frame(in: area) == initial)
+            precondition(fitted.scaled(to: 90, at: anchor, in: area).zoom == 5)
+            precondition(closeUp.scaled(to: 0, at: anchor, in: area) == fitted)
+            precondition(closeUp.scaled(to: .nan, at: anchor, in: area) == closeUp)
+        }
+        precondition(fitted.frame(in: .zero) == .zero)
+        precondition(fitted.panned(by: .zero, in: .zero) == fitted)
+        print("SL_REMOTE_PREVIEW_MODEL_PASS fit/anchor/pan/limits/portrait/landscape")
+    }
+}

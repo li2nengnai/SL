@@ -15,9 +15,11 @@ struct Tool: Identifiable, Codable, Equatable {
     static func study(_ path: String, _ title: String, _ glyph: String) -> Tool {
         Tool(id: path, name: title, icon: glyph, kind: .study, value: path)
     }
+    static let remotePreviewID = "remote-desktop-preview"
     static let builtins: [Tool] = [
         Tool(id: "new", name: "随手记", icon: "square.and.pencil", kind: .compose),
         Tool(id: "graph", name: "函数实验室", icon: "waveform.path.ecg", kind: .graph),
+        Tool(id: remotePreviewID, name: "电脑画面预览", icon: "rectangle.dashed", kind: .link),
         Tool(id: "remote-desktop", name: "远程电脑", icon: "display", kind: .link),
         .study("/practice", "刷题", "pencil.line"),
         .study("/flashcards", "背卡", "rectangle.stack"),

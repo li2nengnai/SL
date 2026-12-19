@@ -34,6 +34,31 @@ final class SLExperienceUITests: XCTestCase {
     }
 
     @MainActor
+    func testRemotePreviewStaysInSLAndResetsItsOfflineCanvas() {
+        continueAfterFailure = false
+        let app = open(fixture: UUID())
+        visible(app, "library").tap()
+        let offline = visible(app, "tool-remote-desktop-preview")
+        let external = visible(app, "tool-remote-desktop")
+        XCTAssertNotEqual(offline.identifier, external.identifier)
+        offline.tap()
+        XCTAssertTrue(app.navigationBars["电脑画面预览"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["离线示例"].exists)
+        XCTAssertTrue(app.staticTexts["这不是你的电脑。预览不会连接设备，也不会发送操作。"].exists)
+
+        let canvas = visible(app, "sl-remote-preview-canvas")
+        XCTAssertEqual(canvas.value as? String, "100%")
+        app.buttons["sl-remote-preview-plus"].tap()
+        XCTAssertTrue(app.buttons["sl-remote-preview-minus"].isEnabled)
+        XCTAssertEqual(canvas.value as? String, "130%")
+        app.buttons["sl-remote-preview-fit"].tap()
+        XCTAssertEqual(canvas.value as? String, "100%")
+        app.buttons["sl-remote-preview-close"].tap()
+        XCTAssertFalse(app.navigationBars["电脑画面预览"].exists)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
     func testAllStudyPagesHaveLiveLayoutEntry() {
         let fixture = UUID()
         let paths = ["/", "/practice", "/flashcards", "/mock-exam", "/history",
