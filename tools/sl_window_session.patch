@@ -1,0 +1,70 @@
+--- a/sl_remote_daemon.py
++++ b/sl_remote_daemon.py
+@@ -42,3 +42,5 @@
+
++WORK_TOOLS = CREDS_DIR.parent / "SL-remote-window-input" / "tools"
+ sys.path.insert(0, str(WORK_TOOLS))
++from sl_window_input import WindowInput
+
+@@ -55,3 +57,3 @@
+ )
+-from sl_remote import Desktop, KEYS, type_text
++from sl_remote import Desktop, KEYS
+ from sl_window_picker import available_windows
+@@ -116,8 +118,4 @@
+             return ("shortcut", key)
+-        case ["key", str(key)] if key in EXTRA_KEYS:
++        case ["key", str(key)] if key in EXTRA_KEYS and key != "Enter":
+             return ("key", key)
+-        case ["text", str(text)] if 0 < len(text) <= 512:
+-            # Reject ASCII control chars except newline/tab
+-            if all(ord(ch) >= 32 or ch in ("\n", "\t") for ch in text):
+-                return ("text", text)
+     raise ValueError("unsupported message")
+@@ -181,12 +179,2 @@
+         win32api.keybd_event(vk, 0, 2)
+-    elif op == "text":
+-        text = event[1]
+-        parts = text.split("\n")
+-        for idx, part in enumerate(parts):
+-            if part:
+-                type_text(part)
+-            if idx + 1 < len(parts):
+-                vk = EXTRA_KEYS["Enter"]
+-                win32api.keybd_event(vk, 0, 0)
+-                win32api.keybd_event(vk, 0, 2)
+
+@@ -478,5 +466,10 @@
+             switch_requested = False
++            editor = None
++
++            def authorized():
++                return (self.active_ws is ws and not switch_requested and not ws.closed
++                        and not transport.is_closing() and desktop_unlocked())
+
+             async def reader():
+-                nonlocal switch_requested
++                nonlocal switch_requested, editor
+                 async for msg in ws:
+@@ -488,2 +481,14 @@
+                     try:
++                        request = json.loads(msg.data)
++                        if request == ["editor"]:
++                            editor = WindowInput(target, authorized)
++                            await ws.send_json(editor.poll(force=True))
++                            continue
++                        if editor and isinstance(request, list) and request[:1] in (["fill"], ["submit"]):
++                            if not authorized():
++                                break
++                            reply = editor.perform(request)
++                            if reply and authorized():
++                                await ws.send_json(reply)
++                            continue
+                         ev = parse_control_message(msg.data)
+@@ -510,2 +515,6 @@
+                         break
++                    if editor:
++                        change = editor.poll()
++                        if change:
++                            await ws.send_json(change)
+                     await asyncio.wait_for(ws.send_bytes(frame), 4)

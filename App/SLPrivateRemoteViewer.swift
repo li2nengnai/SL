@@ -8,8 +8,14 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
+private struct EditorReply: Decodable, Sendable {
+    let editor: String
+    let receipt: String
+    let result: String
+}
+
 private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
-    enum Event: Sendable { case connected, catalog([SLWindowTarget]), frame(CGImage), ended(String) }
+    enum Event: Sendable { case connected, catalog([SLWindowTarget]), frame(CGImage), editor(EditorReply), ended(String) }
 
     private static let maxBytes = 512 * 1024
     private static let ack = Data("[\"ack\"]".utf8)
@@ -93,6 +99,12 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
                   let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition)
                     as? NWProtocolWebSocket.Metadata, let data
             else { self.finish("画面传输已结束。"); return }
+            if self.windows, meta.opcode == .text, data.count <= 256,
+               let reply = try? JSONDecoder().decode(EditorReply.self, from: data) {
+                if !catalog { self.callback(.editor(reply)) }
+                self.receive(catalog: catalog)
+                return
+            }
             self.lastFrame = .now()
             if catalog {
                 guard meta.opcode == .text, let rows = SLWindowTarget.catalog(data) else {
@@ -134,11 +146,13 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
 
     func sendControl(_ payload: Data) {
         queue.async { [weak self] in
-            guard let self, self.connected, !self.ended, !self.waitingForChoice else { return }
+            guard let self, self.connected, !self.ended, !self.waitingForChoice, !self.listOnNextAck else { return }
             let meta = NWProtocolWebSocket.Metadata(opcode: .text)
             let context = NWConnection.ContentContext(identifier: "control-event", metadata: [meta])
             self.connection.send(content: payload, contentContext: context, isComplete: true,
-                                 completion: .contentProcessed { _ in })
+                                 completion: .contentProcessed { [weak self] error in
+                                     if error != nil { self?.finish("电脑连接中断。") }
+                                 })
         }
     }
 
@@ -190,6 +204,11 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     @Published private(set) var target: SLWindowTarget?
     @Published private(set) var sessionKind: SessionKind = .none
     @Published private(set) var inlineError: String?
+    @Published private(set) var inputHint = ""
+    @Published private(set) var filledText: String?
+    @Published private(set) var editor = ""
+    private var pending: (ticket: String, text: String?)?
+    private var lastImage = DispatchTime.now()
     private var generation: UUID?
     private var socket: SLPrivateRemoteViewerSocket?
 
@@ -211,9 +230,12 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
                 case .catalog(let rows):
                     self.choices = rows
                     self.status = "选择窗口"
+                case .editor(let reply):
+                    if self.target != nil { self.received(reply) }
                 case .frame(let frame):
                     defer { self.socket?.displayed() }
                     if windows && self.target == nil { return }
+                    self.lastImage = .now()
                     self.frames.image = frame
                     if !self.hasFrame {
                         self.hasFrame = true
@@ -230,6 +252,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     }
 
     func choose(_ item: SLWindowTarget?) {
+        invalidateEditor()
         choices = nil
         frames.image = nil
         hasFrame = false
@@ -261,9 +284,64 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         sendControlPayload(["key", name])
     }
 
-    func sendText(_ text: String) {
-        guard !text.isEmpty, text.unicodeScalars.count <= 512 else { return }
-        sendControlPayload(["text", text])
+    func checkEditor() {
+        guard target != nil, pending == nil, editor.isEmpty else { return }
+        if inputHint.isEmpty { inputHint = "等待电脑确认输入框，请使用支持填入的电脑端" }
+        sendControlPayload(["editor"])
+    }
+
+    func invalidateEditor() {
+        inputHint = pending == nil ? "" : "结果未知，已保留草稿，请先核对电脑"
+        pending = nil
+        editor = ""
+        filledText = nil
+    }
+
+    func editWindow(_ draft: String, submit: Bool) {
+        guard running, hasFrame, target != nil, pending == nil, !editor.isEmpty,
+              !draft.isEmpty, draft.unicodeScalars.count <= 512,
+              submit == (filledText == draft) else { return }
+        guard DispatchTime.now() < lastImage + 2 else {
+            inputHint = "画面滞后，未操作。请核对电脑"
+            return
+        }
+        let ticket = editor
+        pending = (ticket, submit ? nil : draft)
+        editor = ""
+        inputHint = submit ? "等待电脑确认回车" : "正在核对填入内容"
+        let text = draft.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        sendControlPayload(submit ? ["submit", ticket] : ["fill", ticket, text])
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if self?.pending?.ticket == ticket { self?.invalidateEditor() }
+        }
+    }
+
+    private func received(_ reply: EditorReply) {
+        if reply.receipt.isEmpty {
+            guard pending == nil else { return }
+            filledText = nil
+            editor = reply.editor
+            inputHint = editor.isEmpty ? "请点选前台窗口的 Windows 原生文本框" : "填入只写文字，提交只按一次回车"
+            return
+        }
+        guard let request = pending, request.ticket == reply.receipt else { return }
+        pending = nil
+        editor = reply.editor
+        filledText = nil
+        switch reply.result {
+        case "filled" where !editor.isEmpty:
+            filledText = request.text
+            inputHint = "已读回核对。确认后点提交 ↵"
+        case "enter":
+            inputHint = "已投递一次回车，请查看应用是否提交"
+        case "singleLine":
+            inputHint = "单行框不支持换行，未填入"
+        case "changed":
+            inputHint = "焦点或内容已变，未执行。请核对电脑"
+        default:
+            inputHint = "结果未知，草稿已保留，请先核对电脑"
+        }
     }
 
     private func clampedUnit(_ value: Double) -> Double {
@@ -310,6 +388,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     }
 
     private func fail(_ reason: String) {
+        invalidateEditor()
         let kind = sessionKind
         generation = nil
         choices = nil
@@ -322,10 +401,11 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         sessionKind = kind
         let text = reason.isEmpty ? "连接已关闭，请重试。" : reason
         status = text
-        inlineError = text
+        inlineError = [text, inputHint].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     func disconnect(_ reason: String = "") {
+        invalidateEditor()
         generation = nil
         choices = nil
         target = nil

@@ -74,6 +74,7 @@ struct SLPrivateRemotePanel: View {
         }
         .onChange(of: scene) { _, phase in
             if phase == .active { loadPair() }
+            else { viewer.invalidateEditor() }
         }
         .sheet(isPresented: $windows, onDismiss: {
             if viewer.running && viewer.target == nil { viewer.disconnect("已断开") }
@@ -136,9 +137,6 @@ struct SLPrivateRemotePanel: View {
         }
         .onChange(of: viewer.hasFrame) { _, ready in
             if !ready { landscapeFullScreen = false }
-        }
-        .onChange(of: viewer.running) { _, running in
-            if !running { draft = "" }
         }
     }
 

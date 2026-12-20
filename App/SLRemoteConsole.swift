@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SLRemoteConsole: View {
     @ObservedObject var viewer: SLPrivateRemoteViewerModel
@@ -27,7 +28,7 @@ struct SLRemoteConsole: View {
     @State private var aperture = CGSize.zero
     @State private var mark: CGPoint?
     @State private var click = 0
-    @FocusState private var typing: Bool
+    @StateObject private var input = SLRemoteDraft.Focus()
 
     var body: some View {
         // Keep the inline viewport alive without a second renderer or hidden input targets.
@@ -69,6 +70,8 @@ struct SLRemoteConsole: View {
             if phase != .active {
                 wheelDistance = 0
                 if tool == .rightClick { tool = nil }
+            } else if tool == .keyboard {
+                viewer.checkEditor()
             }
         }
         .onChange(of: viewer.hasFrame) { _, ready in
@@ -183,36 +186,46 @@ struct SLRemoteConsole: View {
     private var keyboard: some View {
         VStack(spacing: 2) {
             HStack(spacing: 2) {
-                TextField("发到电脑", text: $draft)
-                    .textFieldStyle(.plain).focused($typing)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .padding(.horizontal, 12).frame(minHeight: 44)
+                SLRemoteDraft(draft: $draft, focus: input)
+                    .frame(minWidth: 68, maxWidth: .infinity)
+                    .frame(height: 44)
                     .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
-                    .onAppear { typing = true }
-                    .submitLabel(.send).onSubmit(sendDraft)
-                    .accessibilityIdentifier("sl-private-view-input")
-                shortcut("复制", "doc.on.doc", "copy") { viewer.sendKey("Ctrl+C") }
-                shortcut("粘贴", "doc.on.clipboard", "paste") { viewer.sendKey("Ctrl+V") }
-                shortcut("Win+R", nil, "run") {
-                    if viewer.target == nil { viewer.sendKey("Win+R") }
-                    else { confirmDesktop = true }
-                }
-                .alert("切到主屏幕并打开「运行」？", isPresented: $confirmDesktop) {
-                    Button("取消", role: .cancel) { typing = true }
-                    Button("查看主屏幕并打开", action: runOnDesktop)
-                } message: {
-                    Text("Win+R 会打开独立窗口。切换后将显示整个电脑桌面。")
+                    .onAppear {
+                        input.composing = false
+                        viewer.checkEditor()
+                    }
+                if viewer.target != nil {
+                    shortcut("填入", nil, "fill") { editWindow(submit: false) }
+                        .disabled(!canEdit || viewer.filledText == draft)
+                    shortcut("提交 ↵", nil, "submit") { editWindow(submit: true) }
+                        .disabled(!canEdit || viewer.filledText != draft)
+                    Menu {
+                        Button("复制") { viewer.sendKey("Ctrl+C") }
+                        Button("粘贴") { viewer.sendKey("Ctrl+V") }
+                        Button("Win+R") { confirmDesktop = true }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                    }.accessibilityLabel("电脑快捷键")
+                } else {
+                    shortcut("复制", "doc.on.doc", "copy") { viewer.sendKey("Ctrl+C") }
+                    shortcut("粘贴", "doc.on.clipboard", "paste") { viewer.sendKey("Ctrl+V") }
+                    shortcut("Win+R", nil, "run") { viewer.sendKey("Win+R") }
                 }
                 shortcut("收起键盘", "keyboard.chevron.compact.down", "hide-keyboard") {
-                    typing = false
+                    input.view?.resignFirstResponder()
                     if let beforeTyping { viewport = beforeTyping.view }
                     beforeTyping = nil
                     tool = nil
                 }
             }
-            if draft.unicodeScalars.count > 512 {
-                Text("每次最多发送 512 个字符，请分段发送。").font(.caption)
+            .alert("切到主屏幕并打开「运行」？", isPresented: $confirmDesktop) {
+                Button("取消", role: .cancel) { input.view?.becomeFirstResponder() }
+                Button("查看主屏幕并打开", action: runOnDesktop)
+            } message: {
+                Text("Win+R 会打开独立窗口。切换后将显示整个电脑桌面。")
             }
+            Text(inputHint).font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("sl-private-view-input-status")
         }.padding(.horizontal, fullscreen ? 8 : 0)
     }
 
@@ -230,11 +243,22 @@ struct SLRemoteConsole: View {
         .accessibilityIdentifier("sl-private-view-" + id)
     }
 
-    private func sendDraft() {
-        guard !draft.isEmpty, draft.unicodeScalars.count <= 512 else { return }
-        viewer.sendText(draft)
-        draft = ""
-        typing = true
+    private var inputHint: String {
+        if input.composing { return "请先选定输入法候选字" }
+        if draft.unicodeScalars.count > 512 { return "最多填入 512 个字符，请分段输入" }
+        if viewer.target == nil { return "主屏幕仅保留草稿，请选择单个窗口再填入" }
+        return viewer.inputHint
+    }
+
+    private var canEdit: Bool {
+        controlEnabled && scene == .active && !input.composing && !draft.isEmpty &&
+            draft.unicodeScalars.count <= 512 && !viewer.editor.isEmpty
+    }
+
+    private func editWindow(submit: Bool) {
+        guard canEdit, let view = input.view, view.isFirstResponder,
+              view.markedTextRange == nil, view.text == draft else { return }
+        viewer.editWindow(draft, submit: submit)
     }
 
     private var canvas: some View {
@@ -359,6 +383,54 @@ struct SLRemoteConsole: View {
         }
         return viewport
     }
+}
+
+/// Return edits the local draft. Only the two explicit actions can reach the PC.
+private struct SLRemoteDraft: UIViewRepresentable {
+    @Binding var draft: String
+    let focus: Focus
+
+    @MainActor final class Focus: NSObject, ObservableObject, UITextViewDelegate {
+        weak var view: UITextView?
+        @Published var composing = false
+        var draft: Binding<String>?
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard textView === view else { return }
+            composing = textView.markedTextRange != nil
+            if !composing { draft?.wrappedValue = textView.text }
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            if textView === view && (composing || textView.markedTextRange != nil) {
+                textViewDidChange(textView)
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.text = draft
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 10, left: 5, bottom: 8, right: 5)
+        view.autocapitalizationType = .none
+        view.autocorrectionType = .no
+        view.accessibilityIdentifier = "sl-private-view-input"
+        view.accessibilityLabel = "手机草稿，回车换行"
+        focus.view = view
+        focus.draft = $draft
+        view.delegate = focus
+        DispatchQueue.main.async { [weak view] in
+            guard let view else { return }
+            view.becomeFirstResponder()
+            view.selectedRange = NSRange(location: view.text.utf16.count, length: 0)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {}
 }
 
 /// Frame changes should never recompute the keyboard, controls or navigation.
