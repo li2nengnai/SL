@@ -108,7 +108,8 @@ struct Space: Codable, Identifiable, Equatable {
 struct Library: Codable {
     var spaces: [Space] = [
         Space(id: "personal", name: "日常", icon: "sun.horizon", pins: [
-            Pin(id: "learn", x: 0, y: 0), Pin(id: "make", x: 0.54, y: 0)
+            Pin(id: "learn", x: 0, y: 0), Pin(id: "make", x: 0.54, y: 0),
+            Pin(id: Tool.remoteDesktopID, x: 0, y: 0.16)
         ]),
         Space(id: "learn", name: "学习", icon: "book", primary: "/practice", pins: [
             Pin(id: "/flashcards", x: 0, y: 0), Pin(id: "/mock-exam", x: 0.54, y: 0),

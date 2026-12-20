@@ -42,6 +42,16 @@ extension Learning {
         try restore(backup)
         var home = Library()
         let originalSpaces = home.spaces
+        let remoteID = Tool.remoteDesktopID
+        precondition(home.active.id == "personal" && home.active.pins.filter { $0.id == remoteID }.count == 1)
+        precondition(home.spaces.dropFirst().allSatisfy { space in !space.pins.contains { $0.id == remoteID } })
+        let area = CGSize(width: 351, height: 460)
+        precondition(!home.addPin(Tool.remoteDesktop, in: area))
+        var old = home
+        old.active.pins.removeAll { $0.id == remoteID }
+        old.active.pins[0].y = 0.42
+        let restoredLayout = try Library.restored(from: JSONEncoder().encode(old))
+        precondition(restoredLayout.spaces == old.spaces && restoredLayout.tool(remoteID) != nil)
         home.active.pins.append(Pin(id: "graph", x: 0, y: 0.65))
         home.active.primary = "graph"
         home.active.recent = ["graph"]
@@ -53,7 +63,6 @@ extension Learning {
         let desk = Space(name:"试验")
         home.spaces.append(desk)
         home.current = desk.id
-        let area = CGSize(width: 351, height: 460)
         let practice = home.tool("/practice")!
         precondition(home.addPin(practice, in: area))
         precondition(!home.addPin(practice, in: area))
