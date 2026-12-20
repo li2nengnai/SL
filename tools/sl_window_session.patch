@@ -6,11 +6,13 @@
  sys.path.insert(0, str(WORK_TOOLS))
 +from sl_window_input import WindowInput
 
-@@ -55,3 +57,3 @@
+@@ -55,4 +57,4 @@
  )
 -from sl_remote import Desktop, KEYS, type_text
+-from sl_window_picker import available_windows
 +from sl_remote import Desktop, KEYS
- from sl_window_picker import available_windows
++from sl_window_picker import WindowStream, available_windows
+
 @@ -116,8 +118,4 @@
              return ("shortcut", key)
 -        case ["key", str(key)] if key in EXTRA_KEYS:
@@ -34,9 +36,11 @@
 -                win32api.keybd_event(vk, 0, 0)
 -                win32api.keybd_event(vk, 0, 2)
 
-@@ -478,5 +466,10 @@
+@@ -478,5 +466,12 @@
              switch_requested = False
 +            editor = None
++            stream = WindowStream(target)
++            wake = asyncio.Event()
 +
 +            def authorized():
 +                return (self.active_ws is ws and not switch_requested and not ws.closed
@@ -46,7 +50,7 @@
 -                nonlocal switch_requested
 +                nonlocal switch_requested, editor
                  async for msg in ws:
-@@ -488,2 +481,14 @@
+@@ -488,2 +483,15 @@
                      try:
 +                        request = json.loads(msg.data)
 +                        if request == ["editor"]:
@@ -57,14 +61,39 @@
 +                            if not authorized():
 +                                break
 +                            reply = editor.perform(request)
++                            wake.set()
 +                            if reply and authorized():
 +                                await ws.send_json(reply)
 +                            continue
                          ev = parse_control_message(msg.data)
-@@ -510,2 +515,6 @@
+@@ -495,2 +503,3 @@
+                         await asyncio.to_thread(apply_control_event, ev, target)
++                        wake.set()
+
+@@ -503,3 +512,4 @@
+                     try:
+-                        frame = await asyncio.wait_for(asyncio.to_thread(target.frame), 3)
++                        wake.clear()
++                        frame = await asyncio.wait_for(asyncio.to_thread(stream.frame), 3)
+                     except Exception:
+@@ -508,2 +518,13 @@
                          break
 +                    if editor:
 +                        change = editor.poll()
 +                        if change:
 +                            await ws.send_json(change)
++                    if frame is None:
++                        ack_event.set()
++                        try:
++                            await asyncio.wait_for(wake.wait(), .035)
++                        except TimeoutError:
++                            pass
++                        continue
+                     if not (4 <= len(frame) <= MAX_FRAME and frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9")):
+@@ -511,4 +532,5 @@
                      await asyncio.wait_for(ws.send_bytes(frame), 4)
+-                    await asyncio.sleep(FRAME_PAUSE)
++                    if not wake.is_set():
++                        await asyncio.sleep(.008)
+
+             r_task = asyncio.create_task(reader())

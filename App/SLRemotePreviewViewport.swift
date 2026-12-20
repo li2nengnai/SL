@@ -33,8 +33,13 @@ struct SLRemotePreviewViewport: Equatable {
     func forKeyboard(from original: CGSize, to area: CGSize, source: CGSize, focus: CGPoint?) -> Self {
         let fit = Self().frame(in: area, source: source)
         let previous = frame(in: original, source: source)
-        guard fit.width > 0, previous.width > fit.width * zoom else { return self }
-        let adjusted = Self(zoom: min(Self.maximum, previous.width / fit.width), center: focus ?? center)
+        guard fit.width > 0 else { return self }
+        // In portrait, bring the tapped editor up to a readable size without losing manual zoom.
+        let readingWidth = original.height > original.width && focus != nil
+            ? min(source.width * 0.55, original.width * 2.4) : 0
+        let width = max(previous.width, readingWidth)
+        guard width > fit.width * zoom else { return self }
+        let adjusted = Self(zoom: min(Self.maximum, width / fit.width), center: focus ?? center)
         return adjusted.panned(by: .zero, in: area, source: source)
     }
 

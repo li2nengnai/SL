@@ -18,6 +18,7 @@ def cross_process(window, pipe):
     pipe.send(reply["result"])
 
 
+@unittest.skipUnless(__name__ == "__main__", "Run directly in an interactive Windows session")
 class WindowInputTest(unittest.TestCase):
     @classmethod
     def setUpClass(self):
@@ -36,7 +37,8 @@ class WindowInputTest(unittest.TestCase):
             return gui.CallWindowProc(original, h, msg, w, l)
         original = gui.SetWindowLong(self.edit, key.GWL_WNDPROC, observe)
         gui.ShowWindow(self.root, key.SW_SHOW)
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 300
+        gui.SetWindowPos(self.root, key.HWND_TOPMOST, 30, 35, 600, 260, key.SWP_NOACTIVATE)
         while gui.GetForegroundWindow() != self.root:
             gui.PumpWaitingMessages()
             if time.monotonic() >= deadline:

@@ -5,6 +5,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 import secrets
+import time
 
 from aiohttp import WSMsgType
 import cv2
@@ -46,6 +47,9 @@ class Window:
             ctypes.windll.user32.ShowWindowAsync(wintypes.HWND(self.handle), win32con.SW_RESTORE)
 
     def frame(self):
+        return _encode(self.pixels(), still=True)
+
+    def pixels(self):
         info = self.describe()
         if not info or info["minimized"]:
             raise OSError("Window unavailable")
@@ -70,16 +74,50 @@ class Window:
             dc.DeleteDC()
             if bitmap.GetHandle():
                 win32gui.DeleteObject(bitmap.GetHandle())
-        if not self.describe() or not pixels[:, :, :3].any():
+        if not self.describe() or not (np.bitwise_or.reduce(pixels.view(np.uint32).ravel()) & 0xffffff):
             raise OSError("Window closed or protected")
-        ratio = min(1, 1440 / max(w, height), (1_440_000 / (w * height)) ** 0.5)
+        ratio = min(1, 1600 / max(w, height), (1_440_000 / (w * height)) ** 0.5)
         if ratio < 1:
             pixels = cv2.resize(pixels, (max(1, int(w * ratio)), max(1, int(height * ratio))))
-        for quality in (76, 54, 36):
-            ok, encoded = cv2.imencode(".jpg", pixels, [cv2.IMWRITE_JPEG_QUALITY, quality])
-            if ok and encoded.size <= MAX_FRAME:
-                return encoded.tobytes()
-        raise OSError("Image too large")
+        return pixels
+
+
+def _encode(pixels, still):
+    moving = (76, 54, 36) if max(pixels.shape[:2]) <= 1440 else (52, 36)
+    for quality in ((90, 76, 54, 36) if still else moving):
+        options = [cv2.IMWRITE_JPEG_QUALITY, quality]
+        if quality == 90 and hasattr(cv2, "IMWRITE_JPEG_SAMPLING_FACTOR_444"):
+            options.extend([cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
+        ok, encoded = cv2.imencode(".jpg", pixels, options)
+        if ok and encoded.size <= MAX_FRAME:
+            return encoded.tobytes()
+    raise OSError("Image too large")
+
+
+class WindowStream:
+    """One selected source, one outstanding JPEG, one refinement after motion stops."""
+    def __init__(self, window):
+        self.window = window
+        self.previous = None
+        self.still = None
+
+    def frame(self):
+        pixels = self.window.pixels()
+        now = time.monotonic()
+        if (self.previous is None or self.previous.shape != pixels.shape
+                or cv2.norm(pixels, self.previous, cv2.NORM_INF) != 0):
+            self.previous = pixels
+            self.changed = now
+            self.still = None
+            return _encode(pixels, still=False)
+        if self.still is None and now - self.changed >= .12:
+            self.still = _encode(pixels, still=True)
+            self.sent = now
+            return self.still
+        if self.still is not None and now - self.sent >= 1:
+            self.sent = now
+            return self.still
+        return None
 
 
 def available_windows():

@@ -51,6 +51,14 @@ struct SLRemotePreviewModelCheck {
         let hit = keyboard.remotePoint(target, in: typing, source: source)!
         precondition(close(hit.x, focus.x) && close(hit.y, focus.y))
         precondition(fitted.forKeyboard(from: full, to: full, source: source, focus: focus) == fitted)
+        let portrait = CGSize(width: 361, height: 510)
+        let editing = CGSize(width: 361, height: 210)
+        let reading = fitted.forKeyboard(from: portrait, to: editing, source: source, focus: focus)
+        precondition(close(reading.zoom, 2.4))
+        let visible = reading.frame(in: editing, source: source)
+        precondition(CGRect(origin: .zero, size: editing).contains(
+            CGPoint(x: visible.minX + focus.x * visible.width, y: visible.minY + focus.y * visible.height)))
+        precondition(fitted.forKeyboard(from: portrait, to: editing, source: source, focus: nil) == fitted)
         precondition(fitted.panned(by: .zero, in: .zero) == fitted)
         print("SL_REMOTE_PREVIEW_MODEL_PASS fit/anchor/pan/limits/portrait/landscape")
     }

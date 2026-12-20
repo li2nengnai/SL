@@ -28,7 +28,7 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
     private var pendingFrame = false
     private let windows: Bool
     private var waitingForChoice = false
-    private var listOnNextAck = false
+    private var requestingList = false
     private var started = DispatchTime.now()
     private var lastFrame = DispatchTime.now()
 
@@ -101,16 +101,22 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
             else { self.finish("画面传输已结束。"); return }
             if self.windows, meta.opcode == .text, data.count <= 256,
                let reply = try? JSONDecoder().decode(EditorReply.self, from: data) {
-                if !catalog { self.callback(.editor(reply)) }
+                if !catalog && !self.requestingList { self.callback(.editor(reply)) }
                 self.receive(catalog: catalog)
                 return
             }
             self.lastFrame = .now()
-            if catalog {
+            if self.requestingList && meta.opcode == .binary {
+                // A last JPEG may already have been in transit when we requested the list.
+                self.receive(catalog: true)
+                return
+            }
+            if catalog || self.requestingList {
                 guard meta.opcode == .text, let rows = SLWindowTarget.catalog(data) else {
                     self.finish("无法读取电脑窗口列表。"); return
                 }
                 self.waitingForChoice = true
+                self.requestingList = false
                 self.callback(.catalog(rows))
                 return
             }
@@ -128,8 +134,9 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
                 self.waitingForChoice = false
                 self.lastFrame = .now()
                 self.send(Data((target?.id ?? "windows").utf8), catalog: target == nil)
-            } else if target == nil {
-                self.listOnNextAck = true
+            } else if target == nil && !self.requestingList {
+                self.requestingList = true
+                self.writeControl(Data("windows".utf8))
             }
         }
     }
@@ -138,22 +145,25 @@ private final class SLPrivateRemoteViewerSocket: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, self.connected, !self.ended, self.pendingFrame else { return }
             self.pendingFrame = false
-            let list = self.listOnNextAck
-            self.listOnNextAck = false
-            self.send(list ? Data("windows".utf8) : Self.ack, catalog: list)
+            if self.requestingList { self.receive(catalog: true) }
+            else { self.send(Self.ack, catalog: false) }
         }
     }
 
     func sendControl(_ payload: Data) {
         queue.async { [weak self] in
-            guard let self, self.connected, !self.ended, !self.waitingForChoice, !self.listOnNextAck else { return }
-            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-            let context = NWConnection.ContentContext(identifier: "control-event", metadata: [meta])
-            self.connection.send(content: payload, contentContext: context, isComplete: true,
-                                 completion: .contentProcessed { [weak self] error in
-                                     if error != nil { self?.finish("电脑连接中断。") }
-                                 })
+            guard let self, self.connected, !self.ended, !self.waitingForChoice, !self.requestingList else { return }
+            self.writeControl(payload)
         }
+    }
+
+    private func writeControl(_ payload: Data) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "control-event", metadata: [meta])
+        connection.send(content: payload, contentContext: context, isComplete: true,
+                        completion: .contentProcessed { [weak self] error in
+                            if error != nil { self?.finish("电脑连接中断。") }
+                        })
     }
 
     private func send(_ data: Data, catalog: Bool) {
