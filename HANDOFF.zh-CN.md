@@ -1,6 +1,12 @@
 # SL 项目交接提示词
 
-## 最新接手点 · Build 26 已发送，待本人真机验收
+## 最新接手点 · Build 31 后的本地远程候选
+
+请壁炉从本机 `E:\AI\AI_Storage\01_Projects\跨Agent\SL\.local\SL-remote-window-input` 接续，分支 `codex/sl-remote-window-input`。基线 4e432eb，桌面旧包内为 1.0.0 Build 31。输入 318defb，画面 e80f387，新安装日常默认卡片 2c2f58e，异常提示 2e0d6e2。本轮只在本地提交，未推送、打包、发版或更新正在运行的服务。不要把旧包当成验收结果。
+
+先读[本轮联调与验证](DEVELOPMENT.zh-CN.md#本轮联调与验证)。需要新原生包和配套的 Windows 端。确认免费且获得后续构建授权后，由壁炉按下方原有流程做私有候选构建、模拟器验证、验包并按版本命名留到 Windows 桌面。本次没有手机传送或服务部署授权。不要动 main、常驻服务、私网、配对或个人数据。
+
+## 历史接手点 · Build 26 已发送，待本人真机验收
 
 工作树 `.local/SL-space-polish`，分支 `antigravity/sl-remote-inline-polish`。远程改动 `455159c`，构建提交 `1e8198a`，[私有构建 50519660876](https://github.com/li2nengnai/SL/actions/runs/50519660876)。App 和 Widget 均为 1.0.0 Build 26，模拟器 18/18。已通过 Taildrop 传送 `SL-Build26-v1.0.0-远程界面优化-20261220-0205.ipa`，手机收件、签装和真机结果待确认。尚未合入 main。保留 Build 25 和原 18756 配对与常驻服务。
 
