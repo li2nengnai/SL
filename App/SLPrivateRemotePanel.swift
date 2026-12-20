@@ -66,6 +66,10 @@ struct SLPrivateRemotePanel: View {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("sl-private-view-message")
             }
+            if viewer.uncertainInput && !viewer.hasFrame {
+                Text("上次操作结果未知，手机草稿已保留。请先核对电脑。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
         .interactiveDismissDisabled(viewer.running && !windows)
         .task { loadPair() }

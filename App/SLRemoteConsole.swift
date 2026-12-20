@@ -245,8 +245,10 @@ struct SLRemoteConsole: View {
 
     private var inputHint: String {
         if input.composing { return "请先选定输入法候选字" }
+        if viewer.uncertainInput { return "上次结果未知，草稿已保留，请先核对电脑" }
         if draft.unicodeScalars.count > 512 { return "最多填入 512 个字符，请分段输入" }
         if viewer.target == nil { return "主屏幕仅保留草稿，请选择单个窗口再填入" }
+        if let filled = viewer.filledText, draft != filled { return "草稿已改动。再次填入会在电脑光标处插入" }
         return viewer.inputHint
     }
 

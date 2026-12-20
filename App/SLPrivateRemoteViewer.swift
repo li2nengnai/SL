@@ -215,6 +215,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     @Published private(set) var sessionKind: SessionKind = .none
     @Published private(set) var inlineError: String?
     @Published private(set) var inputHint = ""
+    @Published private(set) var uncertainInput = false
     @Published private(set) var filledText: String?
     @Published private(set) var editor = ""
     private var pending: (ticket: String, text: String?)?
@@ -301,7 +302,8 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
     }
 
     func invalidateEditor() {
-        inputHint = pending == nil ? "" : "结果未知，已保留草稿，请先核对电脑"
+        if pending != nil { uncertainInput = true }
+        inputHint = ""
         pending = nil
         editor = ""
         filledText = nil
@@ -316,6 +318,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
             return
         }
         let ticket = editor
+        uncertainInput = false
         pending = (ticket, submit ? nil : draft)
         editor = ""
         inputHint = submit ? "等待电脑确认回车" : "正在核对填入内容"
@@ -350,7 +353,8 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         case "changed":
             inputHint = "焦点或内容已变，未执行。请核对电脑"
         default:
-            inputHint = "结果未知，草稿已保留，请先核对电脑"
+            uncertainInput = true
+            inputHint = ""
         }
     }
 
@@ -411,7 +415,7 @@ final class SLPrivateRemoteViewerModel: ObservableObject {
         sessionKind = kind
         let text = reason.isEmpty ? "连接已关闭，请重试。" : reason
         status = text
-        inlineError = [text, inputHint].filter { !$0.isEmpty }.joined(separator: "\n")
+        inlineError = text
     }
 
     func disconnect(_ reason: String = "") {
