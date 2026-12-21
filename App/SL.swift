@@ -32,6 +32,7 @@ struct Home: View {
     @State private var study: Tool?
     @State private var editing = false
     @State private var graph = false
+    @State private var remote = false
     @State private var drag: String?
     @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
@@ -51,7 +52,7 @@ struct Home: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background {
-            Sky(active: page == nil && editor == nil && study == nil && !graph && !editing,
+            Sky(active: page == nil && editor == nil && study == nil && !graph && !remote && !editing,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -72,6 +73,7 @@ struct Home: View {
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $graph) { GraphLab() }
+        .fullScreenCover(isPresented: $remote) { RemoteView() }
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
         }
@@ -305,6 +307,9 @@ struct Home: View {
         case .graph:
             desk.data.touch(item.id)
             graph = true
+        case .remote:
+            desk.data.touch(item.id)
+            remote = true
         case .counter:
             var next = item
             next.value = String((Int(item.value) ?? 0) + 1)

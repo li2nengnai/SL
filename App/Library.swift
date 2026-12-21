@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Kind: String, Codable {
-    case study, compose, memo, link, shortcut, clock, countdown, counter, space, graph, photo
+    case study, compose, memo, link, shortcut, clock, countdown, counter, space, graph, photo, remote
 }
 
 struct Tool: Identifiable, Codable, Equatable {
@@ -18,6 +18,7 @@ struct Tool: Identifiable, Codable, Equatable {
     static let builtins: [Tool] = [
         Tool(id: "new", name: "随手记", icon: "square.and.pencil", kind: .compose),
         Tool(id: "graph", name: "函数实验室", icon: "waveform.path.ecg", kind: .graph),
+        Tool(id: "remote", name: "远程电脑", icon: "display", kind: .remote),
         .study("/practice", "刷题", "pencil.line"),
         .study("/flashcards", "背卡", "rectangle.stack"),
         .study("/mock-exam", "模考", "timer"),

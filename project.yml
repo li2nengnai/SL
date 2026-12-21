@@ -40,6 +40,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "仅在你主动连接本地设备或同步学习资料时访问局域网。"
+        INFOPLIST_KEY_NSCameraUsageDescription: "仅在你主动扫描电脑端一次性二维码时使用相机。"
         SUPPORTS_MACCATALYST: NO
   SLUITests:
     type: bundle.ui-testing
