@@ -581,7 +581,7 @@ struct RemoteView: View {
                             .contentShape(Rectangle())
                             .slGlass(in: Capsule(), style: .remote, interactive: true)
                     }
-                    .buttonStyle(SoftPress())
+                    .buttonStyle(SoftPress(fade: false))
                     Spacer()
                 }
                 .padding(.horizontal, 16)
@@ -777,7 +777,7 @@ struct RemoteView: View {
                 .foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
                 .padding(.horizontal, 10)
                 .frame(minHeight: expanded ? 48 : 54)
-                .slGlass(in: Capsule(), style: .remote, interactive: true)
+                .slGlass(in: Capsule(), style: .remote, interactive: false)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)

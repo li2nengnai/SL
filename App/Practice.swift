@@ -142,9 +142,12 @@ struct Practice: View {
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of:q.id) { _,_ in graded = nil; added = false; proxy.scrollTo("top",anchor:.top) }
                 .safeAreaInset(edge:.bottom) {
-                    SLGlassGroup(spacing: 12) {
-                        HStack(spacing:16) {
-                            Button { move(-1) } label: { Image(systemName:"chevron.left").frame(width:44,height:48) }.disabled(index == 0).accessibilityLabel("上一题")
+                    SLGlassGroup(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button { move(-1) } label: {
+                                Image(systemName:"chevron.left").frame(width:48,height:48)
+                                    .slGlass(in: Circle(), style: .home, interactive: true)
+                            }.buttonStyle(SoftPress(fade: false)).disabled(index == 0).accessibilityLabel("上一题")
                             if graded == nil {
                                 MainButton(title:"提交作答",icon:"checkmark") {
                                     guard let result = model.grade(q,answer.wrappedValue) else { return }
@@ -155,10 +158,11 @@ struct Practice: View {
                             } else {
                                 MainButton(title:index+1 == questions.count ? "从头练习" : "下一题",icon:"arrow.right") { move(index+1 == questions.count ? -index : 1) }
                             }
-                            Button { move(1) } label: { Image(systemName:"chevron.right").frame(width:44,height:48) }.disabled(index+1 == questions.count).accessibilityLabel("下一题")
+                            Button { move(1) } label: {
+                                Image(systemName:"chevron.right").frame(width:48,height:48)
+                                    .slGlass(in: Circle(), style: .home, interactive: true)
+                            }.buttonStyle(SoftPress(fade: false)).disabled(index+1 == questions.count).accessibilityLabel("下一题")
                         }
-                        .padding(.horizontal,14).padding(.vertical,8)
-                        .slGlass(in: Capsule(), style: .home, interactive: true)
                     }
                     .padding(.horizontal,16).padding(.bottom,6)
                 }

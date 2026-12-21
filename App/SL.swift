@@ -126,15 +126,16 @@ struct Home: View {
                 }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
                 Spacer(minLength: 8)
                 SLGlassGroup(spacing: 8) {
-                    HStack(spacing: 2) {
+                    HStack(spacing: 8) {
                         Button { page = .recent } label: {
                             Image(systemName: "clock.arrow.circlepath").frame(width: 44, height: 44)
-                        }.accessibilityLabel("最近")
+                                .slGlass(in: Circle(), style: .home, interactive: true)
+                        }.buttonStyle(SoftPress(fade: false)).accessibilityLabel("最近")
                         Button { page = .options } label: {
                             Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
-                        }.accessibilityLabel("空间设置").accessibilityIdentifier("options")
+                                .slGlass(in: Circle(), style: .home, interactive: true)
+                        }.buttonStyle(SoftPress(fade: false)).accessibilityLabel("空间设置").accessibilityIdentifier("options")
                     }
-                    .slGlass(in: Capsule(), style: .home, interactive: true)
                 }
             }
         }
@@ -257,7 +258,7 @@ struct Home: View {
                             Image(systemName: "chevron.right").font(.caption2.bold())
                         }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
                             .slGlass(in: Capsule(), style: .home, interactive: true)
-                    }.buttonStyle(SoftPress()).accessibilityIdentifier("resume")
+                    }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("resume")
                 }
                 HStack(spacing: 12) {
                     Button {
@@ -271,13 +272,14 @@ struct Home: View {
                         .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
                         .foregroundStyle(Color(uiColor: .systemBackground))
                         .background(.primary, in: Capsule())
-                    }.accessibilityIdentifier("main-action")
+                        .shadow(color: .black.opacity(0.12),radius: 14,y: 5)
+                    }.buttonStyle(SoftPress()).accessibilityIdentifier("main-action")
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
                             .slGlass(in: Circle(), style: .home, interactive: true)
-                    }.accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
-                }.buttonStyle(SoftPress()).shadow(color: .black.opacity(0.12),radius: 14,y: 5)
+                    }.buttonStyle(SoftPress(fade: false)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+                }
             }.frame(maxWidth: .infinity).padding(.top, 14)
         }
     }
@@ -329,11 +331,12 @@ struct Home: View {
 }
 
 struct SoftPress: ButtonStyle {
+    var fade: Bool = true
     @Environment(\.accessibilityReduceMotion) var reduce
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduce ? 0.954 : 1)
-            .opacity(configuration.isPressed ? 0.78 : 1)
+            .scaleEffect(configuration.isPressed && !reduce ? (fade ? 0.954 : 0.97) : 1)
+            .opacity(fade && configuration.isPressed ? 0.78 : 1)
             .animation(reduce ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
     }
 }

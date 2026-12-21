@@ -115,7 +115,7 @@ struct Exams: View {
                     else { Button("下一题") { study.progress.exam?.index += 1 } }
                 }
                 .font(.headline).padding(.horizontal,20).frame(height:52)
-                .slGlass(in: Capsule(), style: .home, interactive: true)
+                .slGlass(in: Capsule(), style: .home, interactive: false)
             }
             .padding(.horizontal,16).padding(.bottom,6)
         }
