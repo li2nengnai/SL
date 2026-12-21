@@ -6,7 +6,9 @@ import Security
 enum RemoteStage: Equatable {
     case disconnected
     case scanning
+    case connecting(host: String)
     case waiting(host: String, code: String)
+    case hostStatus(host: String, desktopState: String)
     case viewOnly(host: String, code: String)
     case requestingControl(host: String, code: String)
     case controllable(host: String, code: String)
@@ -14,8 +16,198 @@ enum RemoteStage: Equatable {
     case failed(reason: String)
 }
 
+struct TrustedHostRecord: Codable, Equatable {
+    let host: String
+    let ep: String
+    let fp: String
+    let pairedAt: TimeInterval
+    var lastConnected: TimeInterval?
+}
+
+struct RemoteDiagnostic: Equatable {
+    var target: String = "—"
+    var startedAt: Date?
+    var elapsedMs: Int = 0
+    var stage: String = "未开始"
+    var errorDomain: String = "—"
+    var errorCode: String = "—"
+}
+
+private enum KeychainError: Error {
+    case readFailed(OSStatus)
+    case writeFailed(OSStatus)
+    case invalidData
+}
+
+private enum RemoteKeychain {
+    private static let service = "com.li2nengnai.sl.remote.trust"
+    private static let hostAccount = "trusted_host_v2"
+    private static let devIdAccount = "device_id_v2"
+    private static let keyTag = "com.li2nengnai.sl.remote.devkey.v2"
+
+    static func loadHostResult() -> Result<TrustedHostRecord?, KeychainError> {
+        switch readData(account: hostAccount) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(nil):
+            return .success(nil)
+        case .success(let data?):
+            guard let rec = try? JSONDecoder().decode(TrustedHostRecord.self, from: data) else {
+                return .failure(.invalidData)
+            }
+            return .success(rec)
+        }
+    }
+
+    static func loadHost() -> TrustedHostRecord? {
+        (try? loadHostResult().get()) ?? nil
+    }
+
+    static func saveHost(_ record: TrustedHostRecord) -> Result<Void, KeychainError> {
+        guard let data = try? JSONEncoder().encode(record) else { return .failure(.invalidData) }
+        return writeData(data, account: hostAccount)
+    }
+
+    static func clearHost() -> Result<Void, KeychainError> {
+        deleteData(account: hostAccount)
+    }
+
+    static func deviceIdResult() -> Result<String, KeychainError> {
+        switch readData(account: devIdAccount) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let d?):
+            guard let s = String(data: d, encoding: .utf8), !s.isEmpty else {
+                return .failure(.invalidData)
+            }
+            return .success(s)
+        case .success(nil):
+            let id = "iphone-" + UUID().uuidString.lowercased()
+            guard let d = id.data(using: .utf8) else { return .failure(.invalidData) }
+            switch writeData(d, account: devIdAccount) {
+            case .success:
+                return .success(id)
+            case .failure(let err):
+                return .failure(err)
+            }
+        }
+    }
+
+    static func loadOrCreatePrivateKeyResult() -> Result<SecKey, KeychainError> {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: keyTag.data(using: .utf8)!,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecReturnRef as String: true,
+        ]
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status == errSecSuccess, let ref = out {
+            return .success(ref as! SecKey)
+        }
+        guard status == errSecItemNotFound else {
+            return .failure(.readFailed(status))
+        }
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: keyTag.data(using: .utf8)!,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ],
+        ]
+        var err: Unmanaged<CFError>?
+        guard let created = SecKeyCreateRandomKey(attrs as CFDictionary, &err) else {
+            return .failure(.writeFailed(errSecParam))
+        }
+        return .success(created)
+    }
+
+    static func publicKeyBase64() -> String? {
+        guard case .success(let priv) = loadOrCreatePrivateKeyResult(),
+              let pub = SecKeyCopyPublicKey(priv),
+              let data = SecKeyCopyExternalRepresentation(pub, nil) as Data? else { return nil }
+        return data.base64EncodedString()
+    }
+
+    static func signChallenge(fp: String, deviceId: String, clientNonce: String, serverNonce: String) -> String? {
+        guard case .success(let priv) = loadOrCreatePrivateKeyResult(),
+              let msg = "SL-R2-AUTH|\(fp)|\(deviceId)|\(clientNonce)|\(serverNonce)".data(using: .utf8) else { return nil }
+        var err: Unmanaged<CFError>?
+        guard let sig = SecKeyCreateSignature(priv, .ecdsaSignatureMessageX962SHA256, msg as CFData, &err) as Data? else {
+            return nil
+        }
+        return sig.base64EncodedString()
+    }
+
+    private static func readData(account: String) -> Result<Data?, KeychainError> {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var out: AnyObject?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound {
+            return .success(nil)
+        }
+        guard status == errSecSuccess else {
+            return .failure(.readFailed(status))
+        }
+        guard let data = out as? Data else {
+            return .failure(.invalidData)
+        }
+        return .success(data)
+    }
+
+    private static func writeData(_ data: Data, account: String) -> Result<Void, KeychainError> {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let attrs: [String: Any] = [
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecValueData as String: data,
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return .success(())
+        }
+        if updateStatus != errSecItemNotFound {
+            return .failure(.writeFailed(updateStatus))
+        }
+        var addQuery = query
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        addQuery[kSecValueData as String] = data
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            return .failure(.writeFailed(addStatus))
+        }
+        return .success(())
+    }
+
+    @discardableResult
+    private static func deleteData(account: String) -> Result<Void, KeychainError> {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let status = SecItemDelete(q as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            return .failure(.writeFailed(status))
+        }
+        return .success(())
+    }
+}
+
 private struct RemoteInvite: Decodable {
     let v: Int
+    let mode: String?
     let ep: String
     let fp: String
     let tok: String
@@ -26,6 +218,8 @@ private struct RemoteInvite: Decodable {
 
 private struct RemotePacket: Decodable {
     let type: String
+    let state: String?
+    let desktop_state: String?
     let sid: String?
     let seq: Int?
     let w: Int?
@@ -34,16 +228,26 @@ private struct RemotePacket: Decodable {
     let host: String?
     let code: String?
     let reason: String?
+    let nonce: String?
+    let host_fp: String?
+    let trusted: Bool?
     let data: String?
 }
 
 @MainActor
 final class RemoteClient: NSObject, ObservableObject {
+    private static var cachedPendingSaveRecord: TrustedHostRecord?
+
     @Published private(set) var stage: RemoteStage = .disconnected
+    @Published private(set) var trustedHost: TrustedHostRecord?
+    @Published private(set) var keychainError: String?
+    @Published private(set) var pendingSaveRecord: TrustedHostRecord?
+    @Published private(set) var diagnostic = RemoteDiagnostic()
     @Published private(set) var frameImage: UIImage?
     @Published private(set) var frameSize: CGSize = .zero
     @Published private(set) var frameSeq: Int = 0
     @Published private(set) var hasDecodedFirstFrame = false
+    @Published private(set) var needsRepair = false
 
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -51,19 +255,86 @@ final class RemoteClient: NSObject, ObservableObject {
     private var expectedSid: String?
     private var expectedVer: Int?
     private var expectedHost = ""
+    private var expectedFpHex = ""
+    private var pendingRecordEndpoint = ""
     private var activeCode = ""
+    private var clientNonce = ""
     private var lastInboundAt = Date()
+    private var connectStartedAt = Date()
+    private var hasReceivedServerResponse = false
+    private var hasTerminalError = false
+    private var isPairingFlow = false
     private var heartbeatTask: Task<Void, Never>?
+    private var initialBudgetTask: Task<Void, Never>?
 
-    func beginScan() {
+    override init() {
+        super.init()
+        pendingSaveRecord = Self.cachedPendingSaveRecord
+        reloadTrustedHost()
+    }
+
+    func reloadTrustedHost() {
+        switch RemoteKeychain.loadHostResult() {
+        case .success(let rec):
+            trustedHost = rec
+            keychainError = nil
+        case .failure:
+            keychainError = "无法读取本机已配对电脑记录，请重试读取（切勿重复扫码）。"
+        }
+    }
+
+    func retrySaveTrustedHost() {
+        guard let rec = pendingSaveRecord else { return }
+        if case .success = RemoteKeychain.saveHost(rec) {
+            trustedHost = rec
+            pendingSaveRecord = nil
+            Self.cachedPendingSaveRecord = nil
+            keychainError = nil
+        } else {
+            keychainError = "信任记录写入仍未成功，请确认设备已解锁后重试。"
+        }
+    }
+
+    func beginPairScan() {
         clearFrameAndSocket()
+        hasTerminalError = false
+        needsRepair = false
+        diagnostic = RemoteDiagnostic()
         stage = .scanning
     }
 
-    func reportFailure(_ reason: String) {
+    func connectTrustedHost() {
+        guard let rec = trustedHost,
+              let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32,
+              let url = URL(string: rec.ep),
+              Self.isValidRemoteEndpoint(url) else {
+            recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑记录无效，请重新配对。")
+            needsRepair = true
+            return
+        }
+        isPairingFlow = false
+        needsRepair = false
+        startConnection(url: url, host: rec.host, fpHex: rec.fp, fpBytes: fpBytes, code: "已配对", pairToken: nil)
+    }
+
+    func forgetTrustedHost() {
+        switch RemoteKeychain.clearHost() {
+        case .success:
+            hasTerminalError = false
+            diagnostic = RemoteDiagnostic()
+            cancelToDisconnected()
+            trustedHost = nil
+            pendingSaveRecord = nil
+            keychainError = nil
+            needsRepair = false
+        case .failure:
+            keychainError = "清除本机信任记录失败，已保留原记录。"
+        }
+    }
+
+    func reportFailure(_ reason: String, domain: String = "SLRemote", code: String = "client_error") {
         clearFrameAndSocket()
-        stage = .failed(reason: reason)
-        UIAccessibility.post(notification: .announcement, argument: reason)
+        recordTerminalError(domain: domain, code: code, reason: reason)
     }
 
     func cancelToDisconnected() {
@@ -78,29 +349,46 @@ final class RemoteClient: NSObject, ObservableObject {
         guard case .scanning = stage else { return }
         guard let json = raw.data(using: .utf8),
               let invite = try? JSONDecoder().decode(RemoteInvite.self, from: json),
-              invite.v == 1,
+              invite.v == 2,
+              invite.mode == "pair",
               !invite.tok.isEmpty,
               let fpBytes = Data(hexString: invite.fp), fpBytes.count == 32,
               let url = URL(string: invite.ep),
               Self.isValidRemoteEndpoint(url) else {
-            reportFailure("二维码格式无效或非局域网/Tailscale 地址。")
+            reportFailure("配对二维码格式无效或版本不受支持。", domain: "SLPair", code: "invalid_qr")
             return
         }
         if Date().timeIntervalSince1970 > invite.exp {
-            reportFailure("二维码已过期，请在电脑端重新生成。")
+            reportFailure("配对二维码已过期，请在电脑端重新开启配对。", domain: "SLPair", code: "expired")
             return
         }
-        connect(invite: invite, url: url, fpBytes: fpBytes)
+        isPairingFlow = true
+        needsRepair = false
+        let hostName = invite.host.isEmpty ? (url.host ?? "Windows 电脑") : invite.host
+        startConnection(url: url, host: hostName, fpHex: invite.fp, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
     }
 
-    private func connect(invite: RemoteInvite, url: URL, fpBytes: Data) {
+    private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?) {
         clearFrameAndSocket()
         connectionGeneration &+= 1
         let gen = connectionGeneration
-        expectedHost = invite.host.isEmpty ? (url.host ?? "Windows 电脑") : invite.host
-        activeCode = invite.code
-        lastInboundAt = Date()
-        stage = .waiting(host: expectedHost, code: activeCode)
+        expectedHost = host
+        expectedFpHex = fpHex
+        pendingRecordEndpoint = url.absoluteString
+        activeCode = code
+        connectStartedAt = Date()
+        lastInboundAt = connectStartedAt
+        hasReceivedServerResponse = false
+        hasTerminalError = false
+        diagnostic = RemoteDiagnostic(
+            target: "\(url.host ?? ""):\(url.port ?? 47831)",
+            startedAt: connectStartedAt,
+            elapsedMs: 0,
+            stage: "TCP/TLS 握手中",
+            errorDomain: "—",
+            errorCode: "—"
+        )
+        stage = .connecting(host: host)
 
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
@@ -112,42 +400,85 @@ final class RemoteClient: NSObject, ObservableObject {
         self.task = ws
         ws.resume()
 
-        let hello = ["type": "hello", "v": 1, "token": invite.tok] as [String: Any]
-        if let payload = try? JSONSerialization.data(withJSONObject: hello),
+        let devId: String
+        switch RemoteKeychain.deviceIdResult() {
+        case .success(let id):
+            devId = id
+        case .failure:
+            reportFailure("无法读取或保存本机设备标识，请检查钥匙串状态后重试。", domain: "SLKeychain", code: "device_id_failed")
+            return
+        }
+
+        let helloObj: [String: Any]
+        if let tok = pairToken {
+            guard let pub = RemoteKeychain.publicKeyBase64() else {
+                reportFailure("无法生成本机设备密钥。", domain: "SLKeychain", code: "key_error")
+                return
+            }
+            helloObj = [
+                "type": "pair_hello",
+                "v": 2,
+                "token": tok,
+                "device_id": devId,
+                "device_name": UIDevice.current.name,
+                "pubkey": pub,
+            ]
+        } else {
+            clientNonce = Self.randomNonce()
+            helloObj = [
+                "type": "auth_hello",
+                "v": 2,
+                "device_id": devId,
+                "client_nonce": clientNonce,
+            ]
+        }
+
+        if let payload = try? JSONSerialization.data(withJSONObject: helloObj),
            let text = String(data: payload, encoding: .utf8) {
             ws.send(.string(text)) { [weak self] err in
                 if let err {
                     Task { @MainActor in
                         guard let self, self.connectionGeneration == gen, self.task === ws else { return }
-                        let nsErr = err as NSError
-                        let detail = nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut
-                            ? "连接电脑超时（\(url.host ?? ""):\(url.port ?? 0)），请检查电脑伴随程序是否正在共享且防火墙已放行。"
-                            : "未能连接到电脑端（\(url.host ?? ""):\(url.port ?? 0)，错误码 \(nsErr.code)），或证书指纹不匹配。"
-                        self.failConnection(detail)
+                        let ns = err as NSError
+                        self.recordTerminalError(
+                            domain: ns.domain,
+                            code: "\(ns.code)",
+                            reason: ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut
+                                ? "连接超时（\(self.diagnostic.target)），请确认电脑开机在线且 Tailscale 已连通。"
+                                : "连接失败（\(ns.domain):\(ns.code)），请检查电脑端监听或证书身份。"
+                        )
                     }
                 }
             }
         }
+
+        // Separate 6-second initial handshake budget before enabling 2.4s heartbeat watchdog
+        initialBudgetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6.0))
+            guard !Task.isCancelled else { return }
+            guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
+            self.recordTerminalError(domain: "SLTimeout", code: "initial_6s", reason: "6 秒内未收到电脑端首个响应，请重试。")
+        }
+
         startReceiveLoop(ws, gen: gen)
-        startHeartbeat(ws, gen: gen)
     }
 
     private func startReceiveLoop(_ ws: URLSessionWebSocketTask, gen: UInt64) {
         ws.receive { [weak self] result in
             guard let self else { return }
             switch result {
-            case .failure:
+            case .failure(let err):
                 Task { @MainActor in
                     guard self.connectionGeneration == gen, self.task === ws else { return }
                     if case .ended = self.stage { return }
                     if case .disconnected = self.stage { return }
-                    self.failConnection("连接已中断，请重新扫码。")
+                    let ns = err as NSError
+                    self.recordTerminalError(domain: ns.domain, code: "\(ns.code)", reason: "连接已中断（\(ns.domain):\(ns.code)）。")
                 }
             case .success(let message):
                 Task { @MainActor in
                     guard self.connectionGeneration == gen, self.task === ws else { return }
-                    self.lastInboundAt = Date()
-                    self.handleMessage(message)
+                    self.handleMessage(message, ws: ws, gen: gen)
                     if self.connectionGeneration == gen, self.task === ws {
                         self.startReceiveLoop(ws, gen: gen)
                     }
@@ -163,11 +494,11 @@ final class RemoteClient: NSObject, ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { break }
-                guard let self, self.connectionGeneration == gen, self.task === ws else { break }
+                guard let self, self.connectionGeneration == gen, self.task === ws, self.hasReceivedServerResponse else { break }
                 switch self.stage {
-                case .waiting, .viewOnly:
+                case .connecting, .waiting, .hostStatus, .viewOnly:
                     if Date().timeIntervalSince(self.lastInboundAt) > 2.4 {
-                        self.failConnection("与电脑端失去连接，已安全断开。")
+                        self.recordTerminalError(domain: "SLHeartbeat", code: "timeout_2.4s", reason: "与电脑端失去心跳，已安全断开。")
                         return
                     }
                 default:
@@ -175,10 +506,11 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 if ticks % 3 == 0 {
                     ws.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
-                        if err != nil {
+                        if let err {
                             Task { @MainActor in
                                 guard let self, self.connectionGeneration == gen, self.task === ws else { return }
-                                self.failConnection("与电脑端失去心跳，已安全断开。")
+                                let ns = err as NSError
+                                self.recordTerminalError(domain: ns.domain, code: "\(ns.code)", reason: "心跳发送失败，已断开。")
                             }
                         }
                     }
@@ -188,7 +520,17 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func handleMessage(_ message: URLSessionWebSocketTask.Message) {
+    private func markValidProtocolResponse(_ ws: URLSessionWebSocketTask, gen: UInt64) {
+        lastInboundAt = Date()
+        if !hasReceivedServerResponse {
+            hasReceivedServerResponse = true
+            initialBudgetTask?.cancel()
+            initialBudgetTask = nil
+            startHeartbeat(ws, gen: gen)
+        }
+    }
+
+    private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
         let rawData: Data?
         switch message {
         case .string(let s): rawData = s.data(using: .utf8)
@@ -198,50 +540,160 @@ final class RemoteClient: NSObject, ObservableObject {
         guard let rawData, let pkt = try? JSONDecoder().decode(RemotePacket.self, from: rawData) else { return }
 
         switch pkt.type {
-        case "welcome":
-            guard let sid = pkt.sid, !sid.isEmpty,
-                  let ver = pkt.ver, ver > 0 else {
-                failConnection("电脑端会话或显示区域版本无效，请重新扫码。")
+        case "pong":
+            guard hasReceivedServerResponse else { return }
+            switch stage {
+            case .waiting, .hostStatus, .viewOnly:
+                markValidProtocolResponse(ws, gen: gen)
+            default:
                 return
             }
+
+        case "pair_pending":
+            guard isPairingFlow, case .connecting = stage else { return }
+            markValidProtocolResponse(ws, gen: gen)
+            let host = pkt.host ?? expectedHost
+            let code = pkt.code ?? activeCode
+            diagnostic.stage = "等待电脑批准"
+            stage = .waiting(host: host, code: code)
+
+        case "challenge":
+            guard !isPairingFlow, case .connecting = stage,
+                  let serverNonce = pkt.nonce, !serverNonce.isEmpty else { return }
+            markValidProtocolResponse(ws, gen: gen)
+            guard pkt.host_fp == expectedFpHex else {
+                recordTerminalError(domain: "SLAuth", code: "host_mismatch", reason: "电脑身份指纹不匹配，需重新配对。")
+                needsRepair = true
+                return
+            }
+            guard case .success(let devId) = RemoteKeychain.deviceIdResult(),
+                  let sig = RemoteKeychain.signChallenge(
+                    fp: expectedFpHex,
+                    deviceId: devId,
+                    clientNonce: clientNonce,
+                    serverNonce: serverNonce
+                  ) else {
+                recordTerminalError(domain: "SLKeychain", code: "sign_failed", reason: "设备签名失败，请重新配对。")
+                needsRepair = true
+                return
+            }
+            diagnostic.stage = "设备签名验证中"
+            let proof: [String: Any] = ["type": "auth_proof", "sig": sig]
+            if let d = try? JSONSerialization.data(withJSONObject: proof), let s = String(data: d, encoding: .utf8) {
+                ws.send(.string(s)) { _ in }
+            }
+
+        case "welcome":
+            let pktState = pkt.state ?? ""
+            let validStageAndState: Bool = {
+                if isPairingFlow {
+                    if case .waiting = stage { return pktState == "view_only" }
+                    return false
+                } else {
+                    switch stage {
+                    case .connecting, .hostStatus:
+                        return pktState == "view_only" || pktState == "status_only"
+                    default:
+                        return false
+                    }
+                }
+            }()
+            guard validStageAndState,
+                  pkt.trusted == true,
+                  let sid = pkt.sid, !sid.isEmpty,
+                  let ver = pkt.ver, ver > 0 else {
+                recordTerminalError(domain: "SLProtocol", code: "invalid_welcome", reason: "电脑端会话、状态或可信标志无效。")
+                return
+            }
+            markValidProtocolResponse(ws, gen: gen)
             expectedSid = sid
             expectedVer = ver
             let host = pkt.host ?? expectedHost
             let code = pkt.code ?? activeCode
             hasDecodedFirstFrame = false
-            stage = .viewOnly(host: host, code: code)
+
+            let nowTs = Date().timeIntervalSince1970
+            let rec = TrustedHostRecord(
+                host: host,
+                ep: pendingRecordEndpoint,
+                fp: expectedFpHex,
+                pairedAt: trustedHost?.pairedAt ?? nowTs,
+                lastConnected: nowTs
+            )
+            if case .failure = RemoteKeychain.saveHost(rec) {
+                pendingSaveRecord = rec
+                Self.cachedPendingSaveRecord = rec
+                keychainError = "已批准连接，但写入本机钥匙串失败，可点击重试保存。"
+            } else {
+                trustedHost = rec
+                pendingSaveRecord = nil
+                Self.cachedPendingSaveRecord = nil
+                keychainError = nil
+            }
+
+            if pkt.state == "status_only" {
+                let dstate = pkt.desktop_state ?? "locked"
+                let label = dstate == "awaiting_login" ? "已连接 · 等待 Windows 登录" : "已连接 · 电脑已锁定"
+                frameImage = nil
+                frameSize = .zero
+                frameSeq = 0
+                diagnostic.stage = label
+                diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
+                stage = .hostStatus(host: host, desktopState: dstate)
+                UIAccessibility.post(notification: .announcement, argument: label)
+            } else {
+                diagnostic.stage = "等待首帧"
+                stage = .viewOnly(host: host, code: code)
+            }
+
         case "frame":
-            guard case .viewOnly = stage else { return }
-            guard let sid = pkt.sid, sid == expectedSid,
+            guard case .viewOnly = stage,
+                  let sid = pkt.sid, sid == expectedSid,
                   let expVer = expectedVer, let ver = pkt.ver else { return }
             if ver != expVer {
-                failConnection("电脑端显示区域已变化，请重新扫码。")
+                recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
                 return
             }
-            let seq = pkt.seq ?? (frameSeq + 1)
-            guard seq > frameSeq else { return }
+            guard let seq = pkt.seq, seq > frameSeq else { return }
             guard let b64 = pkt.data, let imgData = Data(base64Encoded: b64),
                   let image = UIImage(data: imgData),
                   image.size.width > 0, image.size.height > 0 else { return }
+            markValidProtocolResponse(ws, gen: gen)
             frameImage = image
             frameSize = CGSize(width: CGFloat(pkt.w ?? Int(image.size.width)),
                                height: CGFloat(pkt.h ?? Int(image.size.height)))
             frameSeq = seq
             if !hasDecodedFirstFrame {
                 hasDecodedFirstFrame = true
+                diagnostic.stage = "已连接（只读）"
+                diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
                 UIAccessibility.post(notification: .announcement, argument: "已连接，仅可查看")
             }
+
         case "stopped":
-            sendStopAndClose(nextStage: .ended(reason: Self.mapReason(pkt.reason ?? "stopped_by_host")),
-                             announce: "已断开连接")
+            guard let reason = pkt.reason, !reason.isEmpty else { return }
+            markValidProtocolResponse(ws, gen: gen)
+            sendStopAndClose(nextStage: .ended(reason: Self.mapReason(reason)), announce: "已断开连接")
+
         case "error":
-            failConnection(Self.mapReason(pkt.reason ?? "rejected"))
+            guard let code = pkt.reason, !code.isEmpty else { return }
+            markValidProtocolResponse(ws, gen: gen)
+            if code == "revoked_or_unknown" || code == "auth_failed" {
+                needsRepair = true
+            }
+            recordTerminalError(domain: "SLHost", code: code, reason: Self.mapReason(code))
+
         default:
             break
         }
     }
 
-    private func failConnection(_ reason: String) {
+    private func recordTerminalError(domain: String, code: String, reason: String) {
+        if hasTerminalError { return }
+        hasTerminalError = true
+        diagnostic.errorDomain = domain
+        diagnostic.errorCode = code
+        diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
         clearFrameAndSocket()
         stage = .failed(reason: reason)
         UIAccessibility.post(notification: .announcement, argument: reason)
@@ -252,6 +704,10 @@ final class RemoteClient: NSObject, ObservableObject {
             ws.send(.string("{\"type\":\"stop\"}")) { _ in }
         }
         clearFrameAndSocket()
+        hasTerminalError = false
+        if case .disconnected = nextStage {
+            diagnostic = RemoteDiagnostic()
+        }
         stage = nextStage
         if let announce {
             UIAccessibility.post(notification: .announcement, argument: announce)
@@ -260,6 +716,8 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func clearFrameAndSocket() {
         connectionGeneration &+= 1
+        initialBudgetTask?.cancel()
+        initialBudgetTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
         task?.cancel(with: .normalClosure, reason: nil)
@@ -274,54 +732,55 @@ final class RemoteClient: NSObject, ObservableObject {
         hasDecodedFirstFrame = false
     }
 
+    private static func randomNonce() -> String {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return Data(bytes).base64EncodedString()
+    }
+
     private static func mapReason(_ code: String) -> String {
         switch code {
-        case "expired": return "二维码已过期，请重新扫码。"
-        case "reused": return "该一次性二维码已使用，请重新生成。"
-        case "busy": return "已有另一台设备正在会话，已拒绝连接。"
-        case "rejected": return "电脑端未允许本次连接。"
-        case "invalid_token": return "邀请校验失败，请重新扫码。"
-        case "stopped_by_host": return "电脑端已停止共享。"
-        case "screen_locked": return "电脑已锁屏或进入安全桌面，已停止共享。"
-        case "display_changed", "capture_lost": return "电脑显示区域已变化或捕获失效，请重新扫码。"
+        case "expired": return "配对二维码已过期，请在电脑端重新开启配对。"
+        case "reused": return "该一次性配对码已使用，请在电脑端重新生成。"
+        case "busy": return "已有另一台设备正在查看，已拒绝连接。"
+        case "rejected": return "电脑端未批准本次配对。"
+        case "already_paired": return "电脑端已配对其他手机，请先在电脑端撤销。"
+        case "revoked_or_unknown": return "本机授权已被电脑端撤销或未登记，请重新配对。"
+        case "auth_failed", "replay_rejected": return "设备签名校验未通过，请重新配对。"
+        case "upgrade_not_allowed": return "不支持旧版临时邀请，请使用新版配对二维码。"
+        case "stopped_by_host": return "电脑端已结束本次查看。"
+        case "paused_by_host": return "电脑端已暂停远程，需在电脑端恢复。"
+        case "revoked": return "电脑端已撤销此手机的访问权限。"
+        case "screen_locked": return "电脑当前已锁屏或未登录桌面，无法查看。"
+        case "display_changed", "capture_lost": return "电脑授权屏幕已变化或不可捕获。"
         default: return "连接未完成（\(code)）。"
         }
     }
 
     private static func isValidRemoteEndpoint(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "wss",
+              url.port == 47831,
+              url.path == "/ws",
               let host = url.host, !host.isEmpty else { return false }
-        if let port = url.port, !(1...65535).contains(port) { return false }
-        if host.hasSuffix(".local") { return true }
-
         let segs = host.split(separator: ".", omittingEmptySubsequences: false)
         guard segs.count == 4 else { return false }
         var octets: [Int] = []
         octets.reserveCapacity(4)
         for seg in segs {
             guard !seg.isEmpty, seg.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let val = Int(seg), (0...255).contains(val) else {
-                return false
-            }
+                  let val = Int(seg), (0...255).contains(val) else { return false }
             octets.append(val)
         }
-        if octets[0] == 10 { return true }
-        if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
-        if octets[0] == 192 && octets[1] == 168 { return true }
-        if octets[0] == 100 && (64...127).contains(octets[1]) { return true } // Tailscale CGNAT 100.64.0.0/10
-        return false
+        return octets[0] == 100 && (64...127).contains(octets[1])
     }
 }
 
 private final class PinningDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     private let expectedFingerprint: Data
 
-    init(expectedFingerprint: Data) {
-        self.expectedFingerprint = expectedFingerprint
-    }
+    init(expectedFingerprint: Data) { self.expectedFingerprint = expectedFingerprint }
 
-    func urlSession(_ session: URLSession,
-                    didReceive challenge: URLAuthenticationChallenge,
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust,
@@ -377,6 +836,7 @@ struct RemoteView: View {
     @State private var expanded = false
     @State private var preExpandZoom: CGFloat = 1.0
     @State private var preExpandPan: CGSize = .zero
+    @State private var confirmForget = false
 
     private var pageBg: Color { scheme == .dark ? Color(red: 0.067, green: 0.090, blue: 0.125) : Color(red: 0.980, green: 0.976, blue: 0.965) }
     private var mainText: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
@@ -396,46 +856,69 @@ struct RemoteView: View {
                 scannerView
             case .viewOnly(let host, _):
                 workbenchView(host: host)
-            case .waiting(let host, let code):
+            case .connecting(let host):
                 statusCardView(
-                    navTitle: "等待电脑确认",
-                    icon: "clock",
-                    accent: waitAccent,
-                    title: "等待电脑确认 · \(code)",
-                    subtitle: "请在「\(host)」的确认窗口允许只看，确认前不展示任何桌面画面。",
+                    navTitle: "连接我的电脑",
+                    icon: "lock.shield",
+                    accent: viewOnlyAccent,
+                    title: "正在连接「\(host)」…",
+                    subtitle: "正在验证电脑身份与设备签名（6 秒建连预算）。",
                     actionTitle: "取消连接",
                     isPrimaryAction: false
                 ) { client.cancelToDisconnected() }
-            case .ended(let reason):
+            case .waiting(let host, let code):
                 statusCardView(
-                    navTitle: "已断开",
+                    navTitle: "等待电脑批准",
+                    icon: "clock",
+                    accent: waitAccent,
+                    title: "等待电脑批准配对 · \(code)",
+                    subtitle: "请在「\(host)」核对短码并点击「批准并记住手机」，批准前不展示任何画面。",
+                    actionTitle: "取消配对",
+                    isPrimaryAction: false
+                ) { client.cancelToDisconnected() }
+            case .hostStatus(let host, let desktopState):
+                let statusTitle = desktopState == "awaiting_login" ? "已连接 · 等待 Windows 登录" : "已连接 · 电脑已锁定"
+                statusCardView(
+                    navTitle: host,
+                    icon: "lock.desktopcomputer",
+                    accent: waitAccent,
+                    title: statusTitle,
+                    subtitle: "已完成设备身份认证，当前未传输任何桌面画面。R2 不支持远程解锁；电脑桌面解锁后将自动显示画面。",
+                    actionTitle: "断开连接",
+                    isPrimaryAction: false
+                ) { client.disconnect(reason: "已主动断开连接") }
+            case .ended(let reason):
+                let canSaveRetry = client.pendingSaveRecord != nil && client.trustedHost == nil
+                statusCardView(
+                    navTitle: "已结束",
                     icon: "wifi.slash",
                     accent: viewOnlyAccent,
-                    title: "已断开远程连接",
-                    subtitle: reason + " 已清除最后一帧，如需继续请重新扫码。",
-                    actionTitle: "重新扫码连接",
+                    title: "已结束本次查看",
+                    subtitle: reason + " 已清除最后一帧。" + (canSaveRetry ? "\n本机信任待保存，点击下方重试保存，无需重新扫码。" : ""),
+                    actionTitle: canSaveRetry ? "重试保存本机信任" : (client.trustedHost != nil ? "连接我的电脑" : "配对电脑"),
                     isPrimaryAction: true
-                ) { client.beginScan() }
+                ) {
+                    if canSaveRetry { client.retrySaveTrustedHost() }
+                    else if client.trustedHost != nil { client.connectTrustedHost() }
+                    else { client.beginPairScan() }
+                }
             case .failed(let reason):
+                let canSaveRetry = client.pendingSaveRecord != nil && client.trustedHost == nil
                 statusCardView(
                     navTitle: "连接未完成",
                     icon: "exclamationmark.triangle",
                     accent: dangerAccent,
-                    title: "未能建立只读连接",
+                    title: "未能建立连接",
                     subtitle: reason,
-                    actionTitle: "重新扫码连接",
+                    actionTitle: canSaveRetry ? "重试保存本机信任" : ((client.trustedHost != nil && !client.needsRepair) ? "重试连接" : "重新配对电脑"),
                     isPrimaryAction: true
-                ) { client.beginScan() }
+                ) {
+                    if canSaveRetry { client.retrySaveTrustedHost() }
+                    else if client.trustedHost != nil && !client.needsRepair { client.connectTrustedHost() }
+                    else { client.beginPairScan() }
+                }
             default:
-                statusCardView(
-                    navTitle: "远程电脑",
-                    icon: "display",
-                    accent: viewOnlyAccent,
-                    title: "只读查看 Windows 桌面",
-                    subtitle: "扫描电脑端伴随程序的一次性二维码，经本机允许后实时查看画面（R2 只读阶段不启用输入）。",
-                    actionTitle: "扫码连接电脑",
-                    isPrimaryAction: true
-                ) { client.beginScan() }
+                homeEntryView
             }
         }
         .onChange(of: client.stage) { _, newStage in
@@ -449,44 +932,98 @@ struct RemoteView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 switch client.stage {
-                case .scanning:
+                case .scanning, .connecting:
                     client.cancelToDisconnected()
-                case .waiting, .viewOnly, .requestingControl, .controllable:
+                case .waiting, .hostStatus, .viewOnly, .requestingControl, .controllable:
                     client.disconnect(reason: "应用切到后台，已自动停止查看。")
                 default:
                     break
                 }
             }
         }
-        .onDisappear {
-            client.cancelToDisconnected()
+        .onDisappear { client.cancelToDisconnected() }
+        .alert("忘记这台电脑？", isPresented: $confirmForget) {
+            Button("取消", role: .cancel) {}
+            Button("仅移除本机记录", role: .destructive) { client.forgetTrustedHost() }
+        } message: {
+            Text("这只会清除本机保存的信任记录；若电脑端尚未撤销此手机，请在电脑端点击「撤销此手机」。")
         }
     }
 
+    private var homeEntryView: some View {
+        if client.pendingSaveRecord != nil {
+            return AnyView(statusCardView(
+                navTitle: "远程电脑",
+                icon: "key.fill",
+                accent: waitAccent,
+                title: "本机信任待保存",
+                subtitle: client.keychainError ?? "已批准连接，但写入钥匙串失败。点击下方重试保存，无需重新扫码。",
+                actionTitle: "重试保存本机信任",
+                isPrimaryAction: true
+            ) { client.retrySaveTrustedHost() })
+        }
+        if client.trustedHost == nil, let kcErr = client.keychainError {
+            return AnyView(statusCardView(
+                navTitle: "远程电脑",
+                icon: "key.fill",
+                accent: dangerAccent,
+                title: "无法读取本机信任记录",
+                subtitle: kcErr,
+                actionTitle: "重试读取记录",
+                isPrimaryAction: true
+            ) { client.reloadTrustedHost() })
+        }
+        let host = client.trustedHost
+        let lastStr: String = {
+            guard let ts = host?.lastConnected else { return "已配对 · 尚未完成重连" }
+            let fmt = DateFormatter()
+            fmt.dateFormat = "MM/dd HH:mm"
+            return "上次成功连接：\(fmt.string(from: Date(timeIntervalSince1970: ts)))"
+        }()
+        let errNote = client.keychainError.map { "\n注意：\($0)" } ?? ""
+        return AnyView(statusCardView(
+            navTitle: "远程电脑",
+            icon: host != nil ? "desktopcomputer" : "qrcode.viewfinder",
+            accent: viewOnlyAccent,
+            title: host != nil ? host!.host : "配对我的电脑",
+            subtitle: host != nil
+                ? "\(lastStr)\n点击下方即可通过 Tailscale 一键只读查看，无需重新扫码。\(errNote)"
+                : "在家时在电脑端开启「配对这台手机」并扫码批准一次，外出即可一键只读连接。",
+            actionTitle: host != nil ? "连接我的电脑" : "配对电脑",
+            isPrimaryAction: true,
+            secondaryTitle: host != nil ? "忘记这台电脑" : nil,
+            secondaryAction: host != nil ? { confirmForget = true } : nil
+        ) {
+            if host != nil { client.connectTrustedHost() } else { client.beginPairScan() }
+        })
+    }
+
     private func resetViewport() {
-        zoom = 1.0
-        pan = .zero
-        dragStartPan = .zero
-        pinchStartZoom = 1.0
-        pinchStartPan = .zero
-        expanded = false
-        preExpandZoom = 1.0
-        preExpandPan = .zero
+        zoom = 1.0; pan = .zero; dragStartPan = .zero
+        pinchStartZoom = 1.0; pinchStartPan = .zero
+        expanded = false; preExpandZoom = 1.0; preExpandPan = .zero
     }
 
     private func clampPan(_ proposed: CGSize, container: CGSize, imageSize: CGSize, zoom: CGFloat) -> CGSize {
-        let iw = max(imageSize.width, 1)
-        let ih = max(imageSize.height, 1)
+        let iw = max(imageSize.width, 1), ih = max(imageSize.height, 1)
         let fit = min(container.width / iw, container.height / ih)
         let maxX = max(0, (iw * fit * zoom - container.width) / 2)
         let maxY = max(0, (ih * fit * zoom - container.height) / 2)
-        return CGSize(
-            width: min(maxX, max(-maxX, proposed.width)),
-            height: min(maxY, max(-maxY, proposed.height))
-        )
+        return CGSize(width: min(maxX, max(-maxX, proposed.width)), height: min(maxY, max(-maxY, proposed.height)))
     }
 
-    private func statusCardView(navTitle: String, icon: String, accent: Color, title: String, subtitle: String, actionTitle: String, isPrimaryAction: Bool, action: @escaping () -> Void) -> some View {
+    private func statusCardView(
+        navTitle: String,
+        icon: String,
+        accent: Color,
+        title: String,
+        subtitle: String,
+        actionTitle: String,
+        isPrimaryAction: Bool,
+        secondaryTitle: String? = nil,
+        secondaryAction: (() -> Void)? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Button {
@@ -497,69 +1034,72 @@ struct RemoteView: View {
                         .font(.body.weight(.medium))
                         .frame(minWidth: 44, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
-                }
-                .buttonStyle(SoftPress())
+                }.buttonStyle(SoftPress())
                 Spacer()
-                Text(navTitle)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                Text(navTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
                 Color.clear.frame(width: 44, height: 44)
-            }
-            .padding(.horizontal, 16)
+            }.padding(.horizontal, 16)
 
             ScrollView {
                 VStack(spacing: 16) {
-                    Spacer(minLength: 48)
+                    Spacer(minLength: 40)
                     Image(systemName: icon)
                         .font(.system(size: 25, weight: .medium))
                         .foregroundStyle(accent)
                         .frame(width: 56, height: 56)
                         .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .accessibilityHidden(true)
-                    Text(title)
-                        .font(.title3.bold())
-                        .foregroundStyle(mainText)
-                        .multilineTextAlignment(.center)
-                    Text(subtitle)
-                        .font(.subheadline)
+                    Text(title).font(.title3.bold()).foregroundStyle(mainText).multilineTextAlignment(.center)
+                    Text(subtitle).font(.subheadline).foregroundStyle(subText).multilineTextAlignment(.center).padding(.horizontal, 28)
+
+                    if case .failed = client.stage, client.diagnostic.target != "—" {
+                        DisclosureGroup("连接详情") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("目标：\(client.diagnostic.target) · 阶段：\(client.diagnostic.stage)")
+                                if client.diagnostic.errorDomain != "—" {
+                                    Text("错误：\(client.diagnostic.errorDomain) (\(client.diagnostic.errorCode)) · 耗时 \(client.diagnostic.elapsedMs) ms")
+                                }
+                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(subText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                        }
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(subText)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    Spacer(minLength: 24)
-                }
-                .frame(maxWidth: .infinity)
+                        .padding(10)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 24)
+                    }
+                    Spacer(minLength: 20)
+                }.frame(maxWidth: .infinity)
             }
 
-            Button(action: action) {
-                Text(actionTitle)
-                    .font(.headline)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .foregroundStyle(isPrimaryAction ? primaryBtnFg : mainText)
-                    .background(
-                        isPrimaryAction
-                            ? AnyShapeStyle(primaryBtnBg)
-                            : AnyShapeStyle(scheme == .dark ? Color(red: 0.494, green: 0.608, blue: 0.710).opacity(0.16) : Color.primary.opacity(0.08)),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            isPrimaryAction ? Color.clear : (scheme == .dark ? glassStroke : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.14)),
-                            lineWidth: 1
+            VStack(spacing: 10) {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.headline).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(isPrimaryAction ? primaryBtnFg : mainText)
+                        .background(
+                            isPrimaryAction
+                                ? AnyShapeStyle(primaryBtnBg)
+                                : AnyShapeStyle(scheme == .dark ? Color(red: 0.494, green: 0.608, blue: 0.710).opacity(0.16) : Color.primary.opacity(0.08)),
+                            in: Capsule()
                         )
-                    )
+                        .overlay(Capsule().strokeBorder(isPrimaryAction ? Color.clear : (scheme == .dark ? glassStroke : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.14)), lineWidth: 1))
+                }.buttonStyle(SoftPress())
+
+                if let secondaryTitle, let secondaryAction {
+                    Button(secondaryTitle, action: secondaryAction)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(dangerAccent)
+                        .frame(minHeight: 44)
+                }
             }
-            .buttonStyle(SoftPress())
-            .padding(.horizontal, 20)
-            .padding(.bottom, 20)
-        }
-        .background(pageBg.ignoresSafeArea())
+            .padding(.horizontal, 20).padding(.bottom, 20)
+        }.background(pageBg.ignoresSafeArea())
     }
 
     private var scannerView: some View {
@@ -567,40 +1107,27 @@ struct RemoteView: View {
             QRScannerView { code in
                 client.handleScannedPayload(code)
             } onDenied: {
-                client.reportFailure("未获得相机权限，请在「设置」中允许 SL 使用相机后再扫码。")
+                client.reportFailure("未获得相机权限，请在「设置」中允许 SL 使用相机后再扫码。", domain: "AVCapture", code: "camera_denied")
             }
             .accessibilityLabel("二维码取景器")
             .ignoresSafeArea()
 
             VStack {
                 HStack {
-                    Button {
-                        client.cancelToDisconnected()
-                    } label: {
-                        Text("取消")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                    Button { client.cancelToDisconnected() } label: {
+                        Text("取消").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 16).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             .slGlass(in: Capsule(), style: .remote, interactive: true)
-                    }
-                    .buttonStyle(SoftPress(fade: false))
+                    }.buttonStyle(SoftPress(fade: false))
                     Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
+                }.padding(.horizontal, 16).padding(.top, 12)
                 Spacer()
-                Text("对准电脑端伴随程序的一次性二维码")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .slGlass(in: Capsule(), style: .remote)
-                    .padding(.bottom, 32)
+                Text("对准电脑端配对二维码（仅首次配对需要）")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .slGlass(in: Capsule(), style: .remote).padding(.bottom, 32)
             }
-        }
-        .preferredColorScheme(.dark)
+        }.preferredColorScheme(.dark)
     }
 
     private func workbenchView(host: String) -> some View {
@@ -611,104 +1138,64 @@ struct RemoteView: View {
                 stageBg.ignoresSafeArea()
                 if client.hasDecodedFirstFrame, let img = client.frameImage {
                     Image(uiImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
+                        .resizable().aspectRatio(contentMode: .fit)
                         .overlay(Rectangle().strokeBorder(glassStroke, lineWidth: 1))
-                        .scaleEffect(zoom)
-                        .offset(pan)
+                        .scaleEffect(zoom).offset(pan)
                         .accessibilityLabel("电脑实时画面，仅查看")
                         .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
                         .gesture(
                             DragGesture()
                                 .onChanged { value in
-                                    let proposed = CGSize(
-                                        width: dragStartPan.width + value.translation.width,
-                                        height: dragStartPan.height + value.translation.height
-                                    )
-                                    pan = clampPan(proposed, container: container, imageSize: imgSize, zoom: zoom)
+                                    pan = clampPan(CGSize(width: dragStartPan.width + value.translation.width, height: dragStartPan.height + value.translation.height), container: container, imageSize: imgSize, zoom: zoom)
                                 }
-                                .onEnded { _ in
-                                    dragStartPan = pan
-                                    pinchStartPan = pan
-                                }
+                                .onEnded { _ in dragStartPan = pan; pinchStartPan = pan }
                         )
                         .simultaneousGesture(
                             MagnifyGesture()
                                 .onChanged { value in
                                     let newZoom = min(5.0, max(1.0, pinchStartZoom * value.magnification))
                                     let ratio = newZoom / max(pinchStartZoom, 0.01)
-                                    let anchorOffset = CGSize(
-                                        width: (value.startAnchor.x - 0.5) * container.width,
-                                        height: (value.startAnchor.y - 0.5) * container.height
-                                    )
-                                    let anchoredPan = CGSize(
-                                        width: pinchStartPan.width * ratio - anchorOffset.width * (ratio - 1),
-                                        height: pinchStartPan.height * ratio - anchorOffset.height * (ratio - 1)
-                                    )
+                                    let anchorOffset = CGSize(width: (value.startAnchor.x - 0.5) * container.width, height: (value.startAnchor.y - 0.5) * container.height)
+                                    let anchoredPan = CGSize(width: pinchStartPan.width * ratio - anchorOffset.width * (ratio - 1), height: pinchStartPan.height * ratio - anchorOffset.height * (ratio - 1))
                                     zoom = newZoom
                                     pan = clampPan(anchoredPan, container: container, imageSize: imgSize, zoom: newZoom)
                                 }
-                                .onEnded { _ in
-                                    pinchStartZoom = zoom
-                                    pinchStartPan = pan
-                                    dragStartPan = pan
-                                }
+                                .onEnded { _ in pinchStartZoom = zoom; pinchStartPan = pan; dragStartPan = pan }
                         )
                 } else {
-                    ProgressView("正在接收首帧…")
-                        .tint(.white)
-                        .foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
+                    ProgressView("正在接收首帧…").tint(.white).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
                 }
             }
-            .frame(width: container.width, height: container.height)
-            .clipped()
+            .frame(width: container.width, height: container.height).clipped()
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 8) {
                     let ready = client.hasDecodedFirstFrame
+                    let topAccent = ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.769, green: 0.643, blue: 0.424)
                     HStack(spacing: 5) {
                         Image(systemName: ready ? "eye" : "clock").font(.caption.weight(.semibold))
                         Text(ready ? "只看" : "等待首帧").font(.caption.weight(.semibold))
                     }
-                    .foregroundStyle(ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.769, green: 0.643, blue: 0.424))
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background((ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.769, green: 0.643, blue: 0.424)).opacity(0.14), in: Capsule())
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
+                    .foregroundStyle(topAccent)
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(topAccent.opacity(0.14), in: Capsule())
+                    .fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(ready ? "当前状态：仅可查看" : "当前状态：等待首帧")
 
-                    Text(host)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(0)
-
+                    Text(host).font(.caption.weight(.medium)).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
+                        .lineLimit(1).truncationMode(.tail).layoutPriority(0)
                     Spacer(minLength: 4)
-
-                    Button {
-                        client.disconnect()
-                    } label: {
-                        Text("断开")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color(red: 0.886, green: 0.573, blue: 0.553))
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
+                    Button { client.disconnect() } label: {
+                        Text("结束").font(.caption.weight(.semibold)).foregroundStyle(Color(red: 0.886, green: 0.573, blue: 0.553))
+                            .padding(.horizontal, 12).frame(height: 28)
                             .background(Color(red: 0.788, green: 0.447, blue: 0.427).opacity(0.16), in: Capsule())
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(SoftPress()).fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                 }
-                .padding(.horizontal, 10)
-                .frame(minHeight: 36)
+                .padding(.horizontal, 10).frame(minHeight: 36)
                 .slGlass(in: Capsule(), style: .remote)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
+                .padding(.horizontal, 12).padding(.top, 4)
             }
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 6) {
@@ -717,15 +1204,8 @@ struct RemoteView: View {
                             zoom = 1.0; pan = .zero; dragStartPan = .zero; pinchStartZoom = 1.0; pinchStartPan = .zero
                         }
                     } label: {
-                        Text("适屏")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .disabled(zoom == 1.0 && pan == .zero)
-                    .opacity(zoom == 1.0 && pan == .zero ? 0.4 : 1.0)
+                        Text("适屏").font(.subheadline.weight(.medium)).padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(SoftPress()).disabled(zoom == 1.0 && pan == .zero).opacity(zoom == 1.0 && pan == .zero ? 0.4 : 1.0)
 
                     Button {
                         let next: CGFloat = zoom < 1.5 ? 2.0 : zoom < 4.0 ? 5.0 : 1.0
@@ -736,13 +1216,8 @@ struct RemoteView: View {
                         }
                     } label: {
                         Text(String(format: "%.1f×", zoom).replacingOccurrences(of: ".0×", with: "×"))
-                            .font(.subheadline.monospacedDigit().weight(.medium))
-                            .padding(.horizontal, 8)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel("切换缩放倍率")
+                            .font(.subheadline.monospacedDigit().weight(.medium)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(SoftPress()).accessibilityLabel("切换缩放倍率")
 
                     Button {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
@@ -750,44 +1225,27 @@ struct RemoteView: View {
                                 preExpandZoom = zoom; preExpandPan = pan
                                 if zoom == 1.0 { zoom = 1.8; pinchStartZoom = 1.8 }
                                 pan = clampPan(pan, container: container, imageSize: imgSize, zoom: zoom)
-                                dragStartPan = pan; pinchStartPan = pan
-                                expanded = true
+                                dragStartPan = pan; pinchStartPan = pan; expanded = true
                             } else {
                                 zoom = preExpandZoom
                                 pan = clampPan(preExpandPan, container: container, imageSize: imgSize, zoom: zoom)
-                                pinchStartZoom = zoom; dragStartPan = pan; pinchStartPan = pan
-                                expanded = false
+                                pinchStartZoom = zoom; dragStartPan = pan; pinchStartPan = pan; expanded = false
                             }
                         }
                     } label: {
-                        Text(expanded ? "退出大画面" : "大画面")
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .fixedSize(horizontal: true, vertical: false)
+                        Text(expanded ? "退出大画面" : "大画面").font(.subheadline.weight(.medium)).lineLimit(1).padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(SoftPress()).fixedSize(horizontal: true, vertical: false)
 
                     Spacer(minLength: 2)
-
-                    Text("仅查看")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706))
-                        .lineLimit(1)
-                        .padding(.trailing, 8)
+                    Text("仅查看").font(.caption.weight(.medium)).foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706)).lineLimit(1).padding(.trailing, 8)
                 }
                 .foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
-                .padding(.horizontal, 10)
-                .frame(minHeight: expanded ? 48 : 54)
+                .padding(.horizontal, 10).frame(minHeight: expanded ? 48 : 54)
                 .slGlass(in: Capsule(), style: .remote, interactive: false)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 12).padding(.bottom, 8)
             }
-        }
-        .preferredColorScheme(.dark)
+        }.preferredColorScheme(.dark)
     }
 }
 
@@ -796,10 +1254,7 @@ private struct QRScannerView: UIViewControllerRepresentable {
     let onDenied: () -> Void
 
     func makeUIViewController(context: Context) -> ScannerController {
-        let vc = ScannerController()
-        vc.onCode = onCode
-        vc.onDenied = onDenied
-        return vc
+        let vc = ScannerController(); vc.onCode = onCode; vc.onDenied = onDenied; return vc
     }
 
     func updateUIViewController(_ uiViewController: ScannerController, context: Context) {}
