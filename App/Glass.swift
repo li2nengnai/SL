@@ -55,20 +55,6 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
-    private var rimGradient: LinearGradient {
-        if style == .remote || scheme == .dark {
-            let slate = Color(red: 0.769, green: 0.839, blue: 0.910)
-            return LinearGradient(
-                colors: [slate.opacity(0.22), slate.opacity(0.10), slate.opacity(0.05)],
-                startPoint: .top, endPoint: .bottom
-            )
-        }
-        return LinearGradient(
-            colors: [.white.opacity(0.55), .white.opacity(0.18), .black.opacity(0.08)],
-            startPoint: .top, endPoint: .bottom
-        )
-    }
-
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
@@ -78,11 +64,12 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
                 let slateTint = Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.24)
+                let homeTint = scheme == .dark ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.10) : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.07) // #C4D6E8@10% / #38485C@7%
                 switch (style, interactive) {
                 case (.remote, true): content.glassEffect(.regular.tint(slateTint).interactive(), in: shape)
                 case (.remote, false): content.glassEffect(.regular.tint(slateTint), in: shape)
-                case (_, true): content.glassEffect(.regular.interactive(), in: shape)
-                case (_, false): content.glassEffect(.regular, in: shape)
+                case (_, true): content.glassEffect(.regular.tint(homeTint).interactive(), in: shape)
+                case (_, false): content.glassEffect(.regular.tint(homeTint), in: shape)
                 }
             } else {
                 legacyBody(content)
@@ -95,16 +82,24 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     private func legacyBody(_ content: Content) -> some View {
-        let baseMaterial: Material = style == .remote ? .ultraThinMaterial : (style == .homeThin ? .thinMaterial : .regularMaterial)
+        let rim: LinearGradient = (style == .remote || scheme == .dark)
+            ? LinearGradient(
+                colors: [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.36), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.14), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.06)],
+                startPoint: .top, endPoint: .bottom
+            )
+            : LinearGradient(
+                colors: [.white.opacity(0.78), .white.opacity(0.24), .black.opacity(0.10)],
+                startPoint: .top, endPoint: .bottom
+            )
         content
-            .background(baseMaterial, in: shape)
+            .background(.ultraThinMaterial, in: shape)
             .background(
                 style == .remote
-                    ? AnyShapeStyle(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.28))
+                    ? AnyShapeStyle(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.26))
                     : AnyShapeStyle(Color.clear),
                 in: shape
             )
-            .overlay(shape.strokeBorder(rimGradient, lineWidth: 0.85))
+            .overlay(shape.strokeBorder(rim, lineWidth: 1.0))
     }
 }
 

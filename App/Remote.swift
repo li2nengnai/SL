@@ -116,10 +116,14 @@ final class RemoteClient: NSObject, ObservableObject {
         if let payload = try? JSONSerialization.data(withJSONObject: hello),
            let text = String(data: payload, encoding: .utf8) {
             ws.send(.string(text)) { [weak self] err in
-                if err != nil {
+                if let err {
                     Task { @MainActor in
                         guard let self, self.connectionGeneration == gen, self.task === ws else { return }
-                        self.failConnection("未能连接到电脑端，或证书指纹不匹配。")
+                        let nsErr = err as NSError
+                        let detail = nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorTimedOut
+                            ? "连接电脑超时（\(url.host ?? ""):\(url.port ?? 0)），请检查电脑伴随程序是否正在共享且防火墙已放行。"
+                            : "未能连接到电脑端（\(url.host ?? ""):\(url.port ?? 0)，错误码 \(nsErr.code)），或证书指纹不匹配。"
+                        self.failConnection(detail)
                     }
                 }
             }
@@ -804,6 +808,7 @@ private struct QRScannerView: UIViewControllerRepresentable {
         var onCode: ((String) -> Void)?
         var onDenied: (() -> Void)?
         private let session = AVCaptureSession()
+        private var previewLayer: AVCaptureVideoPreviewLayer?
         private var fired = false
 
         override func viewDidLoad() {
@@ -814,6 +819,11 @@ private struct QRScannerView: UIViewControllerRepresentable {
                     if granted { self.startCapture() } else { self.onDenied?() }
                 }
             }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            previewLayer?.frame = view.bounds
         }
 
         private func startCapture() {
@@ -830,6 +840,7 @@ private struct QRScannerView: UIViewControllerRepresentable {
             preview.videoGravity = .resizeAspectFill
             preview.frame = view.bounds
             view.layer.addSublayer(preview)
+            self.previewLayer = preview
             DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
         }
 
