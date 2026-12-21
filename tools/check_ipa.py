@@ -24,6 +24,11 @@ with ZipFile(ipa) as bundle:
     assert info["CFBundleExecutable"] == "SL"
     assert info["UIDeviceFamily"] == [1]
     assert info["MinimumOSVersion"].startswith("17.")
+    assert info.get("NSAppTransportSecurity") == {
+        "NSExceptionDomains": {
+            "100.64.0.0/10": {"NSExceptionAllowsInsecureHTTPLoads": True},
+        },
+    }, "IPA must allow app-pinned TLS only for the Tailscale address range"
     assert struct.unpack("<II",data("SL")[:8]) == (0xfeedfacf,0x100000c)
     assert not any("/dist/" in name or name.endswith((".tsx",".html","index.css")) for name in names)
     assert base+"embedded.mobileprovision" not in names

@@ -14,6 +14,16 @@ targets:
   SL:
     type: application
     platform: iOS
+    info:
+      path: build/SL-Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            100.64.0.0/10:
+              # The remote client requires WSS and verifies the QR's leaf certificate pin.
+              NSExceptionAllowsInsecureHTTPLoads: true
     sources:
       - App
       - path: Media/Cloud.mp4
