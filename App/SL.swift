@@ -120,17 +120,22 @@ struct Home: View {
                                 .contentTransition(.interpolate)
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 13, weight: .bold))
-                                .frame(width: 24, height: 24).background(.primary.opacity(0.07), in: Circle())
+                                .frame(width: 26, height: 26).slGlass(in: Circle(), style: .home)
                         }
                     }.contentShape(Rectangle())
                 }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
                 Spacer(minLength: 8)
-                Button { page = .recent } label: {
-                    Image(systemName: "clock.arrow.circlepath").frame(width: 46, height: 46)
-                }.accessibilityLabel("最近")
-                Button { page = .options } label: {
-                    Image(systemName: "slider.horizontal.3").frame(width: 44, height: 46)
-                }.accessibilityLabel("空间设置").accessibilityIdentifier("options")
+                SLGlassGroup(spacing: 8) {
+                    HStack(spacing: 2) {
+                        Button { page = .recent } label: {
+                            Image(systemName: "clock.arrow.circlepath").frame(width: 44, height: 44)
+                        }.accessibilityLabel("最近")
+                        Button { page = .options } label: {
+                            Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+                        }.accessibilityLabel("空间设置").accessibilityIdentifier("options")
+                    }
+                    .slGlass(in: Capsule(), style: .home, interactive: true)
+                }
             }
         }
         .buttonStyle(.plain)
@@ -237,43 +242,44 @@ struct Home: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 14) {
-            if editing {
-                Text("拖动摆放，右下角切换大小")
-                    .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
-            } else if active.resume, let last = active.recent.first, last != main.id,
-                      let item = desk.data.tool(last), item.kind != .space {
-                Button { launch(item) } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "arrow.uturn.forward")
-                        Text("继续 · " + item.name).lineLimit(1)
-                        Image(systemName: "chevron.right").font(.caption2.bold())
-                    }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
-                        .background(.regularMaterial, in: Capsule())
-                }.buttonStyle(SoftPress()).accessibilityIdentifier("resume")
-            }
-            HStack(spacing: 12) {
-                Button {
-                    if editing { page = .primary }
-                    else { launch(main) }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: editing ? "slider.horizontal.3" : main.icon)
-                        Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
-                    .foregroundStyle(Color(uiColor: .systemBackground))
-                    .background(.primary, in: Capsule())
-                }.accessibilityIdentifier("main-action")
-                Button { page = editing ? .add : .library } label: {
-                    Image(systemName: editing ? "plus" : "square.grid.2x2")
-                        .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
-                        .background(.regularMaterial, in: Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.35)))
-                }.accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
-            }.buttonStyle(SoftPress()).shadow(color: .black.opacity(0.12),radius: 14,y: 5)
-        }.frame(maxWidth: .infinity).padding(.top, 14)
+        SLGlassGroup(spacing: 12) {
+            VStack(spacing: 14) {
+                if editing {
+                    Text("拖动摆放，右下角切换大小")
+                        .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
+                        .slGlass(in: Capsule(), style: .home)
+                } else if active.resume, let last = active.recent.first, last != main.id,
+                          let item = desk.data.tool(last), item.kind != .space {
+                    Button { launch(item) } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "arrow.uturn.forward")
+                            Text("继续 · " + item.name).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.caption2.bold())
+                        }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
+                            .slGlass(in: Capsule(), style: .home, interactive: true)
+                    }.buttonStyle(SoftPress()).accessibilityIdentifier("resume")
+                }
+                HStack(spacing: 12) {
+                    Button {
+                        if editing { page = .primary }
+                        else { launch(main) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: editing ? "slider.horizontal.3" : main.icon)
+                            Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
+                        }
+                        .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
+                        .foregroundStyle(Color(uiColor: .systemBackground))
+                        .background(.primary, in: Capsule())
+                    }.accessibilityIdentifier("main-action")
+                    Button { page = editing ? .add : .library } label: {
+                        Image(systemName: editing ? "plus" : "square.grid.2x2")
+                            .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
+                            .slGlass(in: Circle(), style: .home, interactive: true)
+                    }.accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+                }.buttonStyle(SoftPress()).shadow(color: .black.opacity(0.12),radius: 14,y: 5)
+            }.frame(maxWidth: .infinity).padding(.top, 14)
+        }
     }
 
     private func switchSpace(_ id: String) {

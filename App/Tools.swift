@@ -5,37 +5,44 @@ struct PinFace: View {
     let item: Tool
     let size: Int
     @State private var photo: UIImage?
-    @Environment(\.accessibilityReduceTransparency) private var opaque
     var body: some View {
-        Group {
+        let corner: CGFloat = size == 2 ? 26 : 25
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        return Group {
             if item.kind == .photo, let photo {
                 GeometryReader { box in
                     Image(uiImage: photo).resizable().scaledToFill()
                         .frame(width: box.size.width, height: box.size.height).clipped()
                 }
-            } else if size == 0 {
-                Image(systemName: item.icon).font(.title3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .secondarySystemBackground))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(.primary.opacity(0.08)))
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 9) {
-                        Image(systemName: item.icon).font(.system(size: 17,weight: .medium))
-                        if size == 2 || item.kind != .clock {
-                            Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Group {
+                    if size == 0 {
+                        Image(systemName: item.icon).font(.title3)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 9) {
+                                Image(systemName: item.icon).font(.system(size: 17,weight: .medium))
+                                if size == 2 || item.kind != .clock {
+                                    Text(item.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                }
+                                if size == 1 {
+                                    if item.kind == .space || item.kind == .link { Spacer(minLength: 0); Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.secondary) }
+                                    if [.clock,.counter,.countdown].contains(item.kind) { detail }
+                                }
+                            }
+                            if size == 2 { detail }
                         }
-                        if size == 1 {
-                            if item.kind == .space || item.kind == .link { Spacer(minLength: 0); Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.secondary) }
-                            if [.clock,.counter,.countdown].contains(item.kind) { detail }
-                        }
+                        .minimumScaleFactor(0.75).padding(.horizontal, 16)
                     }
-                    if size == 2 { detail }
                 }
-                .minimumScaleFactor(0.75).padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == 0 ? .center : .leading)
+                .slGlass(in: shape, style: .homeThin, interactive: true)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == 0 ? .center : .leading)
-        .background(opaque ? AnyShapeStyle(Color(uiColor: .secondarySystemBackground)) : AnyShapeStyle(.thinMaterial))
-        .clipShape(RoundedRectangle(cornerRadius: size == 2 ? 26 : 25, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).strokeBorder(.primary.opacity(0.08)))
         .task(id: item.date) {
             if item.kind == .photo { photo = UIImage(contentsOfFile: Desk.photo(item.id).path) }
         }

@@ -82,8 +82,8 @@ final class RemoteClient: NSObject, ObservableObject {
               !invite.tok.isEmpty,
               let fpBytes = Data(hexString: invite.fp), fpBytes.count == 32,
               let url = URL(string: invite.ep),
-              Self.isValidLanEndpoint(url) else {
-            reportFailure("二维码格式无效或非局域网地址。")
+              Self.isValidRemoteEndpoint(url) else {
+            reportFailure("二维码格式无效或非局域网/Tailscale 地址。")
             return
         }
         if Date().timeIntervalSince1970 > invite.exp {
@@ -284,7 +284,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private static func isValidLanEndpoint(_ url: URL) -> Bool {
+    private static func isValidRemoteEndpoint(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "wss",
               let host = url.host, !host.isEmpty else { return false }
         if let port = url.port, !(1...65535).contains(port) { return false }
@@ -304,6 +304,7 @@ final class RemoteClient: NSObject, ObservableObject {
         if octets[0] == 10 { return true }
         if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
         if octets[0] == 192 && octets[1] == 168 { return true }
+        if octets[0] == 100 && (64...127).contains(octets[1]) { return true } // Tailscale CGNAT 100.64.0.0/10
         return false
     }
 }
@@ -481,13 +482,6 @@ struct RemoteView: View {
         )
     }
 
-    private var glassCapsuleBackground: some View {
-        Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(Capsule().fill(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.68)))
-            .overlay(Capsule().strokeBorder(glassStroke, lineWidth: 1))
-    }
-
     private func statusCardView(navTitle: String, icon: String, accent: Color, title: String, subtitle: String, actionTitle: String, isPrimaryAction: Bool, action: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             HStack {
@@ -585,7 +579,7 @@ struct RemoteView: View {
                             .padding(.horizontal, 16)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
-                            .background(glassCapsuleBackground)
+                            .slGlass(in: Capsule(), style: .remote, interactive: true)
                     }
                     .buttonStyle(SoftPress())
                     Spacer()
@@ -598,7 +592,7 @@ struct RemoteView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(glassCapsuleBackground)
+                    .slGlass(in: Capsule(), style: .remote)
                     .padding(.bottom, 32)
             }
         }
@@ -707,7 +701,7 @@ struct RemoteView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(minHeight: 36)
-                .background(glassCapsuleBackground)
+                .slGlass(in: Capsule(), style: .remote)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
@@ -783,7 +777,7 @@ struct RemoteView: View {
                 .foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
                 .padding(.horizontal, 10)
                 .frame(minHeight: expanded ? 48 : 54)
-                .background(glassCapsuleBackground)
+                .slGlass(in: Capsule(), style: .remote, interactive: true)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)

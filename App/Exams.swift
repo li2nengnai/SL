@@ -105,14 +105,19 @@ struct Exams: View {
             }.padding(20)
         }.id(paper.index)
         .safeAreaInset(edge:.bottom) {
-            HStack {
-                Button("上一题") { study.progress.exam?.index -= 1 }.disabled(paper.index == paper.range.lowerBound)
-                Spacer()
-                Text("\(paper.index+1-paper.range.lowerBound) / \(paper.range.count)").monospacedDigit().foregroundStyle(.secondary)
-                Spacer()
-                if paper.index+1 == paper.range.upperBound { Button("交卷") { confirm = true } }
-                else { Button("下一题") { study.progress.exam?.index += 1 } }
-            }.font(.headline).padding(.horizontal,22).frame(height:58).background(.regularMaterial)
+            SLGlassGroup(spacing: 12) {
+                HStack {
+                    Button("上一题") { study.progress.exam?.index -= 1 }.disabled(paper.index == paper.range.lowerBound)
+                    Spacer()
+                    Text("\(paper.index+1-paper.range.lowerBound) / \(paper.range.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Spacer()
+                    if paper.index+1 == paper.range.upperBound { Button("交卷") { confirm = true } }
+                    else { Button("下一题") { study.progress.exam?.index += 1 } }
+                }
+                .font(.headline).padding(.horizontal,20).frame(height:52)
+                .slGlass(in: Capsule(), style: .home, interactive: true)
+            }
+            .padding(.horizontal,16).padding(.bottom,6)
         }
         .task(id:paper.deadline) {
             let seconds = paper.deadline.timeIntervalSinceNow
