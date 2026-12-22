@@ -231,6 +231,8 @@ private struct RemotePacket: Decodable {
     let nonce: String?
     let host_fp: String?
     let trusted: Bool?
+    let hq: Bool?
+    let ts: Double?
     let data: String?
 }
 
@@ -248,6 +250,11 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var frameSeq: Int = 0
     @Published private(set) var hasDecodedFirstFrame = false
     @Published private(set) var needsRepair = false
+    @Published private(set) var rttMs: Int?
+    @Published private(set) var currentFps: Double = 0
+    @Published private(set) var isHighQualityStill = false
+
+    private var frameTimestamps: [Date] = []
 
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -392,7 +399,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
-        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForRequest = 12
         let delegate = PinningDelegate(expectedFingerprint: fpBytes)
         let urlSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         let ws = urlSession.webSocketTask(with: url)
@@ -422,6 +429,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 "device_id": devId,
                 "device_name": UIDevice.current.name,
                 "pubkey": pub,
+                "bin_frames": true,
+                "frame_ack": true,
             ]
         } else {
             clientNonce = Self.randomNonce()
@@ -430,6 +439,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 "v": 2,
                 "device_id": devId,
                 "client_nonce": clientNonce,
+                "bin_frames": true,
+                "frame_ack": true,
             ]
         }
 
@@ -452,12 +463,12 @@ final class RemoteClient: NSObject, ObservableObject {
             }
         }
 
-        // Separate 6-second initial handshake budget before enabling 2.4s heartbeat watchdog
+        // Separate 10-second initial handshake budget (tolerates cellular DERP relay) before 12s heartbeat watchdog
         initialBudgetTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6.0))
+            try? await Task.sleep(for: .seconds(10.0))
             guard !Task.isCancelled else { return }
             guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
-            self.recordTerminalError(domain: "SLTimeout", code: "initial_6s", reason: "6 秒内未收到电脑端首个响应，请重试。")
+            self.recordTerminalError(domain: "SLTimeout", code: "initial_10s", reason: "10 秒内未收到电脑端首个响应，请重试。")
         }
 
         startReceiveLoop(ws, gen: gen)
@@ -497,15 +508,16 @@ final class RemoteClient: NSObject, ObservableObject {
                 guard let self, self.connectionGeneration == gen, self.task === ws, self.hasReceivedServerResponse else { break }
                 switch self.stage {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
-                    if Date().timeIntervalSince(self.lastInboundAt) > 2.4 {
-                        self.recordTerminalError(domain: "SLHeartbeat", code: "timeout_2.4s", reason: "与电脑端失去心跳，已安全断开。")
+                    if Date().timeIntervalSince(self.lastInboundAt) > 12.0 {
+                        self.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "与电脑端失去心跳，已安全断开。")
                         return
                     }
                 default:
                     break
                 }
-                if ticks % 3 == 0 {
-                    ws.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
+                if ticks % 6 == 0 {
+                    let tsMs = Int(Date().timeIntervalSince1970 * 1000)
+                    ws.send(.string("{\"type\":\"ping\",\"ts\":\(tsMs)}")) { [weak self] err in
                         if let err {
                             Task { @MainActor in
                                 guard let self, self.connectionGeneration == gen, self.task === ws else { return }
@@ -531,6 +543,10 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
+        if case .data(let bin) = message, bin.count >= 28, bin.prefix(4) == Data("SLF2".utf8) {
+            handleBinaryFrame(bin, ws: ws, gen: gen)
+            return
+        }
         let rawData: Data?
         switch message {
         case .string(let s): rawData = s.data(using: .utf8)
@@ -543,6 +559,15 @@ final class RemoteClient: NSObject, ObservableObject {
         case "pong":
             guard hasReceivedServerResponse else { return }
             switch stage {
+            case .waiting, .hostStatus, .viewOnly:
+                markValidProtocolResponse(ws, gen: gen)
+                if let sentTs = pkt.ts, sentTs > 0 {
+                    let nowMs = Date().timeIntervalSince1970 * 1000
+                    rttMs = max(1, Int(nowMs - sentTs))
+                }
+            default:
+                return
+            }
             case .waiting, .hostStatus, .viewOnly:
                 markValidProtocolResponse(ws, gen: gen)
             default:
@@ -658,17 +683,9 @@ final class RemoteClient: NSObject, ObservableObject {
             guard let b64 = pkt.data, let imgData = Data(base64Encoded: b64),
                   let image = UIImage(data: imgData),
                   image.size.width > 0, image.size.height > 0 else { return }
-            markValidProtocolResponse(ws, gen: gen)
-            frameImage = image
-            frameSize = CGSize(width: CGFloat(pkt.w ?? Int(image.size.width)),
-                               height: CGFloat(pkt.h ?? Int(image.size.height)))
-            frameSeq = seq
-            if !hasDecodedFirstFrame {
-                hasDecodedFirstFrame = true
-                diagnostic.stage = "已连接（只读）"
-                diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
-                UIAccessibility.post(notification: .announcement, argument: "已连接，仅可查看")
-            }
+            let fw = CGFloat(pkt.w ?? Int(image.size.width))
+            let fh = CGFloat(pkt.h ?? Int(image.size.height))
+            applyDecodedFrame(image: image, fullSize: CGSize(width: fw, height: fh), rect: nil, isFull: true, hqStill: pkt.hq ?? false, seq: seq, ws: ws, gen: gen)
 
         case "stopped":
             guard let reason = pkt.reason, !reason.isEmpty else { return }
@@ -685,6 +702,95 @@ final class RemoteClient: NSObject, ObservableObject {
 
         default:
             break
+        }
+    }
+
+    private func handleBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) {
+        guard case .viewOnly = stage, data.count >= 28 else { return }
+        func u16(_ off: Int) -> Int { (Int(data[off]) << 8) | Int(data[off + 1]) }
+        func u32(_ off: Int) -> Int { (Int(data[off]) << 24) | (Int(data[off + 1]) << 16) | (Int(data[off + 2]) << 8) | Int(data[off + 3]) }
+
+        let flags = data[4]
+        let ver = u16(5)
+        let seq = u32(7)
+        let fullW = u16(11)
+        let fullH = u16(13)
+        let x = u16(15)
+        let y = u16(17)
+        let tw = u16(19)
+        let th = u16(21)
+        let sidLen = Int(data[23])
+        guard data.count > 24 + sidLen else { return }
+        let sidData = data.subdata(in: 24..<(24 + sidLen))
+        guard let sid = String(data: sidData, encoding: .utf8), sid == expectedSid else { return }
+        guard let expVer = expectedVer else { return }
+        if ver != expVer {
+            recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
+            return
+        }
+        guard seq > frameSeq else { return }
+        let jpegData = data.subdata(in: (24 + sidLen)..<data.count)
+        guard let image = UIImage(data: jpegData), image.size.width > 0, image.size.height > 0 else { return }
+        let isFull = (flags & 1) != 0
+        let hqStill = (flags & 2) != 0
+        let rect = isFull ? nil : CGRect(x: x, y: y, width: tw, height: th)
+        applyDecodedFrame(
+            image: image,
+            fullSize: CGSize(width: max(1, fullW), height: max(1, fullH)),
+            rect: rect,
+            isFull: isFull,
+            hqStill: hqStill,
+            seq: seq,
+            ws: ws,
+            gen: gen
+        )
+    }
+
+    private func applyDecodedFrame(
+        image: UIImage,
+        fullSize: CGSize,
+        rect: CGRect?,
+        isFull: Bool,
+        hqStill: Bool,
+        seq: Int,
+        ws: URLSessionWebSocketTask,
+        gen: UInt64
+    ) {
+        markValidProtocolResponse(ws, gen: gen)
+        if isFull || frameImage == nil || rect == nil {
+            frameImage = image
+        } else if let prev = frameImage, let r = rect {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: fullSize, format: format)
+            frameImage = renderer.image { _ in
+                prev.draw(in: CGRect(origin: .zero, size: fullSize))
+                image.draw(in: r)
+            }
+        }
+        frameSize = fullSize
+        frameSeq = seq
+        isHighQualityStill = hqStill
+
+        let now = Date()
+        frameTimestamps.append(now)
+        frameTimestamps.removeAll { now.timeIntervalSince($0) > 2.0 }
+        if frameTimestamps.count >= 2, let first = frameTimestamps.first {
+            let dt = max(0.25, now.timeIntervalSince(first))
+            currentFps = Double(frameTimestamps.count - 1) / dt
+        }
+
+        if !hasDecodedFirstFrame {
+            hasDecodedFirstFrame = true
+            diagnostic.stage = "已连接（只读）"
+            diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
+            UIAccessibility.post(notification: .announcement, argument: "已连接，仅可查看")
+        }
+        let ack: [String: Any] = rttMs != nil
+            ? ["type": "frame_ack", "seq": seq, "rtt_ms": rttMs!]
+            : ["type": "frame_ack", "seq": seq]
+        if let d = try? JSONSerialization.data(withJSONObject: ack), let s = String(data: d, encoding: .utf8) {
+            ws.send(.string(s)) { _ in }
         }
     }
 
@@ -727,6 +833,10 @@ final class RemoteClient: NSObject, ObservableObject {
         frameImage = nil
         frameSize = .zero
         frameSeq = 0
+        rttMs = nil
+        currentFps = 0
+        isHighQualityStill = false
+        frameTimestamps.removeAll()
         expectedSid = nil
         expectedVer = nil
         hasDecodedFirstFrame = false
@@ -1184,6 +1294,15 @@ struct RemoteView: View {
 
                     Text(host).font(.caption.weight(.medium)).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
                         .lineLimit(1).truncationMode(.tail).layoutPriority(0)
+                    if client.hasDecodedFirstFrame {
+                        let rttTxt = client.rttMs.map { "\($0)ms" } ?? "—"
+                        let fpsTxt = String(format: "%.0ffps", max(0, client.currentFps))
+                        let hqTxt = client.isHighQualityStill ? "·高清" : ""
+                        Text("\(rttTxt)·\(fpsTxt)\(hqTxt)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     Spacer(minLength: 4)
                     Button { client.disconnect() } label: {
                         Text("结束").font(.caption.weight(.semibold)).foregroundStyle(Color(red: 0.886, green: 0.573, blue: 0.553))
