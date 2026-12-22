@@ -26,6 +26,7 @@ targets:
               NSExceptionAllowsInsecureHTTPLoads: true
     sources:
       - App
+      - Shared
       - path: Media/Cloud.mp4
         buildPhase: resources
       - path: Media/Still.jpg
@@ -51,6 +52,31 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "仅在你主动连接本地设备或同步学习资料时访问局域网。"
         INFOPLIST_KEY_NSCameraUsageDescription: "仅在你主动扫描电脑端一次性二维码时使用相机。"
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - target: SLWidgetExtension
+        embed: true
+  SLWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - SLWidget
+      - Shared
+    info:
+      path: build/SLWidget-Info.plist
+      properties:
+        CFBundleDisplayName: SL
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.li2nengnai.sl.widget
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: SL
         SUPPORTS_MACCATALYST: NO
   SLUITests:
     type: bundle.ui-testing

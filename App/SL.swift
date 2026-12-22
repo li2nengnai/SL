@@ -52,7 +52,7 @@ struct Home: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background {
-            Sky(active: page == nil && editor == nil && study == nil && !graph && !remote && !editing,
+            Sky(active: page == nil && editor == nil && study == nil && !graph && !remote,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -65,9 +65,10 @@ struct Home: View {
                 page = nil
                 beginEdit()
             })
-            .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.large])
+            .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.fraction(0.84), .large])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(32)
+            .presentationBackground(.ultraThinMaterial)
         }
         .sheet(item: $editor) { item in
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
@@ -95,17 +96,36 @@ struct Home: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 0) {
             if editing {
-                Button("取消") {
-                    if let old = layoutBeforeEdit {
-                        desk.data.active.pins = old.pins.filter { desk.data.tool($0.id) != nil }
-                        desk.data.active.primary = desk.data.tool(old.primary) == nil ? "new" : old.primary
+                SLGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            if let old = layoutBeforeEdit {
+                                desk.data.active.pins = old.pins.filter { desk.data.tool($0.id) != nil }
+                                desk.data.active.primary = desk.data.tool(old.primary) == nil ? "new" : old.primary
+                            }
+                            finishEdit()
+                        } label: {
+                            Text("取消")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 15).frame(height: 36)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress(fade: false))
+                        Spacer()
+                        Text("布置桌面").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(action: finishEdit) {
+                            Text("完成")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 16).frame(height: 36)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress(fade: false))
+                        .accessibilityIdentifier("finish-edit")
                     }
-                    finishEdit()
-                }.frame(height: 44)
-                Spacer()
-                Text("布置桌面").font(.headline)
-                Spacer()
-                Button("完成", action: finishEdit).bold().frame(height: 44).accessibilityIdentifier("finish-edit")
+                }
             } else {
                 Button { page = .spaces } label: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -158,9 +178,9 @@ struct Home: View {
                     })
                 if editing {
                     Canvas { context, rect in
-                        for x in stride(from: 1.0, through: rect.width, by: 20) {
-                            for y in stride(from: 1.0, through: rect.height, by: 20) {
-                                context.fill(Path(ellipseIn: CGRect(x:x,y:y,width:2,height:2)), with:.color(.primary.opacity(0.19)))
+                        for x in stride(from: 2.0, through: rect.width, by: 22) {
+                            for y in stride(from: 2.0, through: rect.height, by: 22) {
+                                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 2.4, height: 2.4)), with: .color(.primary.opacity(0.16)))
                             }
                         }
                     }.allowsHitTesting(false)
@@ -183,43 +203,39 @@ struct Home: View {
         let delta = dragging ? translation : .zero
         return Group {
             if editing {
-                PinFace(item: item, size: pin.size)
-                    .frame(width: w, height: h)
-                    .contentShape(Rectangle())
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("move-" + item.id)
-                    .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global).onChanged { value in
+                EditingPinCard(
+                    item: item,
+                    pin: pin,
+                    width: w,
+                    height: h,
+                    dragging: dragging,
+                    reduce: reduce,
+                    onDragChanged: { value in
                         drag = pin.id
                         translation = value.translation
-                    }.onEnded { value in
+                    },
+                    onDragEnded: { value in
                         guard let index = active.pins.firstIndex(where: { $0.id == pin.id }) else { return }
                         var pins = active.pins
                         var moved = pins.remove(at: index)
-                        moved.x = max(0, min(size.width-w, x + value.translation.width)) / size.width
-                        moved.y = max(0, min(size.height-h, y + value.translation.height)) / size.height
+                        moved.x = max(0, min(size.width - w, x + value.translation.width)) / size.width
+                        moved.y = max(0, min(size.height - h, y + value.translation.height)) / size.height
                         pins.append(moved)
                         withAnimation(motion) {
                             desk.data.active.pins = pins
                             drag = nil
                             translation = .zero
                         }
-                    })
-                    .overlay(alignment: .topLeading) {
-                        Button { withAnimation(motion) { desk.data.active.pins.removeAll { $0.id == pin.id } } } label: {
-                            Image(systemName: "minus.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white,.black)
-                                .font(.title3).frame(width: 40,height: 40)
-                        }.offset(x: -18, y: -16).accessibilityLabel("移除" + item.name)
+                    },
+                    onRemove: {
+                        withAnimation(motion) { desk.data.active.pins.removeAll { $0.id == pin.id } }
+                    },
+                    onResize: {
+                        if let i = active.pins.firstIndex(where: { $0.id == pin.id }) {
+                            withAnimation(motion) { desk.data.active.pins[i].size = (pin.size + 1) % 3 }
+                        }
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        Button {
-                            if let i = active.pins.firstIndex(where: { $0.id == pin.id }) {
-                                withAnimation(motion) { desk.data.active.pins[i].size = (pin.size + 1) % 3 }
-                            }
-                        } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right.circle.fill").symbolRenderingMode(.palette)
-                                .foregroundStyle(.black,.white).font(.title3).frame(width: 40,height: 40)
-                        }.offset(x: 15, y: 14).accessibilityLabel("调整大小")
-                    }
+                )
             } else {
                 Button { launch(item) } label: {
                     PinFace(item: item, size: pin.size).frame(width: w, height: h).contentShape(Rectangle())
@@ -338,5 +354,93 @@ struct SoftPress: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduce ? (fade ? 0.954 : 0.97) : 1)
             .opacity(fade && configuration.isPressed ? 0.78 : 1)
             .animation(reduce ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+    }
+}
+
+private struct EditingPinCard: View {
+    let item: Tool
+    let pin: Pin
+    let width: CGFloat
+    let height: CGFloat
+    let dragging: Bool
+    let reduce: Bool
+    let onDragChanged: (DragGesture.Value) -> Void
+    let onDragEnded: (DragGesture.Value) -> Void
+    let onRemove: () -> Void
+    let onResize: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var jiggleOn = false
+
+    private var baseAngle: Double { pin.id.hashValue % 2 == 0 ? 1.25 : -1.25 }
+    private var badgeFill: Color {
+        let base = scheme == .dark
+            ? Color(red: 0.173, green: 0.208, blue: 0.259) // #2C3542
+            : Color(red: 0.925, green: 0.937, blue: 0.957) // #ECEFF4
+        return reduceTransparency ? base : base.opacity(0.92)
+    }
+    private var badgeInk: Color {
+        scheme == .dark ? .white : Color(red: 0.078, green: 0.094, blue: 0.122)
+    }
+
+    var body: some View {
+        PinFace(item: item, size: pin.size)
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("move-" + item.id)
+            .gesture(
+                DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                    .onChanged(onDragChanged)
+                    .onEnded(onDragEnded)
+            )
+            .rotationEffect(.degrees((!reduce && !dragging) ? (jiggleOn ? baseAngle : -baseAngle) : 0))
+            .overlay(alignment: .topLeading) {
+                Button(action: onRemove) {
+                    Image(systemName: "minus")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(badgeInk)
+                        .frame(width: 26, height: 26)
+                        .background(badgeFill, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress(fade: false))
+                .offset(x: -18, y: -16)
+                .accessibilityLabel("移除" + item.name)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Button(action: onResize) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(badgeInk)
+                        .frame(width: 26, height: 26)
+                        .background(badgeFill, in: Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress(fade: false))
+                .offset(x: 15, y: 14)
+                .accessibilityLabel("调整大小")
+            }
+            .onAppear { syncJiggle() }
+            .onChange(of: dragging) { _, _ in syncJiggle() }
+            .onChange(of: reduce) { _, _ in syncJiggle() }
+    }
+
+    private func syncJiggle() {
+        if !reduce && !dragging {
+            jiggleOn = false
+            withAnimation(.easeInOut(duration: 0.13).repeatForever(autoreverses: true)) {
+                jiggleOn = true
+            }
+        } else {
+            withAnimation(.default) {
+                jiggleOn = false
+            }
+        }
     }
 }

@@ -3,6 +3,8 @@ import SwiftUI
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -89,12 +91,28 @@ struct Panel: View {
                             if active.id == space.id { Image(systemName: "checkmark").fontWeight(.semibold) }
                         }.frame(minHeight: 38).contentShape(Rectangle())
                     }
+                    .listRowBackground(glassRowBg)
                 }.onMove { src, dest in desk.data.spaces.move(fromOffsets: src, toOffset: dest) }
             } footer: { Text("也可以在云海上左右轻扫切换空间。") }
             Button { create = true; rename = ""; showName = true } label: {
                 Label("新建空间", systemImage:"plus").frame(minHeight: 36)
-            }.accessibilityIdentifier("new-space")
-        }.environment(\.editMode, .constant(reorder ? .active : .inactive))
+            }
+            .listRowBackground(glassRowBg)
+            .accessibilityIdentifier("new-space")
+        }
+        .scrollContentBackground(.hidden)
+        .environment(\.editMode, .constant(reorder ? .active : .inactive))
+    }
+
+    private var glassRowBg: Color {
+        if reduceTransparency {
+            return scheme == .dark
+                ? Color(red: 0.141, green: 0.149, blue: 0.161) // #242629
+                : Color(red: 0.953, green: 0.945, blue: 0.925) // #F3F1EC
+        }
+        return scheme == .dark
+            ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.09)
+            : Color.white.opacity(0.56)
     }
 
     private var options: some View {
@@ -118,6 +136,7 @@ struct Panel: View {
                     Button("删除这个空间",role:.destructive) { confirmRemove = true }
                 }
             } header: { Text(active.name) }
+            .listRowBackground(glassRowBg)
             Section {
                 Picker("外观", selection: $desk.data.appearance) {
                     Text("跟随系统").tag(0)
@@ -133,13 +152,16 @@ struct Panel: View {
                     }
                 }
             } footer: { Text("开启系统的「减弱动态效果」后，云海保持静止。") }
+            .listRowBackground(glassRowBg)
             Section {
                 Button { choose(desk.data.tool("/import-export")!) } label: {
                     Label("学习备份",systemImage:"archivebox")
                 }
                 LabeledContent("SL", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
             } footer: { Text("在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") }
+            .listRowBackground(glassRowBg)
         }
+        .scrollContentBackground(.hidden)
     }
 
     private var catalog: some View {
@@ -158,26 +180,33 @@ struct Panel: View {
                     .accessibilityIdentifier("create-item")
                     if mode == .library { Button(action:edit) { Label("布置桌面",systemImage:"rectangle.3.group") } }
                 }
+                .listRowBackground(glassRowBg)
             }
             if mode == .recent {
                 Section(active.name) {
                     ForEach(results) { row($0) }
                     if results.isEmpty { Text("这里会保留最近打开的内容。").foregroundStyle(.secondary) }
                 }
+                .listRowBackground(glassRowBg)
                 Section {
                     if let history = desk.data.tool("/history") { Button("查看学习记录") { choose(history) } }
                     if !active.recent.isEmpty { Button("清空最近列表",role:.destructive) { desk.data.active.recent = [] } }
                 }
+                .listRowBackground(glassRowBg)
             } else {
                 let matches = results
                 Section("个人") { ForEach(matches.filter { $0.kind != .study && $0.kind != .space }) { row($0) } }
+                    .listRowBackground(glassRowBg)
                 Section("学习") { ForEach(matches.filter { $0.kind == .study }) { row($0) } }
+                    .listRowBackground(glassRowBg)
                 if mode != .primary {
                     Section("空间") { ForEach(matches.filter { $0.kind == .space }) { row($0) } }
+                        .listRowBackground(glassRowBg)
                 }
                 if matches.isEmpty { ContentUnavailableView.search(text: query) }
             }
         }
+        .scrollContentBackground(.hidden)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
     }
 

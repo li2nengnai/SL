@@ -1,0 +1,74 @@
+import ActivityKit
+import Foundation
+
+@MainActor
+final class LiveActivityManager {
+    static let shared = LiveActivityManager()
+    private var currentActivity: Activity<SLActivityAttributes>?
+
+    private init() {}
+
+    func update(
+        hostName: String,
+        phase: SLRemoteActivityPhase,
+        connectionState: String,
+        agentName: String = "SL 远程",
+        taskProgress: Double,
+        statusDetail: String
+    ) {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let state = SLActivityAttributes.ContentState(
+            phase: phase,
+            connectionState: connectionState,
+            agentName: agentName,
+            taskProgress: taskProgress,
+            statusDetail: statusDetail
+        )
+        if let existing = currentActivity, existing.attributes.hostName != hostName {
+            currentActivity = nil
+            Task {
+                await existing.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+        for act in Activity<SLActivityAttributes>.activities where act.attributes.hostName != hostName {
+            Task {
+                await act.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+        if currentActivity == nil,
+           let reusable = Activity<SLActivityAttributes>.activities.first(where: { $0.attributes.hostName == hostName }) {
+            currentActivity = reusable
+        }
+        if let existing = currentActivity, existing.attributes.hostName == hostName {
+            Task {
+                await existing.update(ActivityContent(state: state, staleDate: nil))
+            }
+            return
+        }
+        let attrs = SLActivityAttributes(hostName: hostName)
+        do {
+            currentActivity = try Activity.request(
+                attributes: attrs,
+                content: ActivityContent(state: state, staleDate: nil),
+                pushType: nil
+            )
+        } catch {
+            // Local Live Activity unavailable or declined by user; never block remote session.
+        }
+    }
+
+    func endAll() {
+        let active = currentActivity
+        currentActivity = nil
+        if let active {
+            Task {
+                await active.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+        for act in Activity<SLActivityAttributes>.activities {
+            Task {
+                await act.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+}

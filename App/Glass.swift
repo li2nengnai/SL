@@ -63,8 +63,8 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                let slateTint = Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.24)
-                let homeTint = scheme == .dark ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.10) : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.07) // #C4D6E8@10% / #38485C@7%
+                let slateTint = Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.26)
+                let homeTint = scheme == .dark ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.14) : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.11)
                 switch (style, interactive) {
                 case (.remote, true): content.glassEffect(.regular.tint(slateTint).interactive(), in: shape)
                 case (.remote, false): content.glassEffect(.regular.tint(slateTint), in: shape)
@@ -95,8 +95,12 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
             .background(.ultraThinMaterial, in: shape)
             .background(
                 style == .remote
-                    ? AnyShapeStyle(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.26))
-                    : AnyShapeStyle(Color.clear),
+                    ? AnyShapeStyle(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.28))
+                    : AnyShapeStyle(
+                        scheme == .dark
+                            ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.08)
+                            : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.08)
+                    ),
                 in: shape
             )
             .overlay(shape.strokeBorder(rim, lineWidth: 1.0))

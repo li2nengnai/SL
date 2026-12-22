@@ -315,8 +315,8 @@ final class RemoteClient: NSObject, ObservableObject {
               let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32,
               let url = URL(string: rec.ep),
               Self.isValidRemoteEndpoint(url) else {
-            recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑记录无效，请重新配对。")
             needsRepair = true
+            recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑记录无效，请重新配对。")
             return
         }
         isPairingFlow = false
@@ -340,7 +340,6 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func reportFailure(_ reason: String, domain: String = "SLRemote", code: String = "client_error") {
-        clearFrameAndSocket()
         recordTerminalError(domain: domain, code: code, reason: reason)
     }
 
@@ -376,7 +375,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?) {
-        clearFrameAndSocket()
+        clearFrameAndSocket(endLiveActivity: false)
         connectionGeneration &+= 1
         let gen = connectionGeneration
         expectedHost = host
@@ -396,6 +395,7 @@ final class RemoteClient: NSObject, ObservableObject {
             errorCode: "—"
         )
         stage = .connecting(host: host)
+        LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中", taskProgress: 0.25, statusDetail: "安全握手中")
 
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
@@ -568,11 +568,6 @@ final class RemoteClient: NSObject, ObservableObject {
             default:
                 return
             }
-            case .waiting, .hostStatus, .viewOnly:
-                markValidProtocolResponse(ws, gen: gen)
-            default:
-                return
-            }
 
         case "pair_pending":
             guard isPairingFlow, case .connecting = stage else { return }
@@ -581,14 +576,15 @@ final class RemoteClient: NSObject, ObservableObject {
             let code = pkt.code ?? activeCode
             diagnostic.stage = "等待电脑批准"
             stage = .waiting(host: host, code: code)
+            LiveActivityManager.shared.update(hostName: host, phase: .waiting, connectionState: "等待电脑批准", taskProgress: 0.5, statusDetail: "请在电脑确认")
 
         case "challenge":
             guard !isPairingFlow, case .connecting = stage,
                   let serverNonce = pkt.nonce, !serverNonce.isEmpty else { return }
             markValidProtocolResponse(ws, gen: gen)
             guard pkt.host_fp == expectedFpHex else {
-                recordTerminalError(domain: "SLAuth", code: "host_mismatch", reason: "电脑身份指纹不匹配，需重新配对。")
                 needsRepair = true
+                recordTerminalError(domain: "SLAuth", code: "host_mismatch", reason: "电脑身份指纹不匹配，需重新配对。")
                 return
             }
             guard case .success(let devId) = RemoteKeychain.deviceIdResult(),
@@ -598,8 +594,8 @@ final class RemoteClient: NSObject, ObservableObject {
                     clientNonce: clientNonce,
                     serverNonce: serverNonce
                   ) else {
-                recordTerminalError(domain: "SLKeychain", code: "sign_failed", reason: "设备签名失败，请重新配对。")
                 needsRepair = true
+                recordTerminalError(domain: "SLKeychain", code: "sign_failed", reason: "设备签名失败，请重新配对。")
                 return
             }
             diagnostic.stage = "设备签名验证中"
@@ -665,6 +661,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 diagnostic.stage = label
                 diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
                 stage = .hostStatus(host: host, desktopState: dstate)
+                let phase: SLRemoteActivityPhase = dstate == "awaiting_login" ? .awaitingLogin : .locked
+                LiveActivityManager.shared.update(hostName: host, phase: phase, connectionState: label, taskProgress: 1.0, statusDetail: "零抓帧")
                 UIAccessibility.post(notification: .announcement, argument: label)
             } else {
                 diagnostic.stage = "等待首帧"
@@ -757,6 +755,11 @@ final class RemoteClient: NSObject, ObservableObject {
         gen: UInt64
     ) {
         markValidProtocolResponse(ws, gen: gen)
+        if isHighQualityStill && hqStill && isFull && fullSize.width < frameSize.width {
+            frameSeq = seq
+            sendFrameAck(seq: seq, ws: ws)
+            return
+        }
         if isFull || frameImage == nil || rect == nil {
             frameImage = image
         } else if let prev = frameImage, let r = rect {
@@ -785,7 +788,15 @@ final class RemoteClient: NSObject, ObservableObject {
             diagnostic.stage = "已连接（只读）"
             diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
             UIAccessibility.post(notification: .announcement, argument: "已连接，仅可查看")
+            LiveActivityManager.shared.update(hostName: expectedHost, phase: .viewing, connectionState: "只读查看中", taskProgress: 1.0, statusDetail: rttMs.map { "\($0)ms" } ?? "已连接")
+        } else if seq % 10 == 0 {
+            let rttTxt = rttMs.map { "\($0)ms" } ?? "已连接"
+            LiveActivityManager.shared.update(hostName: expectedHost, phase: .viewing, connectionState: "只读查看中", taskProgress: 1.0, statusDetail: rttTxt)
         }
+        sendFrameAck(seq: seq, ws: ws)
+    }
+
+    private func sendFrameAck(seq: Int, ws: URLSessionWebSocketTask) {
         let ack: [String: Any] = rttMs != nil
             ? ["type": "frame_ack", "seq": seq, "rtt_ms": rttMs!]
             : ["type": "frame_ack", "seq": seq]
@@ -800,7 +811,12 @@ final class RemoteClient: NSObject, ObservableObject {
         diagnostic.errorDomain = domain
         diagnostic.errorCode = code
         diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
-        clearFrameAndSocket()
+        let canRetrySameHost = trustedHost != nil && !needsRepair
+        clearFrameAndSocket(endLiveActivity: !canRetrySameHost)
+        if canRetrySameHost {
+            let host = expectedHost.isEmpty ? (trustedHost?.host ?? "Windows 电脑") : expectedHost
+            LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接")
+        }
         stage = .failed(reason: reason)
         UIAccessibility.post(notification: .announcement, argument: reason)
     }
@@ -820,7 +836,10 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func clearFrameAndSocket() {
+    private func clearFrameAndSocket(endLiveActivity: Bool = true) {
+        if endLiveActivity {
+            LiveActivityManager.shared.endAll()
+        }
         connectionGeneration &+= 1
         initialBudgetTask?.cancel()
         initialBudgetTask = nil
