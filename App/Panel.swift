@@ -4,7 +4,6 @@ struct Panel: View {
     @EnvironmentObject private var desk: Desk
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -38,7 +37,7 @@ struct Panel: View {
                 default: catalog
                 }
             }
-            .containerBackground(.clear, for: .navigation)
+            .clearNavigationBackgroundIfAvailable()
             .navigationTitle(mode.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -54,7 +53,6 @@ struct Panel: View {
                 }
             }
         }
-        .background { sheetShellBackground }
         .sheet(item: $newItem) { item in
             NavigationStack {
                 ToolEditor(item: item, pinNew: desk.data.tool(item.id) == nil) { saved in
@@ -81,35 +79,6 @@ struct Panel: View {
     }
 
     @ViewBuilder
-    private var sheetShellBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
-        if reduceTransparency {
-            shape
-                .fill(scheme == .dark ? Color(red: 0.086, green: 0.118, blue: 0.157) : Color(red: 0.969, green: 0.961, blue: 0.945))
-                .ignoresSafeArea()
-        } else {
-            let rim = LinearGradient(
-                colors: scheme == .dark
-                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.30), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.08), .clear]
-                    : [.white.opacity(0.75), .white.opacity(0.22), .clear],
-                startPoint: .top, endPoint: .bottom
-            )
-            ZStack {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(scheme == .dark ? 0.44 : 0.34)
-                Rectangle()
-                    .fill(scheme == .dark
-                        ? Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.22)
-                        : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.05))
-                shape
-                    .strokeBorder(rim, lineWidth: 1)
-            }
-            .ignoresSafeArea()
-        }
-    }
-
-    @ViewBuilder
     private func glassCard<Content: View>(
         header: String? = nil,
         footer: String? = nil,
@@ -120,7 +89,7 @@ struct Panel: View {
             if let header, !header.isEmpty {
                 Text(header)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.68))
                     .padding(.horizontal, 14)
             }
             VStack(spacing: 0) {
@@ -131,7 +100,7 @@ struct Panel: View {
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.68))
                     .padding(.horizontal, 14)
             }
         }
@@ -172,9 +141,10 @@ struct Panel: View {
                                             withAnimation { desk.data.spaces.swapAt(idx, idx - 1) }
                                         } label: {
                                             Image(systemName: "chevron.up")
-                                                .frame(width: 36, height: 40).contentShape(Rectangle())
+                                                .frame(width: 44, height: 44).contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("上移" + space.name)
                                         .disabled(idx == 0)
                                         .opacity(idx == 0 ? 0.3 : 1)
                                         Button {
@@ -182,9 +152,10 @@ struct Panel: View {
                                             withAnimation { desk.data.spaces.swapAt(idx, idx + 1) }
                                         } label: {
                                             Image(systemName: "chevron.down")
-                                                .frame(width: 36, height: 40).contentShape(Rectangle())
+                                                .frame(width: 44, height: 44).contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("下移" + space.name)
                                         .disabled(idx + 1 >= desk.data.spaces.count)
                                         .opacity(idx + 1 >= desk.data.spaces.count ? 0.3 : 1)
                                     }
@@ -485,7 +456,7 @@ struct Panel: View {
                     Image(systemName: "pencil")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .frame(width: 36, height: 44)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -515,6 +486,50 @@ struct Panel: View {
             if editable {
                 Button("编辑", systemImage: "pencil") { newItem = item }
             }
+        }
+    }
+}
+
+struct PanelSheetBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            Rectangle()
+                .fill(scheme == .dark ? Color(red: 0.086, green: 0.118, blue: 0.157) : Color(red: 0.969, green: 0.961, blue: 0.945))
+        } else {
+            let rim = LinearGradient(
+                colors: scheme == .dark
+                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.30), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.08), .clear]
+                    : [.white.opacity(0.75), .white.opacity(0.22), .clear],
+                startPoint: .top, endPoint: .bottom
+            )
+            ZStack {
+                Rectangle()
+                    .fill(scheme == .dark
+                        ? Color(red: 0.063, green: 0.090, blue: 0.125).opacity(0.34)
+                        : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.08))
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 32,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: 32,
+                    style: .continuous
+                )
+                .strokeBorder(rim, lineWidth: 0.75)
+            }
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func clearNavigationBackgroundIfAvailable() -> some View {
+        if #available(iOS 18.0, *) {
+            self.containerBackground(.clear, for: .navigation)
+        } else {
+            self
         }
     }
 }

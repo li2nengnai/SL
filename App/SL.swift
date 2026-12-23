@@ -68,7 +68,7 @@ struct Home: View {
             .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.fraction(0.84), .large])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(32)
-            .presentationBackground(.clear)
+            .presentationBackground { PanelSheetBackground() }
         }
         .sheet(item: $editor) { item in
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
