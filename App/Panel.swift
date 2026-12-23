@@ -38,6 +38,7 @@ struct Panel: View {
                 default: catalog
                 }
             }
+            .containerBackground(.clear, for: .navigation)
             .navigationTitle(mode.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -53,6 +54,7 @@ struct Panel: View {
                 }
             }
         }
+        .background { sheetShellBackground }
         .sheet(item: $newItem) { item in
             NavigationStack {
                 ToolEditor(item: item, pinNew: desk.data.tool(item.id) == nil) { saved in
@@ -78,132 +80,377 @@ struct Panel: View {
         }
     }
 
-    private var spaces: some View {
-        List {
-            Section {
-                ForEach(desk.data.spaces) { space in
-                    Button {
-                        choose(space.link)
-                    } label: {
-                        HStack {
-                            Label(space.name, systemImage: space.icon)
-                            Spacer()
-                            if active.id == space.id { Image(systemName: "checkmark").fontWeight(.semibold) }
-                        }.frame(minHeight: 38).contentShape(Rectangle())
-                    }
-                    .listRowBackground(glassRowBg)
-                }.onMove { src, dest in desk.data.spaces.move(fromOffsets: src, toOffset: dest) }
-            } footer: { Text("也可以在云海上左右轻扫切换空间。") }
-            Button { create = true; rename = ""; showName = true } label: {
-                Label("新建空间", systemImage:"plus").frame(minHeight: 36)
+    @ViewBuilder
+    private var sheetShellBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 32, style: .continuous)
+        if reduceTransparency {
+            shape
+                .fill(scheme == .dark ? Color(red: 0.086, green: 0.118, blue: 0.157) : Color(red: 0.969, green: 0.961, blue: 0.945))
+                .ignoresSafeArea()
+        } else {
+            let rim = LinearGradient(
+                colors: scheme == .dark
+                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.30), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.08), .clear]
+                    : [.white.opacity(0.75), .white.opacity(0.22), .clear],
+                startPoint: .top, endPoint: .bottom
+            )
+            ZStack {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .opacity(scheme == .dark ? 0.44 : 0.34)
+                Rectangle()
+                    .fill(scheme == .dark
+                        ? Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.22)
+                        : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.05))
+                shape
+                    .strokeBorder(rim, lineWidth: 1)
             }
-            .listRowBackground(glassRowBg)
-            .accessibilityIdentifier("new-space")
+            .ignoresSafeArea()
         }
-        .scrollContentBackground(.hidden)
-        .environment(\.editMode, .constant(reorder ? .active : .inactive))
     }
 
-    private var glassRowBg: Color {
-        if reduceTransparency {
-            return scheme == .dark
-                ? Color(red: 0.141, green: 0.149, blue: 0.161) // #242629
-                : Color(red: 0.953, green: 0.945, blue: 0.925) // #F3F1EC
+    @ViewBuilder
+    private func glassCard<Content: View>(
+        header: String? = nil,
+        footer: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) {
+            if let header, !header.isEmpty {
+                Text(header)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+            }
+            VStack(spacing: 0) {
+                content()
+            }
+            .clipShape(shape)
+            .slGlass(in: shape, style: .home)
+            if let footer, !footer.isEmpty {
+                Text(footer)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+            }
         }
-        return scheme == .dark
-            ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.09)
-            : Color.white.opacity(0.56)
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .overlay(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+            .padding(.leading, 16)
+    }
+
+    private var spaces: some View {
+        ScrollView {
+            SLGlassGroup(spacing: 14) {
+                VStack(spacing: 18) {
+                    glassCard(footer: "也可以在云海上左右轻扫切换空间。") {
+                        ForEach(Array(desk.data.spaces.enumerated()), id: \.element.id) { idx, space in
+                            if idx > 0 { rowDivider }
+                            HStack(spacing: 10) {
+                                Button {
+                                    if !reorder { choose(space.link) }
+                                } label: {
+                                    HStack {
+                                        Label(space.name, systemImage: space.icon)
+                                        Spacer()
+                                        if !reorder && active.id == space.id {
+                                            Image(systemName: "checkmark").fontWeight(.semibold)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if reorder {
+                                    HStack(spacing: 4) {
+                                        Button {
+                                            guard idx > 0 else { return }
+                                            withAnimation { desk.data.spaces.swapAt(idx, idx - 1) }
+                                        } label: {
+                                            Image(systemName: "chevron.up")
+                                                .frame(width: 36, height: 40).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(idx == 0)
+                                        .opacity(idx == 0 ? 0.3 : 1)
+                                        Button {
+                                            guard idx + 1 < desk.data.spaces.count else { return }
+                                            withAnimation { desk.data.spaces.swapAt(idx, idx + 1) }
+                                        } label: {
+                                            Image(systemName: "chevron.down")
+                                                .frame(width: 36, height: 40).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(idx + 1 >= desk.data.spaces.count)
+                                        .opacity(idx + 1 >= desk.data.spaces.count ? 0.3 : 1)
+                                    }
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+
+                    glassCard {
+                        Button { create = true; rename = ""; showName = true } label: {
+                            Label("新建空间", systemImage: "plus")
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("new-space")
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+        }
+        .scrollContentBackground(.hidden)
     }
 
     private var options: some View {
-        Form {
-            Section {
-                Button(action: edit) { Label("布置桌面",systemImage:"rectangle.3.group") }
-                    .accessibilityIdentifier("arrange")
-                Button { primaryList = true } label: {
-                    HStack {
-                        Label("主按钮",systemImage:"capsule")
-                        Spacer()
-                        Text(desk.data.tool(active.primary)?.name ?? "").foregroundStyle(.secondary).lineLimit(1)
-                        Image(systemName:"chevron.right").font(.footnote)
+        ScrollView {
+            SLGlassGroup(spacing: 14) {
+                VStack(spacing: 18) {
+                    glassCard(header: active.name) {
+                        Button(action: edit) {
+                            Label("布置桌面", systemImage: "rectangle.3.group")
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("arrange")
+
+                        rowDivider
+
+                        Button { primaryList = true } label: {
+                            HStack {
+                                Label("主按钮", systemImage: "capsule")
+                                Spacer()
+                                Text(desk.data.tool(active.primary)?.name ?? "")
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        rowDivider
+
+                        Toggle("显示上次打开的内容", isOn: $desk.data.active.resume)
+                            .frame(minHeight: 48)
+                            .padding(.horizontal, 16)
+
+                        rowDivider
+
+                        Button { create = false; rename = active.name; showName = true } label: {
+                            Label("重命名空间", systemImage: "pencil")
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if desk.data.spaces.count > 1 {
+                            rowDivider
+                            Button(role: .destructive) { confirmRemove = true } label: {
+                                Text("删除这个空间")
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    glassCard(footer: "开启系统的「减弱动态效果」后，云海保持静止。") {
+                        HStack {
+                            Text("外观")
+                            Spacer()
+                            Picker("外观", selection: $desk.data.appearance) {
+                                Text("跟随系统").tag(0)
+                                Text("浅色").tag(1)
+                                Text("深色").tag(2)
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                        }
+                        .frame(minHeight: 48)
+                        .padding(.horizontal, 16)
+
+                        rowDivider
+
+                        Toggle("云海涌动", isOn: $desk.data.motion)
+                            .frame(minHeight: 48)
+                            .padding(.horizontal, 16)
+
+                        if desk.data.motion {
+                            rowDivider
+                            HStack {
+                                Text("速度")
+                                Spacer()
+                                Picker("速度", selection: $desk.data.speed) {
+                                    Text("舒缓").tag(0.6)
+                                    Text("自然").tag(1.0)
+                                    Text("澎湃").tag(1.5)
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden()
+                            }
+                            .frame(minHeight: 48)
+                            .padding(.horizontal, 16)
+                        }
+                    }
+
+                    glassCard(footer: "在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") {
+                        Button { choose(desk.data.tool("/import-export")!) } label: {
+                            Label("学习备份", systemImage: "archivebox")
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        rowDivider
+
+                        HStack {
+                            Text("SL")
+                            Spacer()
+                            Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 48)
+                        .padding(.horizontal, 16)
                     }
                 }
-                Toggle("显示上次打开的内容", isOn: $desk.data.active.resume)
-                Button { create = false; rename = active.name; showName = true } label: {
-                    Label("重命名空间",systemImage:"pencil")
-                }
-                if desk.data.spaces.count > 1 {
-                    Button("删除这个空间",role:.destructive) { confirmRemove = true }
-                }
-            } header: { Text(active.name) }
-            .listRowBackground(glassRowBg)
-            Section {
-                Picker("外观", selection: $desk.data.appearance) {
-                    Text("跟随系统").tag(0)
-                    Text("浅色").tag(1)
-                    Text("深色").tag(2)
-                }
-                Toggle("云海涌动",isOn:$desk.data.motion)
-                if desk.data.motion {
-                    Picker("速度",selection:$desk.data.speed) {
-                        Text("舒缓").tag(0.6)
-                        Text("自然").tag(1.0)
-                        Text("澎湃").tag(1.5)
-                    }
-                }
-            } footer: { Text("开启系统的「减弱动态效果」后，云海保持静止。") }
-            .listRowBackground(glassRowBg)
-            Section {
-                Button { choose(desk.data.tool("/import-export")!) } label: {
-                    Label("学习备份",systemImage:"archivebox")
-                }
-                LabeledContent("SL", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-            } footer: { Text("在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") }
-            .listRowBackground(glassRowBg)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
         }
         .scrollContentBackground(.hidden)
     }
 
     private var catalog: some View {
-        List {
-            if mode == .library || mode == .add {
-                Section {
-                    Menu {
-                        Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
-                        Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
-                        Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
-                        Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
-                        Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
-                        Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
-                        Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
-                    } label: { Label("新建并放到桌面",systemImage:"plus.circle.fill").frame(minHeight: 34) }
-                    .accessibilityIdentifier("create-item")
-                    if mode == .library { Button(action:edit) { Label("布置桌面",systemImage:"rectangle.3.group") } }
+        ScrollView {
+            SLGlassGroup(spacing: 14) {
+                VStack(spacing: 18) {
+                    if mode == .library || mode == .add {
+                        glassCard {
+                            Menu {
+                                Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
+                                Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
+                                Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
+                                Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
+                                Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
+                                Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
+                                Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
+                            } label: {
+                                Label("新建并放到桌面", systemImage: "plus.circle.fill")
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityIdentifier("create-item")
+
+                            if mode == .library {
+                                rowDivider
+                                Button(action: edit) {
+                                    Label("布置桌面", systemImage: "rectangle.3.group")
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    if mode == .recent {
+                        glassCard(header: active.name) {
+                            if results.isEmpty {
+                                Text("这里会保留最近打开的内容。")
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                            } else {
+                                ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 { rowDivider }
+                                    row(item)
+                                }
+                            }
+                        }
+
+                        glassCard {
+                            if let history = desk.data.tool("/history") {
+                                Button { choose(history) } label: {
+                                    Text("查看学习记录")
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if !active.recent.isEmpty {
+                                if desk.data.tool("/history") != nil { rowDivider }
+                                Button(role: .destructive) { desk.data.active.recent = [] } label: {
+                                    Text("清空最近列表")
+                                        .foregroundStyle(.red)
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    } else {
+                        let matches = results
+                        let personal = matches.filter { $0.kind != .study && $0.kind != .space }
+                        let studyItems = matches.filter { $0.kind == .study }
+                        let spaceItems = matches.filter { $0.kind == .space }
+
+                        if !personal.isEmpty {
+                            glassCard(header: "个人") {
+                                ForEach(Array(personal.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 { rowDivider }
+                                    row(item)
+                                }
+                            }
+                        }
+                        if !studyItems.isEmpty {
+                            glassCard(header: "学习") {
+                                ForEach(Array(studyItems.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 { rowDivider }
+                                    row(item)
+                                }
+                            }
+                        }
+                        if mode != .primary && !spaceItems.isEmpty {
+                            glassCard(header: "空间") {
+                                ForEach(Array(spaceItems.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 { rowDivider }
+                                    row(item)
+                                }
+                            }
+                        }
+                        if matches.isEmpty {
+                            ContentUnavailableView.search(text: query)
+                        }
+                    }
                 }
-                .listRowBackground(glassRowBg)
-            }
-            if mode == .recent {
-                Section(active.name) {
-                    ForEach(results) { row($0) }
-                    if results.isEmpty { Text("这里会保留最近打开的内容。").foregroundStyle(.secondary) }
-                }
-                .listRowBackground(glassRowBg)
-                Section {
-                    if let history = desk.data.tool("/history") { Button("查看学习记录") { choose(history) } }
-                    if !active.recent.isEmpty { Button("清空最近列表",role:.destructive) { desk.data.active.recent = [] } }
-                }
-                .listRowBackground(glassRowBg)
-            } else {
-                let matches = results
-                Section("个人") { ForEach(matches.filter { $0.kind != .study && $0.kind != .space }) { row($0) } }
-                    .listRowBackground(glassRowBg)
-                Section("学习") { ForEach(matches.filter { $0.kind == .study }) { row($0) } }
-                    .listRowBackground(glassRowBg)
-                if mode != .primary {
-                    Section("空间") { ForEach(matches.filter { $0.kind == .space }) { row($0) } }
-                        .listRowBackground(glassRowBg)
-                }
-                if matches.isEmpty { ContentUnavailableView.search(text: query) }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
         }
         .scrollContentBackground(.hidden)
@@ -212,7 +459,8 @@ struct Panel: View {
 
     private func row(_ item: Tool) -> some View {
         let pinned = active.pins.contains { $0.id == item.id }
-        return HStack {
+        let editable = desk.data.items.contains { $0.id == item.id }
+        return HStack(spacing: 8) {
             Button {
                 switch mode {
                 case .primary:
@@ -225,24 +473,47 @@ struct Panel: View {
                     choose(item)
                 }
             } label: {
-                Label(item.name,systemImage:item.icon).lineLimit(2)
-                    .frame(maxWidth: .infinity,minHeight: 40,alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("tool-" + item.id)
+                Label(item.name, systemImage: item.icon).lineLimit(2)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("tool-" + item.id)
+
+            if editable {
+                Button { newItem = item } label: {
+                    Image(systemName: "pencil")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("编辑" + item.name)
+            }
+
             if mode == .primary {
-                if active.primary == item.id { Image(systemName: "checkmark") }
+                if active.primary == item.id {
+                    Image(systemName: "checkmark").fontWeight(.semibold)
+                }
             } else {
                 Button {
                     if pinned { desk.data.active.pins.removeAll { $0.id == item.id } }
                     else { desk.data.addPin(item) }
                 } label: {
-                    Image(systemName:pinned ? "checkmark.circle.fill":"plus.circle")
-                        .font(.title3).frame(width: 44,height: 44)
-                }.buttonStyle(.plain).accessibilityLabel(pinned ? "从桌面移除" : "放到桌面")
+                    Image(systemName: pinned ? "checkmark.circle.fill" : "plus.circle")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(pinned ? "从桌面移除" : "放到桌面")
             }
         }
-        .swipeActions {
-            if desk.data.items.contains(where: { $0.id == item.id }) {
-                Button("编辑") { newItem = item }.tint(.indigo)
+        .padding(.horizontal, 16)
+        .contextMenu {
+            if editable {
+                Button("编辑", systemImage: "pencil") { newItem = item }
             }
         }
     }
