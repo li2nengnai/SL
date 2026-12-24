@@ -216,8 +216,18 @@ private struct RemoteInvite: Decodable {
     let host: String
 }
 
+private struct RemoteSlotDTO: Decodable {
+    let slot: String
+    let name: String
+    let online: Bool
+    let manual_only: Bool?
+    let active_output: Bool?
+    let collapse_when_offline: Bool?
+}
+
 private struct RemotePacket: Decodable {
     let type: String
+    let ok: Bool?
     let state: String?
     let desktop_state: String?
     let sid: String?
@@ -234,6 +244,20 @@ private struct RemotePacket: Decodable {
     let hq: Bool?
     let ts: Double?
     let data: String?
+    let slot: String?
+    let name: String?
+    let locked_slot: String?
+    let manual_only: Bool?
+    let narrow_applied: Bool?
+    let control_enabled: Bool?
+    let slots: [RemoteSlotDTO]?
+    let text: String?
+    let sha256: String?
+    let utf8_bytes: Int?
+    let char_count: Int?
+    let preview: String?
+    let truncated: Bool?
+    let auto_enter_applied: Bool?
 }
 
 @MainActor
@@ -253,8 +277,21 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var rttMs: Int?
     @Published private(set) var currentFps: Double = 0
     @Published private(set) var isHighQualityStill = false
+    @Published private(set) var slots: [RemoteAgentSlot] = RemoteAgentSlot.defaults
+    @Published private(set) var lockedSlot: String = "full_screen"
+    @Published private(set) var lockedManualOnly: Bool = false
+    @Published private(set) var controlEnabled: Bool = false
+    @Published private(set) var clipboardPayload: RemoteClipboardPayload?
+    @Published private(set) var transitionBanner: String?
+    @Published private(set) var actionFeedback: String?
+    @Published private(set) var slotSnapshots: [String: UIImage] = [:]
+
+    var pendingInitialSlot: String?
+    var pendingPullClipboard: Bool = false
 
     private var frameTimestamps: [Date] = []
+    private var bannerTask: Task<Void, Never>?
+    private var feedbackTask: Task<Void, Never>?
 
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -666,7 +703,113 @@ final class RemoteClient: NSObject, ObservableObject {
                 UIAccessibility.post(notification: .announcement, argument: label)
             } else {
                 diagnostic.stage = "等待首帧"
+                controlEnabled = pkt.control_enabled ?? false
+                lockedSlot = pkt.locked_slot ?? "full_screen"
+                lockedManualOnly = false
                 stage = .viewOnly(host: host, code: code)
+                requestWindowList()
+                if let targetSlot = pendingInitialSlot, !targetSlot.isEmpty {
+                    pendingInitialSlot = nil
+                    selectSlot(targetSlot, narrow: true)
+                }
+                if pendingPullClipboard {
+                    pendingPullClipboard = false
+                    pullClipboard()
+                }
+            }
+
+        case "window_list":
+            markValidProtocolResponse(ws, gen: gen)
+            if let list = pkt.slots {
+                slots = list.map {
+                    RemoteAgentSlot(
+                        slot: $0.slot,
+                        name: $0.name,
+                        online: $0.online,
+                        manualOnly: false,
+                        activeOutput: $0.active_output ?? false,
+                        collapseWhenOffline: $0.collapse_when_offline ?? false
+                    )
+                }
+            }
+            if let ls = pkt.locked_slot { lockedSlot = ls }
+            lockedManualOnly = false
+            if let ce = pkt.control_enabled { controlEnabled = ce }
+
+        case "window_selected":
+            markValidProtocolResponse(ws, gen: gen)
+            if let ver = pkt.ver, ver > 0 { expectedVer = ver }
+            if pkt.ok == true {
+                let prevName = slotDisplayName(lockedSlot)
+                let newSlot = pkt.slot ?? "full_screen"
+                let newName = pkt.name ?? slotDisplayName(newSlot)
+                lockedSlot = newSlot
+                lockedManualOnly = false
+                showIslandDroplet("\(prevName) → \(newName)")
+                LiveActivityManager.shared.update(
+                    hostName: expectedHost,
+                    phase: .viewing,
+                    connectionState: controlEnabled ? "可控操作" : "只读查看中",
+                    agentName: newName,
+                    taskProgress: 1.0,
+                    statusDetail: rttMs.map { "\($0)ms" } ?? "在线",
+                    slotId: newSlot,
+                    onlineCount: slots.filter(\.online).count
+                )
+            } else {
+                showActionFeedback(Self.mapReason(pkt.reason ?? "select_failed"))
+            }
+
+        case "control_mode":
+            markValidProtocolResponse(ws, gen: gen)
+            if let ce = pkt.control_enabled { controlEnabled = ce }
+            if let ls = pkt.locked_slot { lockedSlot = ls }
+            lockedManualOnly = false
+            showActionFeedback(controlEnabled ? "电脑端已开启受控模式" : "电脑端已切回只读模式")
+
+        case "clipboard_sync":
+            markValidProtocolResponse(ws, gen: gen)
+            if pkt.ok == true, let text = pkt.text, let sha = pkt.sha256 {
+                let bytes = pkt.utf8_bytes ?? Data(text.utf8).count
+                let chars = pkt.char_count ?? text.count
+                let preview = pkt.preview ?? String(text.prefix(48))
+                clipboardPayload = RemoteClipboardPayload(text: text, sha256: sha, utf8Bytes: bytes, charCount: chars, preview: preview)
+                showActionFeedback("已拉取原文 \(chars) 字（SHA-256 就绪）")
+            } else if let reason = pkt.reason {
+                showActionFeedback(Self.mapReason(reason))
+            }
+
+        case "paste_ack":
+            markValidProtocolResponse(ws, gen: gen)
+            if pkt.ok == true {
+                clipboardPayload = nil
+                showActionFeedback("已原样粘贴（SHA-256 校验通过）")
+            } else {
+                showActionFeedback(Self.mapReason(pkt.reason ?? "paste_failed"))
+            }
+
+        case "pointer_ack":
+            markValidProtocolResponse(ws, gen: gen)
+            if pkt.ok != true, let reason = pkt.reason {
+                showActionFeedback(Self.mapReason(reason))
+            }
+
+        case "agent_idle_done":
+            markValidProtocolResponse(ws, gen: gen)
+            if let doneSlot = pkt.slot {
+                let doneName = slotDisplayName(doneSlot)
+                showIslandDroplet("\(doneName) 已完工")
+                LiveActivityManager.shared.update(
+                    hostName: expectedHost,
+                    phase: .viewing,
+                    connectionState: "\(doneName) 已完工",
+                    agentName: doneName,
+                    taskProgress: 1.0,
+                    statusDetail: "等待查看",
+                    slotId: doneSlot,
+                    onlineCount: slots.filter(\.online).count
+                )
+                requestWindowList()
             }
 
         case "frame":
@@ -836,6 +979,128 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    func slotDisplayName(_ slot: String) -> String {
+        if slot == "full_screen" { return "全屏" }
+        return slots.first(where: { $0.slot == slot })?.name ?? slot
+    }
+
+    func switchableSlotSequence() -> [String] {
+        let online = slots.filter { $0.online }.map(\.slot)
+        return (online.isEmpty ? slots.filter { !$0.collapseWhenOffline }.map(\.slot) : online) + ["full_screen"]
+    }
+
+    func adjacentSlot(direction: Int) -> String? {
+        let seq = switchableSlotSequence()
+        guard seq.count > 1 else { return nil }
+        guard let idx = seq.firstIndex(of: lockedSlot) else { return seq.first }
+        let next = (idx + direction + seq.count) % seq.count
+        return seq[next]
+    }
+
+    func requestWindowList() {
+        sendJSON(["type": "window_list_req"])
+    }
+
+    func selectSlot(_ slot: String, narrow: Bool = true) {
+        if let img = frameImage {
+            slotSnapshots[lockedSlot] = img
+        }
+        sendJSON([
+            "type": "select_window",
+            "slot": slot,
+            "narrow": narrow,
+        ])
+    }
+
+    func sendPointer(action: String, nx: CGFloat = 0.5, ny: CGFloat = 0.5, deltaY: Int = 0, key: String = "") {
+        guard controlEnabled else {
+            showActionFeedback("当前为只读模式，请在电脑端点击「开启操控」")
+            return
+        }
+        guard let ver = expectedVer else { return }
+        var body: [String: Any] = [
+            "type": "pointer_event",
+            "ver": ver,
+            "action": action,
+            "nx": Double(max(0, min(1, nx))),
+            "ny": Double(max(0, min(1, ny))),
+        ]
+        if deltaY != 0 { body["delta_y"] = deltaY }
+        if !key.isEmpty { body["key"] = key }
+        sendJSON(body)
+    }
+
+    func pullClipboard() {
+        sendJSON(["type": "clipboard_pull"])
+    }
+
+    func pasteCondensedClipboard(autoEnter: Bool = false) {
+        guard let clip = clipboardPayload else { return }
+        guard controlEnabled else {
+            showActionFeedback("当前为只读模式，请在电脑端点击「开启操控」")
+            return
+        }
+        guard let ver = expectedVer else { return }
+        let raw = Data(clip.text.utf8)
+        let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+        guard digest == clip.sha256.lowercased() else {
+            showActionFeedback("本地原文校验失败，已中止粘贴")
+            return
+        }
+        sendJSON([
+            "type": "paste_text",
+            "ver": ver,
+            "text": clip.text,
+            "sha256": digest,
+            "auto_enter": autoEnter,
+        ])
+    }
+
+    func sendInstruction(_ text: String, autoEnter: Bool = true) {
+        guard !text.isEmpty else { return }
+        guard controlEnabled else {
+            showActionFeedback("当前为只读模式，请在电脑端点击「开启操控」")
+            return
+        }
+        guard let ver = expectedVer else { return }
+        let raw = Data(text.utf8)
+        let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+        sendJSON([
+            "type": "paste_text",
+            "ver": ver,
+            "text": text,
+            "sha256": digest,
+            "auto_enter": autoEnter,
+        ])
+    }
+
+    private func sendJSON(_ obj: [String: Any]) {
+        guard let ws = task,
+              let d = try? JSONSerialization.data(withJSONObject: obj),
+              let s = String(data: d, encoding: .utf8) else { return }
+        ws.send(.string(s)) { _ in }
+    }
+
+    private func showIslandDroplet(_ text: String) {
+        bannerTask?.cancel()
+        transitionBanner = text
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(850))
+            guard !Task.isCancelled else { return }
+            self?.transitionBanner = nil
+        }
+    }
+
+    private func showActionFeedback(_ text: String) {
+        feedbackTask?.cancel()
+        actionFeedback = text
+        feedbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            self?.actionFeedback = nil
+        }
+    }
+
     private func clearFrameAndSocket(endLiveActivity: Bool = true) {
         if endLiveActivity {
             LiveActivityManager.shared.endAll()
@@ -845,6 +1110,10 @@ final class RemoteClient: NSObject, ObservableObject {
         initialBudgetTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        bannerTask?.cancel()
+        bannerTask = nil
+        feedbackTask?.cancel()
+        feedbackTask = nil
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         session?.invalidateAndCancel()
@@ -855,6 +1124,13 @@ final class RemoteClient: NSObject, ObservableObject {
         rttMs = nil
         currentFps = 0
         isHighQualityStill = false
+        lockedSlot = "full_screen"
+        lockedManualOnly = false
+        controlEnabled = false
+        clipboardPayload = nil
+        transitionBanner = nil
+        actionFeedback = nil
+        slotSnapshots.removeAll()
         frameTimestamps.removeAll()
         expectedSid = nil
         expectedVer = nil
@@ -882,6 +1158,14 @@ final class RemoteClient: NSObject, ObservableObject {
         case "revoked": return "电脑端已撤销此手机的访问权限。"
         case "screen_locked": return "电脑当前已锁屏或未登录桌面，无法查看。"
         case "display_changed", "capture_lost": return "电脑授权屏幕已变化或不可捕获。"
+        case "manual_only_blocked": return "Gemini 纯手动模式：已硬拦截点击、粘贴与回车。"
+        case "focus_failed", "focus_mismatch": return "目标窗口未处于前台，已安全拦截操作。"
+        case "window_occluded": return "目标窗口被其他窗口遮挡，已取消点击。"
+        case "window_offline": return "该 Agent 窗口当前未运行。"
+        case "payload_too_large": return "剪贴板原文超过 2 MB 上限（已保护不截断）。"
+        case "sha256_mismatch": return "原文 SHA-256 校验不一致，已中止粘贴。"
+        case "ver_mismatch": return "窗口状态已切换，请重试操作。"
+        case "read_only": return "电脑端当前处于只读模式。"
         default: return "连接未完成（\(code)）。"
         }
     }
@@ -892,15 +1176,21 @@ final class RemoteClient: NSObject, ObservableObject {
               url.path == "/ws",
               let host = url.host, !host.isEmpty else { return false }
         let segs = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard segs.count == 4 else { return false }
-        var octets: [Int] = []
-        octets.reserveCapacity(4)
-        for seg in segs {
-            guard !seg.isEmpty, seg.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let val = Int(seg), (0...255).contains(val) else { return false }
-            octets.append(val)
+        if segs.count == 4, segs.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) {
+            var octets: [Int] = []
+            octets.reserveCapacity(4)
+            for seg in segs {
+                guard let val = Int(seg), (0...255).contains(val) else { return false }
+                octets.append(val)
+            }
+            // Allow Tailscale 100.64/10, RFC1918 LAN, or public IPv4 (for FRP); reject 0.x, loopback 127.x, multicast >=224.
+            if octets[0] == 0 || octets[0] == 127 || octets[0] >= 224 { return false }
+            return true
         }
-        return octets[0] == 100 && (64...127).contains(octets[1])
+        // Allow valid ASCII DNS hostname for FRP / custom domain (must contain a dot, pinned by leaf SHA-256).
+        let lower = host.lowercased()
+        guard lower.contains("."), lower.count <= 253, !lower.hasPrefix("."), !lower.hasSuffix(".") else { return false }
+        return lower.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
     }
 }
 
@@ -952,6 +1242,14 @@ private extension Data {
 }
 
 struct RemoteView: View {
+    let initialSlot: String?
+    let autoPullClipboard: Bool
+
+    init(initialSlot: String? = nil, autoPullClipboard: Bool = false) {
+        self.initialSlot = initialSlot
+        self.autoPullClipboard = autoPullClipboard
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -962,10 +1260,15 @@ struct RemoteView: View {
     @State private var dragStartPan: CGSize = .zero
     @State private var pinchStartZoom: CGFloat = 1.0
     @State private var pinchStartPan: CGSize = .zero
-    @State private var expanded = false
-    @State private var preExpandZoom: CGFloat = 1.0
-    @State private var preExpandPan: CGSize = .zero
     @State private var confirmForget = false
+    @State private var orbExpanded = false
+    @State private var ghostSnapshot: UIImage?
+    @State private var ghostSplit: CGFloat = 0.5
+    @State private var swipeDragX: CGFloat = 0
+    @State private var swipeNeighborSlot: String?
+    @State private var showComposer = false
+    @State private var commandDraft = ""
+    @State private var lastScrollDragY: CGFloat = 0
 
     private var pageBg: Color { scheme == .dark ? Color(red: 0.067, green: 0.090, blue: 0.125) : Color(red: 0.980, green: 0.976, blue: 0.965) }
     private var mainText: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
@@ -1070,6 +1373,13 @@ struct RemoteView: View {
                 }
             }
         }
+        .onAppear {
+            client.pendingInitialSlot = initialSlot
+            client.pendingPullClipboard = autoPullClipboard
+            if initialSlot != nil, client.trustedHost != nil, case .disconnected = client.stage {
+                client.connectTrustedHost()
+            }
+        }
         .onDisappear { client.cancelToDisconnected() }
         .alert("忘记这台电脑？", isPresented: $confirmForget) {
             Button("取消", role: .cancel) {}
@@ -1130,7 +1440,9 @@ struct RemoteView: View {
     private func resetViewport() {
         zoom = 1.0; pan = .zero; dragStartPan = .zero
         pinchStartZoom = 1.0; pinchStartPan = .zero
-        expanded = false; preExpandZoom = 1.0; preExpandPan = .zero
+        orbExpanded = false; ghostSnapshot = nil
+        swipeDragX = 0; swipeNeighborSlot = nil
+        showComposer = false; lastScrollDragY = 0
     }
 
     private func clampPan(_ proposed: CGSize, container: CGSize, imageSize: CGSize, zoom: CGFloat) -> CGSize {
@@ -1263,55 +1575,177 @@ struct RemoteView: View {
         GeometryReader { proxy in
             let container = proxy.size
             let imgSize = client.frameSize == .zero ? (client.frameImage?.size ?? CGSize(width: 1280, height: 720)) : client.frameSize
+            let swipeProgress = min(1.0, abs(swipeDragX) / max(120, container.width * 0.45))
+            let canvasScale: CGFloat = reduceMotion ? 1.0 : (1.0 - 0.06 * swipeProgress)
+            let canvasCorner: CGFloat = reduceMotion ? 0 : (36.0 * swipeProgress)
+
             ZStack {
                 stageBg.ignoresSafeArea()
-                if client.hasDecodedFirstFrame, let img = client.frameImage {
-                    Image(uiImage: img)
-                        .resizable().aspectRatio(contentMode: .fit)
-                        .overlay(Rectangle().strokeBorder(glassStroke, lineWidth: 1))
-                        .scaleEffect(zoom).offset(pan)
-                        .accessibilityLabel("电脑实时画面，仅查看")
-                        .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    pan = clampPan(CGSize(width: dragStartPan.width + value.translation.width, height: dragStartPan.height + value.translation.height), container: container, imageSize: imgSize, zoom: zoom)
-                                }
-                                .onEnded { _ in dragStartPan = pan; pinchStartPan = pan }
-                        )
-                        .simultaneousGesture(
-                            MagnifyGesture()
-                                .onChanged { value in
-                                    let newZoom = min(5.0, max(1.0, pinchStartZoom * value.magnification))
-                                    let ratio = newZoom / max(pinchStartZoom, 0.01)
-                                    let anchorOffset = CGSize(width: (value.startAnchor.x - 0.5) * container.width, height: (value.startAnchor.y - 0.5) * container.height)
-                                    let anchoredPan = CGSize(width: pinchStartPan.width * ratio - anchorOffset.width * (ratio - 1), height: pinchStartPan.height * ratio - anchorOffset.height * (ratio - 1))
-                                    zoom = newZoom
-                                    pan = clampPan(anchoredPan, container: container, imageSize: imgSize, zoom: newZoom)
-                                }
-                                .onEnded { _ in pinchStartZoom = zoom; pinchStartPan = pan; dragStartPan = pan }
-                        )
-                } else {
-                    ProgressView("正在接收首帧…").tint(.white).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
+
+                // Adjacent Agent cached snapshot sliding in during horizontal bottom-bar swipe
+                if let neighbor = swipeNeighborSlot, abs(swipeDragX) > 4 {
+                    let dir: CGFloat = swipeDragX < 0 ? 1 : -1
+                    Group {
+                        if let snap = client.slotSnapshots[neighbor] {
+                            Image(uiImage: snap).resizable().aspectRatio(contentMode: .fit)
+                        } else {
+                            VStack(spacing: 10) {
+                                Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(.white.opacity(0.6))
+                                Text(client.slotDisplayName(neighbor)).font(.headline).foregroundStyle(.white)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Color.white.opacity(0.06))
+                        }
+                    }
+                    .frame(width: container.width, height: container.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+                    .scaleEffect(0.94)
+                    .offset(x: dir * (container.width + 18) + swipeDragX)
+                    .allowsHitTesting(false)
+                }
+
+                // Active workspace stream canvas
+                ZStack {
+                    if client.hasDecodedFirstFrame, let img = client.frameImage {
+                        Image(uiImage: img)
+                            .resizable().aspectRatio(contentMode: .fit)
+                            .overlay(Rectangle().strokeBorder(glassStroke, lineWidth: 1))
+                            .scaleEffect(zoom).offset(pan)
+                            .accessibilityLabel("电脑实时画面")
+                            .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
+                            .onTapGesture { loc in
+                                guard client.controlEnabled, ghostSnapshot == nil, !orbExpanded else { return }
+                                let fit = min(container.width / max(imgSize.width, 1), container.height / max(imgSize.height, 1))
+                                let dispW = imgSize.width * fit * zoom
+                                let dispH = imgSize.height * fit * zoom
+                                let left = (container.width - dispW) / 2 + pan.width
+                                let top = (container.height - dispH) / 2 + pan.height
+                                let nx = (loc.x - left) / max(1, dispW)
+                                let ny = (loc.y - top) / max(1, dispH)
+                                guard (0...1).contains(nx), (0...1).contains(ny) else { return }
+                                client.sendPointer(action: "click", nx: nx, ny: ny)
+                            }
+                            .gesture(
+                                DragGesture()
+                                    .onChanged { value in
+                                        if zoom <= 1.01, client.controlEnabled, client.lockedSlot != "full_screen" {
+                                            let dy = value.translation.height - lastScrollDragY
+                                            if abs(dy) >= 28 {
+                                                let steps = Int(dy / 28)
+                                                lastScrollDragY += CGFloat(steps) * 28
+                                                client.sendPointer(action: "scroll", nx: 0.5, ny: 0.5, deltaY: steps * 120)
+                                            }
+                                        } else {
+                                            pan = clampPan(CGSize(width: dragStartPan.width + value.translation.width, height: dragStartPan.height + value.translation.height), container: container, imageSize: imgSize, zoom: zoom)
+                                        }
+                                    }
+                                    .onEnded { _ in
+                                        lastScrollDragY = 0
+                                        dragStartPan = pan
+                                        pinchStartPan = pan
+                                    }
+                            )
+                            .simultaneousGesture(
+                                MagnifyGesture()
+                                    .onChanged { value in
+                                        let newZoom = min(5.0, max(1.0, pinchStartZoom * value.magnification))
+                                        let ratio = newZoom / max(pinchStartZoom, 0.01)
+                                        let anchorOffset = CGSize(width: (value.startAnchor.x - 0.5) * container.width, height: (value.startAnchor.y - 0.5) * container.height)
+                                        let anchoredPan = CGSize(width: pinchStartPan.width * ratio - anchorOffset.width * (ratio - 1), height: pinchStartPan.height * ratio - anchorOffset.height * (ratio - 1))
+                                        zoom = newZoom
+                                        pan = clampPan(anchoredPan, container: container, imageSize: imgSize, zoom: newZoom)
+                                    }
+                                    .onEnded { _ in pinchStartZoom = zoom; pinchStartPan = pan; dragStartPan = pan }
+                            )
+                    } else {
+                        ProgressView("正在接收首帧…").tint(.white).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
+                    }
+                }
+                .frame(width: container.width, height: container.height)
+                .clipShape(RoundedRectangle(cornerRadius: canvasCorner, style: .continuous))
+                .scaleEffect(canvasScale)
+                .offset(x: swipeDragX)
+                .blur(radius: orbExpanded && !reduceMotion ? 5 : 0)
+
+                // Ghost Compare (Before / Live single-finger light curtain)
+                if let snap = ghostSnapshot {
+                    RemoteGhostCompareOverlay(snapshot: snap, splitRatio: $ghostSplit) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                            ghostSnapshot = nil
+                        }
+                    }
+                }
+
+                // Dim backdrop when orb satellites are expanded
+                if orbExpanded {
+                    Color.black.opacity(0.24)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8)) {
+                                orbExpanded = false
+                            }
+                        }
+                }
+
+                // Dynamic Island liquid droplet pull-out banner (0 elements when idle)
+                VStack {
+                    RemoteIslandDroplet(
+                        text: client.transitionBanner,
+                        reduceMotion: reduceMotion
+                    )
+                    .padding(.top, 2)
+                    if let fb = client.actionFeedback {
+                        Text(fb)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .slGlass(in: Capsule(), style: .clear)
+                            .transition(.opacity)
+                    }
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+
+                // Primary switcher A: bottom-right liquid orb splitting into arc satellites
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        RemoteArcOrbSwitcher(
+                            slots: client.slots,
+                            currentSlot: client.lockedSlot,
+                            isAnyOutputting: client.slots.contains(where: \.activeOutput),
+                            reduceMotion: reduceMotion,
+                            isExpanded: $orbExpanded
+                        ) { chosenSlot in
+                            client.selectSlot(chosenSlot, narrow: true)
+                        }
+                    }
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 74)
                 }
             }
             .frame(width: container.width, height: container.height).clipped()
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 8) {
                     let ready = client.hasDecodedFirstFrame
-                    let topAccent = ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.769, green: 0.643, blue: 0.424)
+                    let topAccent = ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : waitAccent
                     HStack(spacing: 5) {
-                        Image(systemName: ready ? "eye" : "clock").font(.caption.weight(.semibold))
-                        Text(ready ? "只看" : "等待首帧").font(.caption.weight(.semibold))
+                        Image(systemName: client.controlEnabled ? "cursorarrow.click" : (ready ? "eye" : "clock"))
+                            .font(.caption.weight(.semibold))
+                        Text(client.controlEnabled ? "可控" : (ready ? "只看" : "等待首帧"))
+                            .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(topAccent)
                     .padding(.horizontal, 10).frame(height: 28)
                     .background(topAccent.opacity(0.14), in: Capsule())
                     .fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(ready ? "当前状态：仅可查看" : "当前状态：等待首帧")
+                    .accessibilityLabel(client.controlEnabled ? "当前状态：可控" : "当前状态：仅可查看")
 
-                    Text(host).font(.caption.weight(.medium)).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
+                    Text(client.slotDisplayName(client.lockedSlot))
+                        .font(.caption.weight(.semibold)).foregroundStyle(.white)
                         .lineLimit(1).truncationMode(.tail).layoutPriority(0)
                     if client.hasDecodedFirstFrame {
                         let rttTxt = client.rttMs.map { "\($0)ms" } ?? "—"
@@ -1331,57 +1765,165 @@ struct RemoteView: View {
                     }.buttonStyle(SoftPress()).fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                 }
                 .padding(.horizontal, 10).frame(minHeight: 36)
-                .slGlass(in: Capsule(), style: .remote)
+                .slGlass(in: Capsule(), style: .clear)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .padding(.horizontal, 12).padding(.top, 4)
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(spacing: 6) {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            zoom = 1.0; pan = .zero; dragStartPan = .zero; pinchStartZoom = 1.0; pinchStartPan = .zero
-                        }
-                    } label: {
-                        Text("适屏").font(.subheadline.weight(.medium)).padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(SoftPress()).disabled(zoom == 1.0 && pan == .zero).opacity(zoom == 1.0 && pan == .zero ? 0.4 : 1.0)
-
-                    Button {
-                        let next: CGFloat = zoom < 1.5 ? 2.0 : zoom < 4.0 ? 5.0 : 1.0
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            zoom = next; pinchStartZoom = next
-                            pan = next == 1.0 ? .zero : clampPan(pan, container: container, imageSize: imgSize, zoom: next)
-                            dragStartPan = pan; pinchStartPan = pan
-                        }
-                    } label: {
-                        Text(String(format: "%.1f×", zoom).replacingOccurrences(of: ".0×", with: "×"))
-                            .font(.subheadline.monospacedDigit().weight(.medium)).padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(SoftPress()).accessibilityLabel("切换缩放倍率")
-
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            if !expanded {
-                                preExpandZoom = zoom; preExpandPan = pan
-                                if zoom == 1.0 { zoom = 1.8; pinchStartZoom = 1.8 }
-                                pan = clampPan(pan, container: container, imageSize: imgSize, zoom: zoom)
-                                dragStartPan = pan; pinchStartPan = pan; expanded = true
-                            } else {
-                                zoom = preExpandZoom
-                                pan = clampPan(preExpandPan, container: container, imageSize: imgSize, zoom: zoom)
-                                pinchStartZoom = zoom; dragStartPan = pan; pinchStartPan = pan; expanded = false
+                VStack(spacing: 6) {
+                    if showComposer {
+                        RemoteCommandComposerBar(
+                            targetName: client.slotDisplayName(client.lockedSlot),
+                            draft: $commandDraft,
+                            onSendText: { txt, autoEnter in
+                                client.sendInstruction(txt, autoEnter: autoEnter)
+                            },
+                            onSafeKey: { key in
+                                client.sendPointer(action: "key", key: key)
+                            },
+                            onScroll: { dy in
+                                client.sendPointer(action: "scroll", nx: 0.5, ny: 0.5, deltaY: dy)
+                            },
+                            onClose: {
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                                    showComposer = false
+                                }
                             }
-                        }
-                    } label: {
-                        Text(expanded ? "退出大画面" : "大画面").font(.subheadline.weight(.medium)).lineLimit(1).padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(SoftPress()).fixedSize(horizontal: true, vertical: false)
+                        )
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
 
-                    Spacer(minLength: 2)
-                    Text("仅查看").font(.caption.weight(.medium)).foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706)).lineLimit(1).padding(.trailing, 8)
+                    SLGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            // Left: Condensed "One-Tap Paste" droplet (all 5 Agents incl. Gemini) or pull clipboard
+                            if let clip = client.clipboardPayload {
+                                Button {
+                                    client.pasteCondensedClipboard(autoEnter: false)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "doc.on.clipboard.fill").font(.caption.weight(.semibold))
+                                        Text("粘贴·\(clip.charCount)字").font(.caption.weight(.semibold)).lineLimit(1)
+                                    }
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                                    .background(Color.white, in: Capsule())
+                                }
+                                .buttonStyle(SoftPress(fade: false))
+                                .accessibilityLabel("一键原样粘贴剪贴板原文")
+                            } else {
+                                Button { client.pullClipboard() } label: {
+                                    Image(systemName: "doc.on.clipboard")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 44, height: 44)
+                                        .slGlass(in: Circle(), style: .clear, interactive: true)
+                                }
+                                .buttonStyle(SoftPress(fade: false))
+                                .accessibilityLabel("拉取电脑剪贴板")
+                            }
+
+                            // Center: Swipeable Agent capsule (← swipe to 3D switch Agent →) + Ghost Compare + Zoom
+                            HStack(spacing: 2) {
+                                Button {
+                                    if let img = client.frameImage {
+                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                                            ghostSplit = 0.5
+                                            ghostSnapshot = ghostSnapshot == nil ? img : nil
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: ghostSnapshot == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(SoftPress())
+                                .accessibilityLabel(ghostSnapshot == nil ? "定格光幕对比" : "退出光幕对比")
+
+                                Spacer(minLength: 2)
+
+                                VStack(spacing: 1) {
+                                    Text(client.slotDisplayName(client.lockedSlot))
+                                        .font(.caption.weight(.semibold)).lineLimit(1)
+                                    Text("← 左右滑切 →")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.55))
+                                }
+                                .accessibilityLabel("左右滑动切换 Agent")
+
+                                Spacer(minLength: 2)
+
+                                Button {
+                                    let next: CGFloat = zoom < 1.5 ? 2.0 : zoom < 4.0 ? 5.0 : 1.0
+                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                                        zoom = next; pinchStartZoom = next
+                                        pan = next == 1.0 ? .zero : clampPan(pan, container: container, imageSize: imgSize, zoom: next)
+                                        dragStartPan = pan; pinchStartPan = pan
+                                    }
+                                } label: {
+                                    Text(String(format: "%.1f×", zoom).replacingOccurrences(of: ".0×", with: "×"))
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(SoftPress())
+                                .accessibilityLabel("切换缩放倍率")
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .slGlass(in: Capsule(), style: .clear, interactive: true)
+                            .gesture(
+                                DragGesture(minimumDistance: 12)
+                                    .onChanged { val in
+                                        guard abs(val.translation.width) > abs(val.translation.height) else { return }
+                                        swipeDragX = val.translation.width
+                                        let dir = val.translation.width < 0 ? 1 : -1
+                                        swipeNeighborSlot = client.adjacentSlot(direction: dir)
+                                    }
+                                    .onEnded { val in
+                                        let threshold: CGFloat = 68
+                                        let target = abs(val.translation.width) >= threshold ? swipeNeighborSlot : nil
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82)) {
+                                            swipeDragX = 0
+                                            swipeNeighborSlot = nil
+                                        }
+                                        if let target {
+                                            client.selectSlot(target, narrow: true)
+                                        }
+                                    }
+                            )
+
+                            // Right: Command input composer toggle + One-tap Enter key (all 5 Agents incl. Gemini)
+                            Button {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                                    showComposer.toggle()
+                                }
+                            } label: {
+                                Image(systemName: showComposer ? "keyboard.chevron.compact.down" : "keyboard")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(showComposer ? .black : .white)
+                                    .frame(width: 44, height: 44)
+                                    .background(showComposer ? Color.white : Color.clear, in: Circle())
+                                    .slGlass(in: Circle(), style: .clear, interactive: true)
+                            }
+                            .buttonStyle(SoftPress(fade: false))
+                            .accessibilityLabel("发指令与快捷键")
+
+                            Button {
+                                client.sendPointer(action: "key", key: "enter")
+                            } label: {
+                                Image(systemName: "return")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .slGlass(in: Circle(), style: .clear, interactive: true)
+                            }
+                            .buttonStyle(SoftPress(fade: false))
+                            .accessibilityLabel("发送回车")
+                        }
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        .padding(.horizontal, 12).padding(.bottom, 8)
+                    }
                 }
-                .foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
-                .padding(.horizontal, 10).frame(minHeight: expanded ? 48 : 54)
-                .slGlass(in: Capsule(), style: .remote, interactive: false)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .padding(.horizontal, 12).padding(.bottom, 8)
             }
         }.preferredColorScheme(.dark)
     }

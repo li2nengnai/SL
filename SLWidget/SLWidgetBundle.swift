@@ -6,6 +6,7 @@ import WidgetKit
 struct SLWidgetBundle: WidgetBundle {
     var body: some Widget {
         SLRemoteLiveActivity()
+        SLAgentQuickWidget()
     }
 }
 
@@ -28,19 +29,19 @@ struct SLRemoteLiveActivity: Widget {
                         .frame(width: 34, height: 34)
                         .background(accent.opacity(0.18), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(context.attributes.hostName)
+                        Text(context.state.onlineCount > 0 ? "\(context.state.onlineCount) 在线 · \(context.state.agentName)" : context.attributes.hostName)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Text("\(context.state.agentName) · \(context.state.connectionState)")
                             .font(.caption)
-                            .foregroundStyle(Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.85))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
                     Text(context.state.statusDetail)
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption2.monospacedDigit().weight(.semibold))
                         .foregroundStyle(accent)
                         .lineLimit(1)
                         .padding(.horizontal, 8)
@@ -53,14 +54,15 @@ struct SLRemoteLiveActivity: Widget {
                 }
             }
             .padding(14)
-            .activityBackgroundTint(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.68))
-            .activitySystemActionForegroundColor(.white)
+            .widgetURL(SLRemoteDeepLink.url(slot: context.state.slotId))
+            .activityBackgroundTint(.clear)
+            .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
             let accent = accentColor(for: context.state.phase)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     HStack(spacing: 6) {
-                        Image(systemName: context.state.phase.symbolName)
+                        Image(systemName: "cloud.fill")
                             .foregroundStyle(accent)
                         Text(context.state.agentName)
                             .font(.caption.weight(.semibold))
@@ -68,19 +70,23 @@ struct SLRemoteLiveActivity: Widget {
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(context.state.phase.shortLabel)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
+                    Link(destination: SLRemoteDeepLink.url(slot: context.state.slotId)) {
+                        Text("直达窗口")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(accent.opacity(0.18), in: Capsule())
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text(context.attributes.hostName)
+                            Text(context.state.connectionState)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .truncationMode(.middle)
+                                .truncationMode(.tail)
                             Spacer()
                             Text(context.state.statusDetail)
                                 .font(.caption2.monospacedDigit())
@@ -94,7 +100,8 @@ struct SLRemoteLiveActivity: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: context.state.phase.symbolName)
+                Image(systemName: "cloud.fill")
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(accent)
             } compactTrailing: {
                 Text(context.state.phase.compactLabel)
@@ -103,12 +110,149 @@ struct SLRemoteLiveActivity: Widget {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             } minimal: {
-                Image(systemName: context.state.phase.symbolName)
+                Image(systemName: "cloud.fill")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(accent)
                     .accessibilityLabel(context.state.connectionState)
             }
+            .widgetURL(SLRemoteDeepLink.url(slot: context.state.slotId))
             .keylineTint(viewAccent.opacity(0.55))
+        }
+    }
+}
+
+private struct SLQuickEntry: TimelineEntry {
+    let date: Date
+    let snapshot: SLWidgetSnapshot?
+}
+
+private struct SLQuickProvider: TimelineProvider {
+    func placeholder(in context: Context) -> SLQuickEntry {
+        SLQuickEntry(date: .now, snapshot: nil)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (SLQuickEntry) -> Void) {
+        completion(SLQuickEntry(date: .now, snapshot: SLWidgetSnapshot.load()))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SLQuickEntry>) -> Void) {
+        let entry = SLQuickEntry(date: .now, snapshot: SLWidgetSnapshot.load())
+        let next = Calendar.current.date(byAdding: .minute, value: 15, to: .now) ?? .now.addingTimeInterval(900)
+        completion(Timeline(entries: [entry], policy: .after(next)))
+    }
+}
+
+struct SLAgentQuickWidget: Widget {
+    let kind: String = "SLAgentQuickWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: SLQuickProvider()) { entry in
+            SLAgentQuickWidgetView(entry: entry)
+                .containerBackground(.clear, for: .widget)
+        }
+        .configurationDisplayName("SL 多 Agent 直达")
+        .description("一瞥查看电脑延迟，点击直达对应 Agent 窗口。")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
+    }
+}
+
+private struct SLAgentQuickWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: SLQuickEntry
+
+    private let quickSlots: [(slot: String, name: String, icon: String)] = [
+        ("antigravity", "反重力", "sparkles"),
+        ("gemini", "Gemini", "wand.and.stars"),
+        ("dsh", "DSH", "bolt"),
+        ("doubao", "豆包", "bubble.left.and.bubble.right"),
+    ]
+
+    var body: some View {
+        switch family {
+        case .accessoryInline:
+            Label(
+                entry.snapshot.map { "SL · \($0.statusDetail)" } ?? "SL 远程",
+                systemImage: "cloud.fill"
+            )
+            .widgetURL(SLRemoteDeepLink.url(slot: entry.snapshot?.activeSlot ?? "full_screen"))
+
+        case .accessoryRectangular:
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: "cloud.fill").font(.caption2)
+                    Text(entry.snapshot?.activeAgent ?? "SL 远程").font(.caption.weight(.semibold)).lineLimit(1)
+                }
+                Text(entry.snapshot.map { "在线 · \($0.statusDetail)" } ?? "轻点直达电脑工作区")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .widgetURL(SLRemoteDeepLink.url(slot: entry.snapshot?.activeSlot ?? "full_screen"))
+
+        case .systemSmall:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: "cloud.fill")
+                        .font(.title3.weight(.semibold))
+                        .widgetAccentable()
+                    Spacer()
+                    Text(entry.snapshot?.statusDetail ?? "就绪")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(entry.snapshot?.activeAgent ?? "远程工作台")
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(entry.snapshot.map { "\($0.hostName)" } ?? "轻点连接电脑")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(2)
+            .widgetURL(SLRemoteDeepLink.url(slot: entry.snapshot?.activeSlot ?? "full_screen"))
+
+        default:
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label(entry.snapshot?.hostName ?? "SL 远程控制台", systemImage: "cloud.fill")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .widgetAccentable()
+                    Spacer()
+                    Text(entry.snapshot?.statusDetail ?? "点谁进谁")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 8) {
+                    ForEach(quickSlots, id: \.slot) { item in
+                        Link(destination: SLRemoteDeepLink.url(slot: item.slot)) {
+                            VStack(spacing: 6) {
+                                ZStack(alignment: .topTrailing) {
+                                    Image(systemName: item.icon)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .frame(width: 34, height: 34)
+                                        .background(Color.primary.opacity(0.08), in: Circle())
+                                        .widgetAccentable()
+                                    if entry.snapshot?.activeSlot == item.slot {
+                                        Circle()
+                                            .fill(Color.green)
+                                            .frame(width: 6, height: 6)
+                                    }
+                                }
+                                Text(item.name)
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                    }
+                }
+            }
+            .padding(2)
         }
     }
 }

@@ -19,6 +19,10 @@ targets:
       properties:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.li2nengnai.sl.deeplink
+            CFBundleURLSchemes:
+              - sl
         NSAppTransportSecurity:
           NSExceptionDomains:
             100.64.0.0/10:

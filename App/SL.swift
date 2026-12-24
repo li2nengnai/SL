@@ -33,6 +33,8 @@ struct Home: View {
     @State private var editing = false
     @State private var graph = false
     @State private var remote = false
+    @State private var remoteTargetSlot: String?
+    @State private var remotePullClipboard = false
     @State private var drag: String?
     @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
@@ -74,9 +76,25 @@ struct Home: View {
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $graph) { GraphLab() }
-        .fullScreenCover(isPresented: $remote) { RemoteView() }
+        .fullScreenCover(isPresented: $remote, onDismiss: {
+            remoteTargetSlot = nil
+            remotePullClipboard = false
+        }) {
+            RemoteView(initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard)
+        }
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
+        }
+        .onOpenURL { url in
+            if let parsed = SLRemoteDeepLink.parse(url) {
+                page = nil
+                editor = nil
+                study = nil
+                graph = false
+                remoteTargetSlot = parsed.slot
+                remotePullClipboard = parsed.pullClipboard
+                remote = true
+            }
         }
         .onAppear {
             #if DEBUG && targetEnvironment(simulator)

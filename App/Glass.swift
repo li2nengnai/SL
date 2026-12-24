@@ -4,6 +4,7 @@ enum SLGlassStyle {
     case home
     case homeThin
     case remote
+    case clear
 }
 
 struct SLGlassGroup<Content: View>: View {
@@ -38,7 +39,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     private var opaqueFill: Color {
         switch style {
         case .remote: return Color(red: 0.086, green: 0.118, blue: 0.157) // #161E28
-        case .home, .homeThin:
+        case .home, .homeThin, .clear:
             return scheme == .dark
                 ? Color(red: 0.141, green: 0.149, blue: 0.161) // #242629
                 : Color(red: 0.953, green: 0.945, blue: 0.925) // #F3F1EC
@@ -48,7 +49,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     private var opaqueStroke: Color {
         switch style {
         case .remote: return Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.18)
-        case .home, .homeThin:
+        case .home, .homeThin, .clear:
             return scheme == .dark
                 ? Color.white.opacity(0.14)
                 : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.12)
@@ -63,13 +64,11 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                let slateTint = Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.26)
-                let homeTint = scheme == .dark ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.14) : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.11)
                 switch (style, interactive) {
-                case (.remote, true): content.glassEffect(.regular.tint(slateTint).interactive(), in: shape)
-                case (.remote, false): content.glassEffect(.regular.tint(slateTint), in: shape)
-                case (_, true): content.glassEffect(.regular.tint(homeTint).interactive(), in: shape)
-                case (_, false): content.glassEffect(.regular.tint(homeTint), in: shape)
+                case (.clear, true): content.glassEffect(.clear.interactive(), in: shape)
+                case (.clear, false): content.glassEffect(.clear, in: shape)
+                case (_, true): content.glassEffect(.regular.interactive(), in: shape)
+                case (_, false): content.glassEffect(.regular, in: shape)
                 }
             } else {
                 legacyBody(content)
@@ -84,25 +83,15 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     private func legacyBody(_ content: Content) -> some View {
         let rim: LinearGradient = (style == .remote || scheme == .dark)
             ? LinearGradient(
-                colors: [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.36), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.14), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.06)],
+                colors: [.white.opacity(0.28), .white.opacity(0.08), .clear],
                 startPoint: .top, endPoint: .bottom
             )
             : LinearGradient(
-                colors: [.white.opacity(0.78), .white.opacity(0.24), .black.opacity(0.10)],
+                colors: [.white.opacity(0.72), .white.opacity(0.18), .black.opacity(0.08)],
                 startPoint: .top, endPoint: .bottom
             )
         content
             .background(.ultraThinMaterial, in: shape)
-            .background(
-                style == .remote
-                    ? AnyShapeStyle(Color(red: 0.078, green: 0.114, blue: 0.157).opacity(0.28))
-                    : AnyShapeStyle(
-                        scheme == .dark
-                            ? Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.08)
-                            : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.08)
-                    ),
-                in: shape
-            )
             .overlay(shape.strokeBorder(rim, lineWidth: 1.0))
     }
 }
@@ -110,5 +99,18 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 extension View {
     func slGlass<S: InsettableShape>(in shape: S, style: SLGlassStyle = .home, interactive: Bool = false) -> some View {
         modifier(SLGlassModifier(shape: shape, style: style, interactive: interactive))
+    }
+
+    @ViewBuilder
+    func slGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffectID(id, in: namespace)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }

@@ -1,5 +1,6 @@
 import ActivityKit
 import Foundation
+import WidgetKit
 
 @MainActor
 final class LiveActivityManager {
@@ -14,15 +15,30 @@ final class LiveActivityManager {
         connectionState: String,
         agentName: String = "SL 远程",
         taskProgress: Double,
-        statusDetail: String
+        statusDetail: String,
+        slotId: String = "full_screen",
+        onlineCount: Int = 0
     ) {
+        SLWidgetSnapshot.save(
+            SLWidgetSnapshot(
+                hostName: hostName,
+                activeAgent: agentName,
+                activeSlot: slotId,
+                statusDetail: statusDetail,
+                onlineCount: onlineCount,
+                updatedAt: Date().timeIntervalSince1970
+            )
+        )
+        WidgetCenter.shared.reloadTimelines(ofKind: "SLAgentQuickWidget")
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let state = SLActivityAttributes.ContentState(
             phase: phase,
             connectionState: connectionState,
             agentName: agentName,
             taskProgress: taskProgress,
-            statusDetail: statusDetail
+            statusDetail: statusDetail,
+            slotId: slotId,
+            onlineCount: onlineCount
         )
         if let existing = currentActivity, existing.attributes.hostName != hostName {
             currentActivity = nil
