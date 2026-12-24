@@ -801,7 +801,7 @@ final class RemoteClient: NSObject, ObservableObject {
                     if case .data(let data) = message, data.starts(with: "SLF2".utf8) {
                         await self.handleBinaryFrame(data, ws: ws, gen: gen)
                     } else {
-                        self.handleMessage(message, ws: ws, gen: gen)
+                        await self.handleTextOrFrameMessage(message, ws: ws, gen: gen)
                     }
                     if self.connectionGeneration == gen, self.task === ws {
                         self.startReceiveLoop(ws, gen: gen)
@@ -822,6 +822,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 switch self.stage {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
                     let now = Date()
+                    self.refreshFps(at: now)
                     // R2 has no request ID. A late reply must not acknowledge a second paste.
                     if let paste = self.pendingPaste, now.timeIntervalSince(paste.started) > 12 {
                         self.recordTerminalError(domain: "SLProtocol", code: "paste_timeout", reason: "未收到粘贴回执，请先核对电脑上的内容再重试。")
@@ -873,6 +874,37 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    private func handleTextOrFrameMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) async {
+        let rawData: Data?
+        switch message {
+        case .string(let s): rawData = s.data(using: .utf8)
+        case .data(let d): rawData = d
+        @unknown default: rawData = nil
+        }
+        guard let rawData, let pkt = try? JSONDecoder().decode(RemotePacket.self, from: rawData) else { return }
+        if pkt.type == "frame" {
+            guard case .viewOnly = stage,
+                  let sid = pkt.sid, sid == expectedSid,
+                  let expVer = expectedVer, let ver = pkt.ver else { return }
+            if ver != expVer {
+                recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
+                return
+            }
+            guard let seq = pkt.seq, seq > frameSeq, let b64 = pkt.data else { return }
+            let hq = pkt.hq ?? false
+            let decoded: (UIImage, CGSize)? = await Task.detached(priority: .userInitiated) {
+                guard let imgData = Data(base64Encoded: b64),
+                      let image = UIImage(data: imgData),
+                      let rendered = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return nil }
+                return (rendered, image.size)
+            }.value
+            guard connectionGeneration == gen, task === ws, let (rendered, fullSize) = decoded else { return }
+            applyDecodedFrame(image: rendered, fullSize: fullSize, hqStill: hq, seq: seq, ws: ws, gen: gen)
+            return
+        }
+        handleDecodedPacket(pkt, ws: ws, gen: gen)
+    }
+
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
         let rawData: Data?
         switch message {
@@ -881,6 +913,10 @@ final class RemoteClient: NSObject, ObservableObject {
         @unknown default: rawData = nil
         }
         guard let rawData, let pkt = try? JSONDecoder().decode(RemotePacket.self, from: rawData) else { return }
+        handleDecodedPacket(pkt, ws: ws, gen: gen)
+    }
+
+    private func handleDecodedPacket(_ pkt: RemotePacket, ws: URLSessionWebSocketTask, gen: UInt64) {
 
         switch pkt.type {
         case "challenge", "pair_pending", "welcome", "error", "stopped", "pong":
@@ -1257,11 +1293,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
         let now = Date()
         frameTimestamps.append(now)
-        frameTimestamps.removeAll { now.timeIntervalSince($0) > 2.0 }
-        if frameTimestamps.count >= 2, let first = frameTimestamps.first {
-            let dt = max(0.25, now.timeIntervalSince(first))
-            currentFps = Double(frameTimestamps.count - 1) / dt
-        }
+        refreshFps(at: now)
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
@@ -1280,6 +1312,22 @@ final class RemoteClient: NSObject, ObservableObject {
             syncLiveActivity()
         }
         sendFrameAck(seq: seq)
+    }
+
+    private func refreshFps(at now: Date) {
+        frameTimestamps.removeAll { now.timeIntervalSince($0) > 2.0 }
+        guard let latest = frameTimestamps.last else {
+            currentFps = 0
+            return
+        }
+        if now.timeIntervalSince(latest) > 1.5 {
+            currentFps = 0
+            return
+        }
+        if frameTimestamps.count >= 2, let first = frameTimestamps.first {
+            let span = max(0.25, now.timeIntervalSince(first))
+            currentFps = Double(frameTimestamps.count - 1) / span
+        }
     }
 
     private func sendFrameAck(seq: Int) {
@@ -1859,8 +1907,41 @@ extension RemoteClient {
         let legacyJSON = #"{"hostName":"old","activeAgent":"反重力","activeSlot":"antigravity","statusDetail":"18ms","onlineCount":1,"updatedAt":1000}"#
         let decodedLegacy = try? JSONDecoder().decode(SLWidgetSnapshot.self, from: Data(legacyJSON.utf8))
         precondition(decodedLegacy?.hostName == "old" && decodedLegacy?.isLive(at: now) == false)
+        // #15: Stale FPS decays to 0 when static
+        client.frameTimestamps = [now.addingTimeInterval(-0.4), now.addingTimeInterval(-0.2), now]
+        client.refreshFps(at: now)
+        precondition(client.currentFps > 0)
+        client.refreshFps(at: now.addingTimeInterval(2.1))
+        precondition(client.currentFps == 0)
         client.cancelToDisconnected()
         ws.cancel()
+    }
+
+    func loadDebugDemoWorkbench() {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 720, height: 1280)
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let colors = [UIColor(red: 0.11, green: 0.15, blue: 0.21, alpha: 1).cgColor,
+                          UIColor(red: 0.06, green: 0.09, blue: 0.13, alpha: 1).cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                ctx.cgContext.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            }
+            UIColor(white: 1, alpha: 0.12).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 40, y: 120, width: 640, height: 960), cornerRadius: 24).fill()
+        }
+        expectedHost = "Sim-PC"
+        slots = RemoteAgentSlot.defaults.map {
+            RemoteAgentSlot(slot: $0.slot, name: $0.name, online: true, manualOnly: $0.manualOnly, activeOutput: $0.slot == "antigravity", collapseWhenOffline: false)
+        }
+        lockedSlot = "antigravity"
+        controlEnabled = true
+        hasDecodedFirstFrame = true
+        frameImage = img
+        frameSize = size
+        rttMs = 14
+        currentFps = 24
+        stage = .viewOnly(host: "Sim-PC", code: "")
     }
 }
 #endif
@@ -2075,6 +2156,13 @@ struct RemoteView: View {
             client.handleScenePhaseChange(phase)
         }
         .onAppear {
+            #if DEBUG && targetEnvironment(simulator)
+            if let demo = ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] {
+                client.loadDebugDemoWorkbench()
+                if demo == "orb" { orbExpanded = true }
+                return
+            }
+            #endif
             client.applyDeepLink(slot: initialSlot, pullClipboard: autoPullClipboard)
         }
         .onChange(of: deepLinkNonce) { _, _ in

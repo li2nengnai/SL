@@ -94,7 +94,8 @@ struct Panel: View {
             if let header, !header.isEmpty {
                 Text(header)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.primary.opacity(0.68))
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .shadow(color: (scheme == .dark ? Color.black : Color.white).opacity(0.35), radius: 2, y: 0.5)
                     .padding(.horizontal, 14)
             }
             VStack(spacing: 0) {
@@ -106,7 +107,8 @@ struct Panel: View {
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.footnote)
-                    .foregroundStyle(Color.primary.opacity(0.68))
+                    .foregroundStyle(Color.primary.opacity(0.78))
+                    .shadow(color: (scheme == .dark ? Color.black : Color.white).opacity(0.35), radius: 2, y: 0.5)
                     .padding(.horizontal, 14)
             }
         }

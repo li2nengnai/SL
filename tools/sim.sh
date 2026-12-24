@@ -26,6 +26,23 @@ capture /practice practice
 capture /flashcards cards
 capture /mock-exam exam
 capture /knowledge knowledge
+capture_env() {
+  local key=$1 val=$2 out=$3
+  env "SIMCTL_CHILD_${key}=${val}" xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+  sleep 4
+  xcrun simctl io "$DEVICE" screenshot "build/checks/${out}.png"
+}
+xcrun simctl ui "$DEVICE" appearance light
+capture_env SL_CHECK_SHEET options panel-options-light
+capture_env SL_CHECK_REMOTE_DEMO workbench remote-workbench
+capture_env SL_CHECK_REMOTE_DEMO orb remote-orb
+xcrun simctl ui "$DEVICE" appearance dark
+sleep 1
+capture_env SL_CHECK_SHEET options panel-options-dark
+capture_env SL_CHECK_SHEET spaces panel-spaces-dark
+xcrun simctl ui "$DEVICE" appearance light
+python3 tools/check_screens.py --self-test
+python3 tools/check_screens.py build/checks | tee build/checks/screens.txt
 SIMCTL_CHILD_SL_VALIDATE=yes xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl
 sleep 5
 DATA=$(xcrun simctl get_app_container "$DEVICE" com.li2nengnai.sl data)

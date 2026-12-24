@@ -102,10 +102,20 @@ struct Home: View {
         }
         .onAppear {
             #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["SL_VALIDATE"] == "yes" {
+            let env = ProcessInfo.processInfo.environment
+            if env["SL_VALIDATE"] == "yes" {
                 try! learning.checkOfflineStudy()
             }
-            if let path = ProcessInfo.processInfo.environment["SL_CHECK_PATH"], let item = desk.data.tool(path) {
+            if let sheet = env["SL_CHECK_SHEET"] {
+                switch sheet {
+                case "spaces": page = .spaces
+                case "options": page = .options
+                case "library": page = .library
+                default: break
+                }
+            } else if env["SL_CHECK_REMOTE_DEMO"] != nil {
+                remote = true
+            } else if let path = env["SL_CHECK_PATH"], let item = desk.data.tool(path) {
                 launch(item)
             }
             #endif
