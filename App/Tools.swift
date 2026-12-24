@@ -74,6 +74,7 @@ struct ToolEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var item: Tool
     let pinNew: Bool
+    var onPinNew: ((Tool) -> Void)? = nil
     var didSave: ((Tool) -> Void)? = nil
     @State private var selection: PhotosPickerItem?
     @State private var image: UIImage?
@@ -191,10 +192,14 @@ struct ToolEditor: View {
                 item.date = .now
             } catch { failed = true; return }
         }
+        let isNew = !saved
         desk.data.save(item)
-        if pinNew { desk.addPin(item) }
         if item.kind == .memo { desk.data.touch(item.id) }
         dismiss()
+        if pinNew && isNew {
+            if let onPinNew { onPinNew(item) }
+            else { desk.addPin(item) }
+        }
         didSave?(item)
     }
 }

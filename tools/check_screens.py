@@ -121,10 +121,46 @@ def content_stats(width, height, bpp, buf):
     return region_stats(width, bpp, buf, (40, 210, width - 40, height - 150), step=8)
 
 
+def check_study_screen(width: int, height: int, bpp: int, buf: bytearray, home_buf: bytearray | None, label: str):
+    """Reject blank captures and fallback-to-Home cloud captures on study routes."""
+    mean, std = content_stats(width, height, bpp, buf)
+    if std <= 2.0:
+        raise AssertionError(f"{label}: blank or uniform capture (mean={mean:.1f}, std={std:.2f})")
+    if mean < 210.0:
+        raise AssertionError(f"{label}: expected bright paper study screen, got mean={mean:.1f} (< 210.0)")
+    mad = None
+    if home_buf is not None:
+        mad = region_mad(width, bpp, buf, home_buf, (40, 210, width - 40, height - 150), step=8)
+        if mad < 30.0:
+            raise AssertionError(f"{label}: looks like Home cloud fallback (mad_vs_home={mad:.2f} < 30.0)")
+    return mean, std, mad
+
+
 def self_test():
     blank = bytearray([255]) * (240 * 600 * 3)
     blank[:150 * 240 * 3] = bytes(150 * 240 * 3)
     assert content_stats(240, 600, 3, blank)[1] == 0
+    # Study screen gate: warm-paper study vs dark cloud Home fallback
+    sw, sh, sbpp = 240, 600, 3
+    home_sim = bytearray(sw * sh * sbpp)
+    study_sim = bytearray(sw * sh * sbpp)
+    for y in range(sh):
+        for x in range(sw):
+            p = (y * sw + x) * sbpp
+            hv = int(178 + 45 * math.sin(x * 0.07) * math.cos(y * 0.05))
+            hv = max(0, min(255, hv))
+            home_sim[p:p + 3] = bytes((hv, hv, hv))
+            if 260 <= y <= 290 and 60 <= x <= 180:
+                study_sim[p:p + 3] = b"\x22\x22\x22"
+            else:
+                study_sim[p:p + 3] = b"\xfa\xf9\xf6"
+    check_study_screen(sw, sh, sbpp, study_sim, home_sim, "synthetic-study-good")
+    for label, bad in (("synthetic-study-blank", blank), ("synthetic-study-home-fallback", home_sim)):
+        try:
+            check_study_screen(sw, sh, sbpp, bad, home_sim, label)
+            raise RuntimeError(f"Self-test failed: {label} was not rejected")
+        except AssertionError:
+            pass
     w, h, bpp = 120, 240, 3
     # 1) Textured glass shell + textured glass card -> PASS
     good = bytearray(w * h * bpp)
@@ -167,7 +203,17 @@ def main():
         self_test()
         return
     if sys.argv[1] == "--ready":
-        _, std = content_stats(*decode_png(Path(sys.argv[2])))
+        w, h, bpp, buf = decode_png(Path(sys.argv[2]))
+        if len(sys.argv) >= 4:
+            hw, hh, hbpp, hbuf = decode_png(Path(sys.argv[3]))
+            if (w, h, bpp) != (hw, hh, hbpp):
+                sys.exit(1)
+            try:
+                check_study_screen(w, h, bpp, buf, hbuf, Path(sys.argv[2]).name)
+            except AssertionError:
+                sys.exit(1)
+            sys.exit(0)
+        _, std = content_stats(w, h, bpp, buf)
         sys.exit(0 if std > 2.0 else 1)
     root = Path(sys.argv[1])
     required = [
@@ -194,6 +240,11 @@ def main():
     _, _, _, cloud_buf = decoded["cloud.png"]
     mad = region_mad(w, bpp, home_buf, cloud_buf, (60, 700, w - 60, 1850), step=8)
     print(f"Cloud motion MAD (home vs cloud): {mad:.2f}")
+
+    for study_name in ("practice.png", "cards.png", "exam.png", "knowledge.png"):
+        sw, sh, sbpp, sbuf = decoded[study_name]
+        sm, ss, smad = check_study_screen(sw, sh, sbpp, sbuf, home_buf, study_name)
+        print(f"Study check {study_name}: mean={sm:.1f} std={ss:.1f} mad_vs_home={smad:.2f}")
 
     widget_box = (150, 1110, 1030, 1440)
     light, dark = (region_stats(w, decoded[name][2], decoded[name][3], widget_box)[0]

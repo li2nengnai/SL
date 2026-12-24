@@ -599,14 +599,14 @@ final class RemoteClient: NSObject, ObservableObject {
             if suspendedInBackground {
                 suspendedInBackground = false
                 guard pendingSaveRecord != nil || trustedHost != nil, !needsRepair else { return }
-                pendingInitialSlot = resumeTargetSlot
+                pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot
                 connectTrustedHost(silentResume: true)
             } else if let ws = task, ws.state == .running {
                 lastInboundAt = Date()
                 resumePingAt = lastInboundAt
                 sendJSON(["type": "ping", "ts": Int(lastInboundAt.timeIntervalSince1970 * 1000)])
             } else if task != nil, pendingSaveRecord != nil || trustedHost != nil, !needsRepair {
-                pendingInitialSlot = resumeTargetSlot
+                pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot
                 connectTrustedHost(silentResume: true)
             }
         @unknown default:
@@ -1451,7 +1451,7 @@ final class RemoteClient: NSObject, ObservableObject {
         let transportFailure = domain == NSURLErrorDomain || domain == NSPOSIXErrorDomain || domain == "SLHeartbeat"
         if resumePingAt != nil, !isInBackground, transportFailure, !needsRepair,
            pendingSaveRecord != nil || trustedHost != nil {
-            pendingInitialSlot = resumeTargetSlot
+            pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot
             connectTrustedHost(silentResume: true)
             return
         }
@@ -1481,7 +1481,7 @@ final class RemoteClient: NSObject, ObservableObject {
             rememberResumeWindow()
             isSilentReconnecting = true
             clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
-            pendingInitialSlot = resumeTargetSlot
+            pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot
             showIslandDroplet("网络波动，自动重连中（\(attempt)/2）")
             autoReconnectTask?.cancel()
             autoReconnectTask = Task { [weak self] in
@@ -1627,6 +1627,7 @@ final class RemoteClient: NSObject, ObservableObject {
             if let target, target != lockedSlot {
                 pendingPullClipboard = pullClipboard
                 pendingInitialSlot = target
+                resumeTargetSlot = target == "full_screen" ? nil : target
                 selectSlot(target)
             } else if pullClipboard {
                 if selectingSlot == nil, hasDecodedFirstFrame, !isInBackground, resumePingAt == nil {
@@ -1638,6 +1639,9 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         pendingInitialSlot = target
+        if let target {
+            resumeTargetSlot = target == "full_screen" ? nil : target
+        }
         pendingPullClipboard = pullClipboard
         if target != nil, pendingSaveRecord == nil, trustedHost != nil, case .disconnected = stage {
             connectTrustedHost()
@@ -2101,6 +2105,30 @@ extension RemoteClient {
         client.hasDecodedFirstFrame = false
         client.applyDecodedFrame(image: base, fullSize: size, hqStill: false, seq: 10, ws: ws, gen: 0)
         precondition(client.autoReconnectAttempts == 0)
+        // P2-01: deep-link slot survives background suspend resume and resume-probe reconnect
+        client.cancelToDisconnected()
+        client.pendingSaveRecord = TrustedHostRecord(host: "test", ep: primary, fp: "", pairedAt: 1)
+        client.needsRepair = false
+        client.hasTerminalError = false
+        client.stage = .viewOnly(host: "test", code: "")
+        client.lockedSlot = "gemini"
+        client.isInBackground = true
+        client.suspendedInBackground = true
+        client.resumeTargetSlot = "gemini"
+        client.applyDeepLink(slot: "dsh", pullClipboard: false)
+        client.handleScenePhaseChange(.active)
+        precondition(client.pendingInitialSlot == "dsh")
+        client.cancelToDisconnected()
+        client.needsRepair = false
+        client.hasTerminalError = false
+        client.stage = .viewOnly(host: "test", code: "")
+        client.lockedSlot = "gemini"
+        client.resumeTargetSlot = "gemini"
+        client.resumePingAt = Date()
+        client.applyDeepLink(slot: "dsh", pullClipboard: false)
+        client.recordTerminalError(domain: NSURLErrorDomain, code: "-1005", reason: "lost")
+        precondition(client.pendingInitialSlot == "dsh")
+        client.pendingSaveRecord = nil
         client.cancelToDisconnected()
         ws.cancel()
     }

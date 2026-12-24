@@ -13,6 +13,9 @@ struct SLApp: App {
                         .frame(width: 320, height: 140)
                         .padding()
                         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+                } else if let path = ProcessInfo.processInfo.environment["SL_CHECK_PATH"],
+                          !path.isEmpty, desk.data.tool(path)?.kind == .study {
+                    StudyView(start: path)
                 } else {
                     Home()
                 }
@@ -52,6 +55,7 @@ struct Home: View {
     @State private var remoteLinkNonce = 0
     @State private var deferredRemoteLink: (slot: String?, pullClipboard: Bool)?
     @State private var panelEditingTool = false
+    @State private var draggingPinID: String?
     @State private var layoutBeforeEdit: Space?
     @ScaledMetric private var headerSize = 36.0
 
@@ -151,7 +155,7 @@ struct Home: View {
                 }
             } else if env["SL_CHECK_REMOTE_DEMO"] != nil {
                 remote = true
-            } else if let path = env["SL_CHECK_PATH"], let item = desk.data.tool(path) {
+            } else if let path = env["SL_CHECK_PATH"], let item = desk.data.tool(path), item.kind != .study {
                 launch(item)
             }
             #endif
@@ -274,6 +278,10 @@ struct Home: View {
                     width: w,
                     height: h,
                     reduce: reduce,
+                    onDragStateChanged: { active in
+                        if active { draggingPinID = pin.id }
+                        else if draggingPinID == pin.id { draggingPinID = nil }
+                    },
                     onDragEnded: { value in
                         guard let index = active.pins.firstIndex(where: { $0.id == pin.id }) else { return }
                         var moved = pin
@@ -318,6 +326,7 @@ struct Home: View {
             }
         }
         .offset(x: rect.minX, y: rect.minY)
+        .zIndex(editing && draggingPinID == pin.id ? 1 : 0)
     }
 
     private var footer: some View {
@@ -373,6 +382,7 @@ struct Home: View {
         withAnimation(motion) { editing = true }
     }
     private func finishEdit() {
+        draggingPinID = nil
         withAnimation(motion) { editing = false }
     }
     private func closePanel() {
@@ -449,6 +459,7 @@ private struct EditingPinCard: View {
     @GestureState private var translation = CGSize.zero
     private var dragging: Bool { translation != .zero }
     let reduce: Bool
+    let onDragStateChanged: (Bool) -> Void
     let onDragEnded: (DragGesture.Value) -> Void
     let onRemove: () -> Void
     let onResize: () -> Void
@@ -512,9 +523,12 @@ private struct EditingPinCard: View {
             }
             .scaleEffect(dragging && !reduce ? 1.04 : 1)
             .offset(translation)
-            .zIndex(dragging ? 1 : 0)
             .onAppear { syncJiggle() }
-            .onChange(of: dragging) { _, _ in syncJiggle() }
+            .onDisappear { onDragStateChanged(false) }
+            .onChange(of: dragging) { _, active in
+                onDragStateChanged(active)
+                syncJiggle()
+            }
             .onChange(of: reduce) { _, _ in syncJiggle() }
     }
 

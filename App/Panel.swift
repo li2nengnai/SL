@@ -11,6 +11,7 @@ struct Panel: View {
     @Binding var editingTool: Bool
     @State private var query = ""
     @State private var newItem: Tool?
+    @State private var pendingPin: Tool?
     @State private var rename = ""
     @State private var showName = false
     @State private var create = false
@@ -118,9 +119,14 @@ struct Panel: View {
         .background(PanelSheetBackground())
         .clipShape(sheetShape)
         .offset(y: dragOffset)
-        .sheet(item: $newItem) { item in
+        .sheet(item: $newItem, onDismiss: {
+            if let saved = pendingPin {
+                pendingPin = nil
+                desk.addPin(saved)
+            }
+        }) { item in
             NavigationStack {
-                ToolEditor(item: item, pinNew: desk.data.tool(item.id) == nil) { saved in
+                ToolEditor(item: item, pinNew: true, onPinNew: { pendingPin = $0 }) { saved in
                     if mode == .primary { desk.data.active.primary = saved.id }
                 }
             }

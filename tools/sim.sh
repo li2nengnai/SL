@@ -10,16 +10,30 @@ xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration Debug \
 xcrun simctl bootstatus "$DEVICE" -b
 xcrun simctl install "$DEVICE" build/Simulator/Build/Products/Debug-iphonesimulator/SL.app
 capture() {
-  SL_PATH=$1
-  SIMCTL_CHILD_SL_CHECK_PATH=$SL_PATH xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
-  sleep 4
-  local shot="build/checks/$2.png"
-  xcrun simctl io "$DEVICE" screenshot "$shot"
-  if [[ -n "$SL_PATH" ]] && ! python3 tools/check_screens.py --ready "$shot"; then
-    echo "$2 content not ready, capturing again"
-    sleep 3
+  local sl_path=$1
+  local name=$2
+  local shot="build/checks/${name}.png"
+  local attempt
+  for attempt in 1 2 3; do
+    if [[ "$attempt" -gt 1 ]]; then
+      echo "$name content not ready (attempt $((attempt - 1))), relaunching"
+      xcrun simctl terminate "$DEVICE" com.li2nengnai.sl || true
+      sleep 1
+    fi
+    SIMCTL_CHILD_SL_CHECK_PATH=$sl_path xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+    sleep $((attempt == 1 ? 5 : 6))
     xcrun simctl io "$DEVICE" screenshot "$shot"
-  fi
+    if [[ -n "$sl_path" ]]; then
+      if python3 tools/check_screens.py --ready "$shot" build/checks/home.png; then
+        return 0
+      fi
+    else
+      if python3 tools/check_screens.py --ready "$shot"; then
+        return 0
+      fi
+    fi
+  done
+  echo "$name still not ready after 3 attempts"
 }
 capture "" home
 sleep 1
