@@ -38,8 +38,8 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 
     private var opaqueFill: Color {
         switch style {
-        case .remote: return Color(red: 0.086, green: 0.118, blue: 0.157) // #161E28
-        case .home, .homeThin, .clear:
+        case .remote, .clear: return Color(red: 0.086, green: 0.118, blue: 0.157) // #161E28
+        case .home, .homeThin:
             return scheme == .dark
                 ? Color(red: 0.141, green: 0.149, blue: 0.161) // #242629
                 : Color(red: 0.953, green: 0.945, blue: 0.925) // #F3F1EC
@@ -48,8 +48,8 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 
     private var opaqueStroke: Color {
         switch style {
-        case .remote: return Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.18)
-        case .home, .homeThin, .clear:
+        case .remote, .clear: return Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.22)
+        case .home, .homeThin:
             return scheme == .dark
                 ? Color.white.opacity(0.14)
                 : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.12)
@@ -81,7 +81,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     private func legacyBody(_ content: Content) -> some View {
-        let rim: LinearGradient = (style == .remote || scheme == .dark)
+        let rim: LinearGradient = (style == .remote || style == .clear || scheme == .dark)
             ? LinearGradient(
                 colors: [.white.opacity(0.28), .white.opacity(0.08), .clear],
                 startPoint: .top, endPoint: .bottom

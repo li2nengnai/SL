@@ -138,8 +138,10 @@ struct RemoteGhostCompareOverlay: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12)
-                                .frame(minWidth: 44, minHeight: 32)
+                                .frame(height: 30)
                                 .slGlass(in: Capsule(), style: .clear, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false))
                     }
@@ -266,7 +268,7 @@ struct RemoteArcOrbSwitcher: View {
                                     )
                                     .frame(width: 48, height: 48)
                                     .background(selected ? Color.white.opacity(0.92) : Color.clear, in: Circle())
-                                    .slGlass(in: Circle(), style: .home, interactive: true)
+                                    .slGlass(in: Circle(), style: .remote, interactive: true)
                                     .slGlassID("sat-" + item.slot, in: orbNS)
 
                                     if item.activeOutput {
@@ -317,7 +319,7 @@ struct RemoteArcOrbSwitcher: View {
                             .foregroundStyle(.white)
                     }
                     .frame(width: 54, height: 54)
-                    .slGlass(in: Circle(), style: .home, interactive: true)
+                    .slGlass(in: Circle(), style: .remote, interactive: true)
                     .slGlassID("orb-anchor", in: orbNS)
                     .contentShape(Circle())
                     .zIndex(2)
@@ -368,14 +370,15 @@ struct RemoteArcOrbSwitcher: View {
     }
 }
 
-/// Floating native liquid-glass instruction composer & quick-key strip for all 5 Agent slots.
+/// Compact quick-tool strip above the single persistent bottom input capsule.
 struct RemoteCommandComposerBar: View {
-    let targetName: String
     var manualOnly: Bool = false
-    @Binding var draft: String
-    let onSendText: (Bool) -> Void
+    var hasDraft: Bool = false
+    var canGhostCompare: Bool = false
+    let onPasteOnly: () -> Void
     let onSafeKey: (String) -> Void
     let onScroll: (Int) -> Void
+    let onGhostCompare: () -> Void
     let onClose: () -> Void
 
     private var keys: [(label: String, key: String)] {
@@ -391,7 +394,7 @@ struct RemoteCommandComposerBar: View {
 
     var body: some View {
         SLGlassGroup(spacing: 8) {
-            VStack(spacing: 8) {
+            HStack(spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         Button { onScroll(360) } label: {
@@ -399,8 +402,10 @@ struct RemoteCommandComposerBar: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10)
-                                .frame(minWidth: 44, minHeight: 32)
+                                .frame(height: 32)
                                 .slGlass(in: Capsule(), style: .clear, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false))
 
@@ -409,10 +414,41 @@ struct RemoteCommandComposerBar: View {
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10)
-                                .frame(minWidth: 44, minHeight: 32)
+                                .frame(height: 32)
                                 .slGlass(in: Capsule(), style: .clear, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false))
+
+                        if !manualOnly {
+                            Button(action: onPasteOnly) {
+                                Text("仅粘贴")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(hasDraft ? .white : .white.opacity(0.45))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 32)
+                                    .slGlass(in: Capsule(), style: .clear, interactive: true)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress(fade: false))
+                            .disabled(!hasDraft)
+                            .accessibilityLabel("仅粘贴草稿不回车")
+                        }
+
+                        Button(action: onGhostCompare) {
+                            Label("定格对比", systemImage: "rectangle.lefthalf.inset.filled.arrow.left")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(canGhostCompare ? .white : .white.opacity(0.45))
+                                .padding(.horizontal, 10)
+                                .frame(height: 32)
+                                .slGlass(in: Capsule(), style: .clear, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress(fade: false))
+                        .disabled(!canGhostCompare)
 
                         ForEach(keys, id: \.key) { item in
                             Button { onSafeKey(item.key) } label: {
@@ -420,64 +456,29 @@ struct RemoteCommandComposerBar: View {
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 10)
-                                    .frame(minWidth: 44, minHeight: 32)
+                                    .frame(height: 32)
                                     .slGlass(in: Capsule(), style: .clear, interactive: true)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(SoftPress(fade: false))
                         }
                     }
                 }
 
-                HStack(alignment: .bottom, spacing: 8) {
-                    TextField("向 \(targetName) 发指令…", text: $draft, axis: .vertical)
-                        .lineLimit(1...4)
-                        .font(.subheadline)
+                Button(action: onClose) {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
-                        .tint(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .slGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), style: .clear)
-
-                    Button {
-                        onSendText(false)
-                    } label: {
-                        Text("粘贴")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .slGlass(in: Capsule(), style: .clear, interactive: true)
-                    }
-                    .buttonStyle(SoftPress(fade: false))
-                    .disabled(draft.isEmpty)
-                    .opacity(draft.isEmpty ? 0.45 : 1)
-
-                    Button {
-                        onSendText(!manualOnly)
-                    } label: {
-                        Image(systemName: manualOnly ? "arrow.down.doc.fill" : "arrow.up")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 44, height: 44)
-                            .background(Color.white, in: Circle())
-                    }
-                    .buttonStyle(SoftPress(fade: false))
-                    .disabled(draft.isEmpty)
-                    .opacity(draft.isEmpty ? 0.45 : 1)
-                    .accessibilityLabel(manualOnly ? "原样粘贴（不自动回车）" : "发送指令并回车")
-
-                    Button(action: onClose) {
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 44)
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel("收起指令栏")
+                        .frame(width: 32, height: 32)
+                        .slGlass(in: Circle(), style: .clear, interactive: true)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(SoftPress(fade: false))
+                .accessibilityLabel("收起快捷工具带")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
         }
     }
 }

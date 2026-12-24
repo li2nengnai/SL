@@ -1439,8 +1439,18 @@ final class RemoteClient: NSObject, ObservableObject {
         clipboardPayload = nil
     }
 
-    private func inputVersion() -> Int? {
+    var isSelectingWindow: Bool { selectingSlot != nil }
+    var isResumingProbe: Bool { resumePingAt != nil }
+    var isViewReady: Bool {
         guard case .viewOnly = stage, !isInBackground, resumePingAt == nil, selectingSlot == nil, hasDecodedFirstFrame else {
+            return false
+        }
+        return true
+    }
+    var isInputReady: Bool { isViewReady && controlEnabled }
+
+    private func inputVersion() -> Int? {
+        guard isViewReady else {
             showActionFeedback("请等待目标窗口画面就绪")
             return nil
         }
@@ -1698,13 +1708,13 @@ extension RemoteClient {
         client.resumePingAt = Date(timeIntervalSince1970: 2)
         let beforeProbe = client.lastInboundAt
         client.handleMessage(.string(#"{"type":"pong","ts":1}"#), ws: ws, gen: 0)
-        precondition(client.inputVersion() == nil)
+        precondition(client.inputVersion() == nil && !client.isInputReady)
         client.handleMessage(.string(#"{"type":"pong"}"#), ws: ws, gen: 0)
-        precondition(client.inputVersion() == nil)
+        precondition(client.inputVersion() == nil && !client.isInputReady)
         client.handleMessage(.string(#"{"type":"pong","ts":2001}"#), ws: ws, gen: 0)
-        precondition(client.inputVersion() == nil && client.lastInboundAt == beforeProbe)
+        precondition(client.inputVersion() == nil && !client.isInputReady && client.lastInboundAt == beforeProbe)
         client.handleMessage(.string(#"{"type":"pong","ts":2000}"#), ws: ws, gen: 0)
-        precondition(client.inputVersion() == 7)
+        precondition(client.inputVersion() == 7 && client.isInputReady)
         client.suspendSocketForBackground()
         precondition(!client.suspendedInBackground)
         client.task = ws
@@ -1859,6 +1869,8 @@ struct RemoteView: View {
     @State private var swipeDragX: CGFloat = 0
     @State private var swipeNeighborSlot: String?
     @State private var showComposer = false
+    @State private var keyboardVisible = false
+    @FocusState private var inputFocused: Bool
     @State private var lastScrollDragY: CGFloat = 0
     @State private var showDualAddressSheet = false
     @State private var lanAddressInput = ""
@@ -1963,6 +1975,25 @@ struct RemoteView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             client.releaseCachedFrames()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+            orbExpanded = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
+        }
+        .onChange(of: orbExpanded) { _, expanded in
+            if expanded {
+                showComposer = false
+                inputFocused = false
+            }
+        }
+        .onChange(of: showComposer) { _, open in
+            if open { orbExpanded = false }
+        }
+        .onChange(of: inputFocused) { _, focused in
+            if focused { orbExpanded = false }
         }
         .onChange(of: scenePhase) { _, phase in
             client.handleScenePhaseChange(phase)
@@ -2277,7 +2308,7 @@ struct RemoteView: View {
                             .accessibilityLabel("电脑实时画面")
                             .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
                             .onTapGesture { loc in
-                                guard client.controlEnabled, ghostSnapshot == nil, !orbExpanded else { return }
+                                guard client.isInputReady, ghostSnapshot == nil, !orbExpanded else { return }
                                 let fit = min(container.width / max(imgSize.width, 1), container.height / max(imgSize.height, 1))
                                 let dispW = imgSize.width * fit * zoom
                                 let dispH = imgSize.height * fit * zoom
@@ -2291,7 +2322,7 @@ struct RemoteView: View {
                             .gesture(
                                 DragGesture()
                                     .onChanged { value in
-                                        if zoom <= 1.01, client.controlEnabled, client.lockedSlot != "full_screen" {
+                                        if zoom <= 1.01, client.isInputReady, client.lockedSlot != "full_screen", ghostSnapshot == nil {
                                             let dy = value.translation.height - lastScrollDragY
                                             if abs(dy) >= 28 {
                                                 let steps = Int(dy / 28)
@@ -2370,42 +2401,58 @@ struct RemoteView: View {
                 }
                 .allowsHitTesting(false)
 
-                // Primary switcher A: bottom-right liquid orb splitting into arc satellites
-                VStack {
-                    Spacer()
-                    HStack {
+                // Primary switcher A: bottom-right liquid orb (hidden cleanly when keyboard/tool strip/compare active)
+                let hideOrb = keyboardVisible || inputFocused || showComposer || ghostSnapshot != nil
+                if !hideOrb {
+                    VStack {
                         Spacer()
-                        RemoteArcOrbSwitcher(
-                            slots: client.slots,
-                            currentSlot: client.lockedSlot,
-                            isAnyOutputting: client.slots.contains(where: \.activeOutput),
-                            reduceMotion: reduceMotion,
-                            isExpanded: $orbExpanded
-                        ) { chosenSlot in
-                            client.selectSlot(chosenSlot, narrow: true)
+                        HStack {
+                            Spacer()
+                            RemoteArcOrbSwitcher(
+                                slots: client.slots,
+                                currentSlot: client.lockedSlot,
+                                isAnyOutputting: client.slots.contains(where: \.activeOutput),
+                                reduceMotion: reduceMotion,
+                                isExpanded: $orbExpanded
+                            ) { chosenSlot in
+                                client.selectSlot(chosenSlot, narrow: true)
+                            }
                         }
+                        .padding(.trailing, 18)
+                        .padding(.bottom, 74)
                     }
-                    .padding(.trailing, 18)
-                    .padding(.bottom, 74)
                 }
             }
             .frame(width: container.width, height: container.height).clipped()
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 8) {
-                    let ready = client.hasDecodedFirstFrame
-                    let topAccent = ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : waitAccent
+                    let statusState: (icon: String, label: String, a11y: String, accent: Color) = {
+                        if client.isSilentReconnecting || client.isResumingProbe {
+                            return ("arrow.triangle.2.circlepath", "重连中", "当前状态：正在恢复连接", waitAccent)
+                        }
+                        if client.isSelectingWindow {
+                            return ("arrow.left.arrow.right", "切窗中", "当前状态：正在切换窗口", waitAccent)
+                        }
+                        if !client.isViewReady {
+                            return ("clock", "等待首帧", "当前状态：正在等待画面首帧", waitAccent)
+                        }
+                        if client.isInputReady {
+                            return ("cursorarrow.click", "可控", "当前状态：可控", Color(red: 0.494, green: 0.608, blue: 0.710))
+                        }
+                        return ("eye", "只看", "当前状态：仅可查看", Color(red: 0.494, green: 0.608, blue: 0.710))
+                    }()
                     HStack(spacing: 5) {
-                        Image(systemName: client.isSilentReconnecting ? "arrow.triangle.2.circlepath" : (client.controlEnabled ? "cursorarrow.click" : (ready ? "eye" : "clock")))
+                        Image(systemName: statusState.icon)
                             .font(.caption.weight(.semibold))
-                        Text(client.isSilentReconnecting ? "重连中" : (client.controlEnabled ? "可控" : (ready ? "只看" : "等待首帧")))
+                        Text(statusState.label)
                             .font(.caption.weight(.semibold))
                     }
-                    .foregroundStyle(topAccent)
+                    .foregroundStyle(statusState.accent)
                     .padding(.horizontal, 10).frame(height: 28)
-                    .background(topAccent.opacity(0.14), in: Capsule())
+                    .background(statusState.accent.opacity(0.14), in: Capsule())
                     .fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(client.controlEnabled ? "当前状态：可控" : "当前状态：仅可查看")
+                    .accessibilityLabel(statusState.a11y)
 
                     Text(client.slotDisplayName(client.lockedSlot))
                         .font(.caption.weight(.semibold)).foregroundStyle(.white)
@@ -2436,15 +2483,26 @@ struct RemoteView: View {
                 VStack(spacing: 6) {
                     if showComposer {
                         RemoteCommandComposerBar(
-                            targetName: client.slotDisplayName(client.lockedSlot),
                             manualOnly: client.lockedManualOnly,
-                            draft: $client.commandDraft,
-                            onSendText: client.sendDraft(autoEnter:),
+                            hasDraft: !client.commandDraft.isEmpty,
+                            canGhostCompare: client.frameImage != nil,
+                            onPasteOnly: {
+                                client.sendDraft(autoEnter: false)
+                            },
                             onSafeKey: { key in
                                 client.sendPointer(action: "key", key: key)
                             },
                             onScroll: { dy in
                                 client.sendPointer(action: "scroll", nx: 0.5, ny: 0.5, deltaY: dy)
+                            },
+                            onGhostCompare: {
+                                if let img = client.frameImage {
+                                    ghostSnapshot = img
+                                    ghostSplit = 0.5
+                                    showComposer = false
+                                    orbExpanded = false
+                                    inputFocused = false
+                                }
                             },
                             onClose: {
                                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
@@ -2500,20 +2558,24 @@ struct RemoteView: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.white)
                                         .frame(width: 44, height: 44)
-                                        .slGlass(in: Circle(), style: .home, interactive: true)
+                                        .slGlass(in: Circle(), style: .remote, interactive: true)
                                 }
                                 .accessibilityLabel("剪贴板取回与粘贴")
                             }
 
-                            // Center native iOS local-rendered Liquid Glass input capsule
-                            HStack(alignment: .bottom, spacing: 6) {
+                            // Center native iOS local-rendered Liquid Glass input capsule (single edit focus)
+                            HStack(alignment: .bottom, spacing: 2) {
                                 TextField(
-                                    client.lockedManualOnly
-                                        ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
-                                        : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…",
+                                    "",
                                     text: $client.commandDraft,
+                                    prompt: Text(
+                                        client.lockedManualOnly
+                                            ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
+                                            : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…"
+                                    ).foregroundStyle(Color.white.opacity(0.68)),
                                     axis: .vertical
                                 )
+                                .focused($inputFocused)
                                 .lineLimit(1...3)
                                 .font(.subheadline)
                                 .foregroundStyle(.white)
@@ -2528,20 +2590,20 @@ struct RemoteView: View {
                                 } label: {
                                     Image(systemName: client.lockedManualOnly ? "arrow.down.doc.fill" : "arrow.up")
                                         .font(.caption.weight(.bold))
-                                        .foregroundStyle(client.commandDraft.isEmpty ? .white.opacity(0.45) : .black)
+                                        .foregroundStyle(client.commandDraft.isEmpty ? .white.opacity(0.55) : .black)
                                         .frame(width: 34, height: 34)
-                                        .background(client.commandDraft.isEmpty ? Color.white.opacity(0.14) : Color.white, in: Circle())
+                                        .background(client.commandDraft.isEmpty ? Color.white.opacity(0.16) : Color.white, in: Circle())
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(SoftPress(fade: false))
                                 .disabled(client.commandDraft.isEmpty)
-                                .padding(.trailing, 5)
-                                .padding(.bottom, 5)
                                 .accessibilityLabel(client.lockedManualOnly ? "原样粘贴到输入框（不自动回车）" : "发送并回车")
                             }
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .home, interactive: true)
+                            .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .remote, interactive: true)
 
-                            // Right: Compact tools toggle (quick keys / scroll / zoom)
+                            // Right: Compact tools toggle (quick keys / scroll / compare)
                             Button {
                                 withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
                                     showComposer.toggle()
@@ -2552,7 +2614,7 @@ struct RemoteView: View {
                                     .foregroundStyle(showComposer ? .black : .white)
                                     .frame(width: 44, height: 44)
                                     .background(showComposer ? Color.white : Color.clear, in: Circle())
-                                    .slGlass(in: Circle(), style: .home, interactive: true)
+                                    .slGlass(in: Circle(), style: .remote, interactive: true)
                             }
                             .buttonStyle(SoftPress(fade: false))
                             .accessibilityLabel("快捷按键与滚屏")
