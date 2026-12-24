@@ -162,9 +162,41 @@ struct RemoteGhostCompareOverlay: View {
     }
 }
 
-/// Primary one-hand switcher A: fixed-anchor liquid orb splitting along a thumb arc with >=16pt net clearance.
+/// Curved Liquid Glass rail shape whose rounded caps sit concentrically around the arc slots.
+struct ArcTrackShape: InsettableShape {
+    let radius: CGFloat
+    let startDeg: Double
+    let endDeg: Double
+    let trackWidth: CGFloat
+    let mirrored: Bool
+    var insetAmount: CGFloat = 0
+
+    func path(in rect: CGRect) -> Path {
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        var arc = Path()
+        arc.addArc(
+            center: center,
+            radius: radius,
+            startAngle: .degrees(-startDeg),
+            endAngle: .degrees(-endDeg),
+            clockwise: mirrored
+        )
+        let effectiveWidth = max(2, trackWidth - insetAmount * 2)
+        return arc.strokedPath(StrokeStyle(lineWidth: effectiveWidth, lineCap: .round))
+    }
+
+    func inset(by amount: CGFloat) -> ArcTrackShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+}
+
+/// Primary one-hand switcher A: fixed-anchor liquid orb opening into a native Liquid Glass arc track
+/// with flush-fitted obsidian slots, a full-bleed white selection puck, and spring physics.
 struct RemoteArcOrbSwitcher: View {
     static let orbDiameter: CGFloat = 48
+    static let trackWidth: CGFloat = 52
     static let anchorDiameter: CGFloat = 54
     static let deadzoneRadius: CGFloat = 34
 
@@ -178,6 +210,7 @@ struct RemoteArcOrbSwitcher: View {
     let onSelectSlot: (String) -> Void
 
     @Namespace private var orbNS
+    @Namespace private var selectionNS
     @State private var hoveredSlot: String?
     @State private var dragActive = false
     @State private var pulse = false
@@ -236,27 +269,47 @@ struct RemoteArcOrbSwitcher: View {
     }
 
     private var expandAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)
+        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.74, blendDuration: 0.08)
+    }
+
+    private var selectionAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.74)
     }
 
     private var collapseAnimation: Animation? {
-        // Critically damped (dampingFraction = 1.0) eliminates right-side overshoot tail on collapse
-        reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 1.0)
+        // Critically damped spring prevents off-screen overshoot on collapse
+        reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.96)
+    }
+
+    private func activeSlotID(in entries: [RemoteAgentSlot]) -> String? {
+        if let hoveredSlot { return hoveredSlot }
+        if !dragActive, entries.contains(where: { $0.slot == currentSlot }) {
+            return currentSlot
+        }
+        return nil
     }
 
     var body: some View {
         let entries = visibleEntries
         let arcR = Self.fanRadius(for: entries.count, containerWidth: containerWidth)
         let angles = Self.arcAngles(for: entries.count, mirrored: mirrored)
-        let spanDeg = abs(angles.endDeg - angles.startDeg)
+        let activeID = activeSlotID(in: entries)
+        let trackShape = ArcTrackShape(
+            radius: arcR,
+            startDeg: angles.startDeg,
+            endDeg: angles.endDeg,
+            trackWidth: Self.trackWidth,
+            mirrored: mirrored
+        )
 
         // Outer ZStack stays strictly 54x54 so expanding never shifts the anchor center.
-        SLGlassGroup(spacing: 2) {
+        SLGlassGroup(spacing: 4) {
             ZStack {
                 if isExpanded {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
                         let off = Self.satelliteOffset(index: idx, total: entries.count, containerWidth: containerWidth, mirrored: mirrored)
-                        let selected = hoveredSlot == item.slot || (!dragActive && currentSlot == item.slot)
+                        let selected = activeID == item.slot
+                        let online = item.online || item.slot == "full_screen"
                         Button {
                             withAnimation(collapseAnimation) {
                                 isExpanded = false
@@ -264,34 +317,59 @@ struct RemoteArcOrbSwitcher: View {
                             }
                             onSelectSlot(item.slot)
                         } label: {
-                            ZStack(alignment: .topTrailing) {
+                            ZStack {
+                                // Flush obsidian slot bed fitting snugly inside the 52pt Liquid Glass track
+                                Circle()
+                                    .fill(Color(red: 0.045, green: 0.055, blue: 0.072).opacity(online ? 0.90 : 0.62))
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.white.opacity(online ? 0.12 : 0.06), lineWidth: 0.75)
+                                    )
+                                    .frame(width: Self.orbDiameter, height: Self.orbDiameter)
+
+                                // Full-bleed white selection puck spring-gliding along the track
+                                if selected {
+                                    Circle()
+                                        .fill(Color.white)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.75)
+                                        )
+                                        .shadow(color: Color.white.opacity(0.32), radius: 6, y: 0)
+                                        .frame(width: Self.orbDiameter + 2, height: Self.orbDiameter + 2)
+                                        .matchedGeometryEffect(id: "arc-active-slot", in: selectionNS)
+                                }
+
                                 VStack(spacing: 2) {
                                     Image(systemName: item.symbolName)
                                         .font(.system(size: 14, weight: .semibold))
                                     Text(item.name)
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(.system(size: 9.5, weight: .semibold))
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                                 .foregroundStyle(
                                     selected
                                         ? Color.black
-                                        : (item.online || item.slot == "full_screen" ? Color.white : Color.white.opacity(0.55))
+                                        : (online ? Color.white : Color.white.opacity(0.55))
                                 )
                                 .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-                                .background(selected ? Color.white.opacity(0.92) : Color.clear, in: Circle())
-                                .slGlass(in: Circle(), style: .remote, interactive: true)
-                                .slGlassID("sat-" + item.slot, in: orbNS)
 
                                 if item.activeOutput {
                                     Circle()
-                                        .fill(Color.green)
-                                        .frame(width: 8, height: 8)
-                                        .offset(x: 1, y: -1)
+                                        .fill(Color(red: 0.204, green: 0.780, blue: 0.349))
+                                        .overlay(Circle().strokeBorder(selected ? Color.white : Color.black, lineWidth: 1))
+                                        .frame(width: 7, height: 7)
+                                        .frame(width: Self.orbDiameter, height: Self.orbDiameter, alignment: .topTrailing)
+                                        .offset(x: -5, y: 5)
                                 }
                             }
+                            .frame(width: Self.orbDiameter, height: Self.orbDiameter)
+                            .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .scaleEffect(selected ? 1.08 : 1.0, anchor: .center)
+                        .scaleEffect(selected ? 1.04 : 1.0, anchor: .center)
+                        .animation(selectionAnimation, value: selected)
                         .offset(off)
                         .zIndex(selected ? 1.5 : 1.0)
                         .transition(
@@ -351,7 +429,9 @@ struct RemoteArcOrbSwitcher: View {
                             dragActive = true
                             let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
                             if hit != hoveredSlot {
-                                hoveredSlot = hit
+                                withAnimation(selectionAnimation) {
+                                    hoveredSlot = hit
+                                }
                             }
                         }
                         .onEnded { val in
@@ -373,25 +453,27 @@ struct RemoteArcOrbSwitcher: View {
         }
         .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
         .background {
-            // Backdrop arc lives in .background so it never alters the 54x54 anchor layout frame
+            // Native Liquid Glass curved arc track in .background so it never shifts the 54x54 anchor frame
             if isExpanded {
-                Group {
-                    if mirrored {
-                        Circle()
-                            .trim(from: 0, to: spanDeg / 360.0)
-                            .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 58, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                    } else {
-                        Circle()
-                            .trim(from: (360.0 - angles.startDeg) / 360.0, to: (360.0 - angles.endDeg) / 360.0)
-                            .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 58, lineCap: .round))
+                Color.clear
+                    .frame(width: arcR * 2 + Self.trackWidth, height: arcR * 2 + Self.trackWidth)
+                    .slGlass(in: trackShape, style: .clear, tint: Color.black.opacity(0.28), interactive: false)
+                    .overlay {
+                        trackShape
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.10), Color.white.opacity(0.22)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.75
+                            )
                     }
-                }
-                .frame(width: arcR * 2, height: arcR * 2)
-                .allowsHitTesting(false)
-                .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.84, anchor: .center).combined(with: .opacity))
             }
         }
+        .animation(isExpanded ? expandAnimation : collapseAnimation, value: isExpanded)
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
