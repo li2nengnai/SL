@@ -456,7 +456,7 @@ struct RemoteCommandComposerBar: View {
                             Button(action: onPasteOnly) {
                                 Text("仅粘贴")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(hasDraft ? .white : .white.opacity(0.45))
+                                    .foregroundStyle(hasDraft ? .white : .white.opacity(0.55))
                                     .padding(.horizontal, 10)
                                     .frame(height: 32)
                                     .slGlass(in: Capsule(), style: .clear, interactive: true)
@@ -471,7 +471,7 @@ struct RemoteCommandComposerBar: View {
                         Button(action: onGhostCompare) {
                             Label("定格对比", systemImage: "rectangle.lefthalf.inset.filled.arrow.left")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(canGhostCompare ? .white : .white.opacity(0.45))
+                                .foregroundStyle(canGhostCompare ? .white : .white.opacity(0.55))
                                 .padding(.horizontal, 10)
                                 .frame(height: 32)
                                 .slGlass(in: Capsule(), style: .clear, interactive: true)

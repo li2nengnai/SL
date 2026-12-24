@@ -898,7 +898,7 @@ final class RemoteClient: NSObject, ObservableObject {
                       let rendered = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return nil }
                 return (rendered, image.size)
             }.value
-            guard connectionGeneration == gen, task === ws, let (rendered, fullSize) = decoded else { return }
+            guard connectionGeneration == gen, task === ws, expectedVer == ver, let (rendered, fullSize) = decoded else { return }
             applyDecodedFrame(image: rendered, fullSize: fullSize, hqStill: hq, seq: seq, ws: ws, gen: gen)
             return
         }
@@ -1232,7 +1232,7 @@ final class RemoteClient: NSObject, ObservableObject {
         let image = await Task.detached(priority: .userInitiated) {
             Self.renderFrame(data.subdata(in: (24 + sidLen)..<data.count), size: fullSize, rect: rect, base: base, upgradeStill: upgradeStill)
         }.value
-        guard connectionGeneration == gen, task === ws else { return }
+        guard connectionGeneration == gen, task === ws, expectedVer == ver else { return }
         guard let image else {
             recordTerminalError(domain: "SLDisplay", code: "invalid_frame", reason: "画面尺寸或增量帧无效，请重连。")
             return
@@ -2592,15 +2592,16 @@ struct RemoteView: View {
             .frame(width: container.width, height: container.height).clipped()
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 8) {
+                    let workbenchWaitAccent = Color(red: 0.769, green: 0.643, blue: 0.424)
                     let statusState: (icon: String, label: String, a11y: String, accent: Color) = {
                         if client.isSilentReconnecting || client.isResumingProbe {
-                            return ("arrow.triangle.2.circlepath", "重连中", "当前状态：正在恢复连接", waitAccent)
+                            return ("arrow.triangle.2.circlepath", "重连中", "当前状态：正在恢复连接", workbenchWaitAccent)
                         }
                         if client.isSelectingWindow {
-                            return ("arrow.left.arrow.right", "切窗中", "当前状态：正在切换窗口", waitAccent)
+                            return ("arrow.left.arrow.right", "切窗中", "当前状态：正在切换窗口", workbenchWaitAccent)
                         }
                         if !client.isViewReady {
-                            return ("clock", "等待首帧", "当前状态：正在等待画面首帧", waitAccent)
+                            return ("clock", "等待首帧", "当前状态：正在等待画面首帧", workbenchWaitAccent)
                         }
                         if client.isInputReady {
                             return ("cursorarrow.click", "可控", "当前状态：可控", Color(red: 0.494, green: 0.608, blue: 0.710))
