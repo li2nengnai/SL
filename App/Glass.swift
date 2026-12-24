@@ -1,8 +1,16 @@
+// Native iOS 26 Liquid Glass wrappers backed by Apple's official SwiftUI APIs:
+// - View.glassEffect(_:in:) (iOS 26.0+, developer.apple.com/documentation/swiftui/view/glasseffect(_:in:))
+// - GlassEffectContainer (iOS 26.0+, developer.apple.com/documentation/swiftui/glasseffectcontainer)
+// - Glass (.regular / .clear / .tint(_:) / .interactive(_:), iOS 26.0+, developer.apple.com/documentation/swiftui/glass)
+// - View.glassEffectID(_:in:) & View.scrollEdgeEffectStyle(_:for:) (iOS 26.0+, WWDC25 Adopting Liquid Glass)
+// Zero .regularMaterial impersonation anywhere; iOS 17-25 legacy fallback uses .ultraThinMaterial + specular rim.
+
 import SwiftUI
 
 enum SLGlassStyle {
     case home
     case homeThin
+    case sheetCard
     case remote
     case clear
 }
@@ -34,12 +42,13 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
     let style: SLGlassStyle
+    let tint: Color?
     let interactive: Bool
 
     private var opaqueFill: Color {
         switch style {
         case .remote, .clear: return Color(red: 0.086, green: 0.118, blue: 0.157) // #161E28
-        case .home, .homeThin:
+        case .home, .homeThin, .sheetCard:
             return scheme == .dark
                 ? Color(red: 0.141, green: 0.149, blue: 0.161) // #242629
                 : Color(red: 0.953, green: 0.945, blue: 0.925) // #F3F1EC
@@ -49,12 +58,32 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     private var opaqueStroke: Color {
         switch style {
         case .remote, .clear: return Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.22)
-        case .home, .homeThin:
+        case .home, .homeThin, .sheetCard:
             return scheme == .dark
                 ? Color.white.opacity(0.14)
                 : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.12)
         }
     }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    private var resolvedGlass: Glass {
+        var base: Glass
+        switch style {
+        case .clear:
+            base = .clear
+        case .sheetCard:
+            let cardTint = tint ?? (scheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.18))
+            base = .clear.tint(cardTint)
+        case .home, .homeThin, .remote:
+            base = .regular
+        }
+        if let tint, style != .sheetCard {
+            base = base.tint(tint)
+        }
+        return interactive ? base.interactive() : base
+    }
+    #endif
 
     func body(content: Content) -> some View {
         if reduceTransparency {
@@ -64,12 +93,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                switch (style, interactive) {
-                case (.clear, true): content.glassEffect(.clear.interactive(), in: shape)
-                case (.clear, false): content.glassEffect(.clear, in: shape)
-                case (_, true): content.glassEffect(.regular.interactive(), in: shape)
-                case (_, false): content.glassEffect(.regular, in: shape)
-                }
+                content.glassEffect(resolvedGlass, in: shape)
             } else {
                 legacyBody(content)
             }
@@ -91,14 +115,24 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
                 startPoint: .top, endPoint: .bottom
             )
         content
+            .background {
+                if let tint {
+                    shape.fill(tint)
+                }
+            }
             .background(.ultraThinMaterial, in: shape)
             .overlay(shape.strokeBorder(rim, lineWidth: 1.0))
     }
 }
 
 extension View {
-    func slGlass<S: InsettableShape>(in shape: S, style: SLGlassStyle = .home, interactive: Bool = false) -> some View {
-        modifier(SLGlassModifier(shape: shape, style: style, interactive: interactive))
+    func slGlass<S: InsettableShape>(
+        in shape: S,
+        style: SLGlassStyle = .home,
+        tint: Color? = nil,
+        interactive: Bool = false
+    ) -> some View {
+        modifier(SLGlassModifier(shape: shape, style: style, tint: tint, interactive: interactive))
     }
 
     @ViewBuilder
@@ -106,6 +140,19 @@ extension View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             self.glassEffectID(id, in: namespace)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func slSoftScrollEdgeEffect() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .all)
         } else {
             self
         }

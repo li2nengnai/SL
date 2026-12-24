@@ -57,7 +57,7 @@ struct Home: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background {
-            Sky(active: page == nil && editor == nil && study == nil && !graph && !remote,
+            Sky(active: editor == nil && study == nil && !graph && !remote,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -72,8 +72,7 @@ struct Home: View {
             }, editingTool: $panelEditingTool)
             .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.fraction(0.84), .large])
             .presentationDragIndicator(.visible)
-            .presentationCornerRadius(32)
-            .presentationBackground { PanelSheetBackground() }
+            .slPanelSheetChrome()
         }
         .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)

@@ -162,7 +162,9 @@ def main():
     required = [
         "home.png", "cloud.png", "night.png",
         "practice.png", "cards.png", "exam.png", "knowledge.png",
-        "panel-options-light.png", "panel-options-dark.png", "panel-spaces-dark.png",
+        "panel-options-light.png", "panel-options-dark.png",
+        "panel-library-light.png", "panel-library-dark.png",
+        "panel-spaces-dark.png",
         "remote-workbench.png", "remote-orb.png",
     ]
     decoded = {}
@@ -181,7 +183,11 @@ def main():
     mad = region_mad(w, bpp, home_buf, cloud_buf, (60, 700, w - 60, 1850), step=8)
     print(f"Cloud motion MAD (home vs cloud): {mad:.2f}")
 
-    for panel_name, detent in (("panel-options-dark.png", "tall"), ("panel-spaces-dark.png", "medium")):
+    for panel_name, detent in (
+        ("panel-options-dark.png", "tall"),
+        ("panel-library-dark.png", "tall"),
+        ("panel-spaces-dark.png", "medium"),
+    ):
         pw, ph, pbpp, pbuf = decoded[panel_name]
         cm, cs, gm, gs = check_panel_glass(pw, ph, pbpp, pbuf, panel_name, detent=detent)
         print(f"Glass check {panel_name}: card(mean={cm:.1f},std={cs:.1f}) gap(mean={gm:.1f},std={gs:.1f})")

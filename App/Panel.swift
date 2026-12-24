@@ -87,6 +87,7 @@ struct Panel: View {
     private func glassCard<Content: View>(
         header: String? = nil,
         footer: String? = nil,
+        interactive: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -102,7 +103,7 @@ struct Panel: View {
                 content()
             }
             .clipShape(shape)
-            .slGlass(in: shape, style: .home)
+            .slGlass(in: shape, style: .sheetCard, interactive: interactive)
             .contentShape(shape)
             if let footer, !footer.isEmpty {
                 Text(footer)
@@ -174,7 +175,7 @@ struct Panel: View {
                         }
                     }
 
-                    glassCard {
+                    glassCard(interactive: true) {
                         Button { create = true; rename = ""; showName = true } label: {
                             Label("新建空间", systemImage: "plus")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -190,6 +191,7 @@ struct Panel: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .slSoftScrollEdgeEffect()
     }
 
     private var options: some View {
@@ -319,6 +321,7 @@ struct Panel: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .slSoftScrollEdgeEffect()
     }
 
     private var catalog: some View {
@@ -326,7 +329,7 @@ struct Panel: View {
             SLGlassGroup(spacing: 14) {
                 VStack(spacing: 18) {
                     if mode == .library || mode == .add {
-                        glassCard {
+                        glassCard(interactive: true) {
                         Menu {
                             Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
                             Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
@@ -436,6 +439,7 @@ struct Panel: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .slSoftScrollEdgeEffect()
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
     }
 
@@ -528,6 +532,43 @@ struct PanelSheetBackground: View {
                 .strokeBorder(rim, lineWidth: 0.75)
             }
         }
+    }
+}
+
+private struct SLPanelSheetChromeModifier: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if reduceTransparency {
+                content
+                    .presentationBackground(
+                        scheme == .dark
+                            ? Color(red: 0.086, green: 0.118, blue: 0.157)
+                            : Color(red: 0.969, green: 0.961, blue: 0.945)
+                    )
+            } else {
+                // Native iOS 26 Liquid Glass partial-detent sheet (no custom material or stroke override).
+                content
+            }
+        } else {
+            content
+                .presentationCornerRadius(32)
+                .presentationBackground { PanelSheetBackground() }
+        }
+        #else
+        content
+            .presentationCornerRadius(32)
+            .presentationBackground { PanelSheetBackground() }
+        #endif
+    }
+}
+
+extension View {
+    func slPanelSheetChrome() -> some View {
+        modifier(SLPanelSheetChromeModifier())
     }
 }
 

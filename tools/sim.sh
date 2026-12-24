@@ -34,11 +34,13 @@ capture_env() {
 }
 xcrun simctl ui "$DEVICE" appearance light
 capture_env SL_CHECK_SHEET options panel-options-light
+capture_env SL_CHECK_SHEET library panel-library-light
 capture_env SL_CHECK_REMOTE_DEMO workbench remote-workbench
 capture_env SL_CHECK_REMOTE_DEMO orb remote-orb
 xcrun simctl ui "$DEVICE" appearance dark
 sleep 1
 capture_env SL_CHECK_SHEET options panel-options-dark
+capture_env SL_CHECK_SHEET library panel-library-dark
 capture_env SL_CHECK_SHEET spaces panel-spaces-dark
 xcrun simctl ui "$DEVICE" appearance light
 python3 tools/check_screens.py --self-test
