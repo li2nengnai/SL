@@ -302,6 +302,8 @@ final class RemoteClient: NSObject, ObservableObject {
     private var backgroundExpiryTask: Task<Void, Never>?
     private var isInBackground = false
     private var suspendedInBackground = false
+    private var resumePingAt: Date?
+    private var selectionStartedAt: Date?
     private var resumeTargetSlot: String?
     private var selectingSlot: String?
     private var pendingFallbackEndpoints: [(url: URL, label: String)] = []
@@ -349,6 +351,7 @@ final class RemoteClient: NSObject, ObservableObject {
             pendingSaveRecord = nil
             Self.cachedPendingSaveRecord = nil
             keychainError = nil
+            stage = .disconnected
         } else {
             keychainError = "信任记录写入仍未成功，请确认设备已解锁后重试。"
         }
@@ -510,15 +513,10 @@ final class RemoteClient: NSObject, ObservableObject {
                 guard pendingSaveRecord != nil || trustedHost != nil, !needsRepair else { return }
                 pendingInitialSlot = resumeTargetSlot
                 connectTrustedHost(silentResume: true)
-            } else if case .viewOnly = stage, let ws = task, ws.state == .running {
-                cachedBackgroundFrame = nil
+            } else if let ws = task, ws.state == .running {
                 lastInboundAt = Date()
-                let ping: [String: Any] = ["type": "ping", "ts": Int(Date().timeIntervalSince1970 * 1000)]
-                if let d = try? JSONSerialization.data(withJSONObject: ping), let s = String(data: d, encoding: .utf8) {
-                    ws.send(.string(s)) { _ in }
-                }
-            } else if case .hostStatus = stage, let ws = task, ws.state == .running {
-                lastInboundAt = Date()
+                resumePingAt = lastInboundAt
+                sendJSON(["type": "ping", "ts": Int(lastInboundAt.timeIntervalSince1970 * 1000)])
             } else if task != nil, pendingSaveRecord != nil || trustedHost != nil, !needsRepair {
                 pendingInitialSlot = resumeTargetSlot
                 connectTrustedHost(silentResume: true)
@@ -563,6 +561,11 @@ final class RemoteClient: NSObject, ObservableObject {
         resumeTargetSlot = selectingSlot ?? (lockedSlot != "full_screen" ? lockedSlot : nil)
         suspendedInBackground = true
         clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
+    }
+
+    func releaseCachedFrames() {
+        slotSnapshots.removeAll()
+        cachedBackgroundFrame = nil
     }
 
     func forgetTrustedHost() {
@@ -763,7 +766,12 @@ final class RemoteClient: NSObject, ObservableObject {
                 guard let self, self.connectionGeneration == gen, self.task === ws, self.hasReceivedServerResponse else { break }
                 switch self.stage {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
-                    if Date().timeIntervalSince(self.lastInboundAt) > 12.0 {
+                    let now = Date()
+                    if let started = self.selectionStartedAt, now.timeIntervalSince(started) > 12 {
+                        self.recordTerminalError(domain: "SLProtocol", code: "selection_timeout", reason: "电脑未确认目标窗口，请重新连接。")
+                        return
+                    }
+                    if now.timeIntervalSince(self.resumePingAt ?? self.lastInboundAt) > 12.0 {
                         self.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "与电脑端失去心跳，已安全断开。")
                         return
                     }
@@ -821,6 +829,10 @@ final class RemoteClient: NSObject, ObservableObject {
             switch stage {
             case .waiting, .hostStatus, .viewOnly:
                 markValidProtocolResponse(ws, gen: gen)
+                if let sentTs = pkt.ts, let probe = resumePingAt,
+                   sentTs < floor(probe.timeIntervalSince1970 * 1000) { return }
+                resumePingAt = nil
+                cachedBackgroundFrame = nil
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
                     rttMs = max(1, Int(nowMs - sentTs))
@@ -968,6 +980,7 @@ final class RemoteClient: NSObject, ObservableObject {
             markValidProtocolResponse(ws, gen: gen)
             let requested = selectingSlot
             selectingSlot = nil
+            selectionStartedAt = nil
             if pkt.ok == true {
                 if let ver = pkt.ver, ver > 0, ver != expectedVer {
                     resetFrame()
@@ -1166,13 +1179,16 @@ final class RemoteClient: NSObject, ObservableObject {
             hasDecodedFirstFrame = true
             isSilentReconnecting = false
             cachedBackgroundFrame = nil
-            diagnostic.stage = "已连接（只读）"
+            let state = controlEnabled ? "可控操作" : "只读查看中"
+            diagnostic.stage = "已连接（\(state)）"
             diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
-            UIAccessibility.post(notification: .announcement, argument: "已连接，仅可查看")
-            LiveActivityManager.shared.update(hostName: expectedHost, phase: .viewing, connectionState: "只读查看中", taskProgress: 1.0, statusDetail: rttMs.map { "\($0)ms" } ?? "已连接")
-        } else if seq % 10 == 0 {
-            let rttTxt = rttMs.map { "\($0)ms" } ?? "已连接"
-            LiveActivityManager.shared.update(hostName: expectedHost, phase: .viewing, connectionState: "只读查看中", taskProgress: 1.0, statusDetail: rttTxt)
+            UIAccessibility.post(notification: .announcement, argument: diagnostic.stage)
+            LiveActivityManager.shared.update(
+                hostName: expectedHost, phase: .viewing, connectionState: state,
+                agentName: slotDisplayName(lockedSlot), taskProgress: 1.0,
+                statusDetail: rttMs.map { "\($0)ms" } ?? "已连接",
+                slotId: lockedSlot, onlineCount: slots.filter(\.online).count
+            )
         }
         sendFrameAck(seq: seq)
     }
@@ -1184,7 +1200,14 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func recordTerminalError(domain: String, code: String, reason: String) {
-        if (domain == NSURLErrorDomain || domain == "SLTimeout" || domain == NSPOSIXErrorDomain),
+        let transportFailure = domain == NSURLErrorDomain || domain == NSPOSIXErrorDomain || domain == "SLHeartbeat"
+        if resumePingAt != nil, !isInBackground, transportFailure, !needsRepair,
+           pendingSaveRecord != nil || trustedHost != nil {
+            pendingInitialSlot = resumeTargetSlot
+            connectTrustedHost(silentResume: true)
+            return
+        }
+        if (transportFailure || domain == "SLTimeout"),
            !hasReceivedServerResponse, !isPairingFlow, !needsRepair, !pendingFallbackEndpoints.isEmpty, let fpBytes = activeFpBytes {
             let next = pendingFallbackEndpoints.removeFirst()
             activeRouteLabel = next.label
@@ -1199,7 +1222,7 @@ final class RemoteClient: NSObject, ObservableObject {
             )
             return
         }
-        if isInBackground && (pendingSaveRecord != nil || trustedHost != nil) && !needsRepair && domain != "SLHost" {
+        if isInBackground && transportFailure && (pendingSaveRecord != nil || trustedHost != nil) && !needsRepair {
             suspendSocketForBackground()
             return
         }
@@ -1278,8 +1301,9 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func selectSlot(_ slot: String, narrow: Bool = true) {
-        guard case .viewOnly = stage, selectingSlot == nil, !isInBackground else { return }
+        guard case .viewOnly = stage, selectingSlot == nil, !isInBackground, resumePingAt == nil else { return }
         selectingSlot = slot
+        selectionStartedAt = Date()
         if let img = frameImage {
             slotSnapshots[lockedSlot] = img
         }
@@ -1313,7 +1337,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func inputVersion() -> Int? {
-        guard case .viewOnly = stage, !isInBackground, selectingSlot == nil, hasDecodedFirstFrame else {
+        guard case .viewOnly = stage, !isInBackground, resumePingAt == nil, selectingSlot == nil, hasDecodedFirstFrame else {
             showActionFeedback("请等待目标窗口画面就绪")
             return nil
         }
@@ -1418,6 +1442,8 @@ final class RemoteClient: NSObject, ObservableObject {
         resetFrame()
         rttMs = nil
         selectingSlot = nil
+        resumePingAt = nil
+        selectionStartedAt = nil
         if !preserveCachedFrame {
             slots = RemoteAgentSlot.defaults
             cachedBackgroundFrame = nil
@@ -1547,6 +1573,14 @@ extension RemoteClient {
         client.controlEnabled = true
         client.hasDecodedFirstFrame = true
         precondition(client.inputVersion() == 7)
+        client.hasReceivedServerResponse = true
+        client.resumePingAt = Date()
+        client.handleMessage(.string(#"{"type":"pong","ts":1}"#), ws: ws, gen: 0)
+        precondition(client.inputVersion() == nil)
+        client.handleMessage(.string(#"{"type":"pong"}"#), ws: ws, gen: 0)
+        precondition(client.inputVersion() == 7)
+        client.suspendSocketForBackground()
+        precondition(!client.suspendedInBackground)
         client.selectingSlot = "gemini"
         precondition(client.inputVersion() == nil)
         client.selectingSlot = nil
@@ -1554,7 +1588,14 @@ extension RemoteClient {
         precondition(client.lockedManualOnly && !client.hasDecodedFirstFrame && client.inputVersion() == nil)
         client.updateWindow(slot: "codex", manualOnly: false)
         precondition(!client.lockedManualOnly)
+        client.slotSnapshots["codex"] = base
+        client.cachedBackgroundFrame = base
+        client.releaseCachedFrames()
+        precondition(client.slotSnapshots.isEmpty && client.cachedBackgroundFrame == nil)
+        client.pendingPullClipboard = true
+        client.pendingInitialSlot = "gemini"
         client.cancelToDisconnected()
+        precondition(client.pendingInitialSlot == nil && !client.pendingPullClipboard && !client.controlEnabled)
         ws.cancel()
     }
 }
@@ -1699,22 +1740,22 @@ struct RemoteView: View {
                     isPrimaryAction: false
                 ) { client.disconnect(reason: "已主动断开连接") }
             case .ended(let reason):
-                let canSaveRetry = client.pendingSaveRecord != nil && client.trustedHost == nil
+                let canSaveRetry = client.pendingSaveRecord != nil
                 statusCardView(
                     navTitle: "已结束",
                     icon: "wifi.slash",
                     accent: viewOnlyAccent,
                     title: "已结束本次查看",
                     subtitle: reason + " 已清除最后一帧。" + (canSaveRetry ? "\n本机信任待保存，点击下方重试保存，无需重新扫码。" : ""),
-                    actionTitle: canSaveRetry ? "重试保存本机信任" : (client.trustedHost != nil ? "连接我的电脑" : "配对电脑"),
+                    actionTitle: canSaveRetry ? "重试保存本机信任" : (client.trustedHost != nil && !client.needsRepair ? "连接我的电脑" : "配对电脑"),
                     isPrimaryAction: true
                 ) {
                     if canSaveRetry { client.retrySaveTrustedHost() }
-                    else if client.trustedHost != nil { client.connectTrustedHost() }
+                    else if client.trustedHost != nil && !client.needsRepair { client.connectTrustedHost() }
                     else { client.beginPairScan() }
                 }
             case .failed(let reason):
-                let canSaveRetry = client.pendingSaveRecord != nil && client.trustedHost == nil
+                let canSaveRetry = client.pendingSaveRecord != nil
                 statusCardView(
                     navTitle: "连接未完成",
                     icon: "exclamationmark.triangle",
@@ -1740,6 +1781,9 @@ struct RemoteView: View {
             default:
                 break
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            client.releaseCachedFrames()
         }
         .onChange(of: scenePhase) { _, phase in
             client.handleScenePhaseChange(phase)
@@ -2346,14 +2390,16 @@ private struct QRScannerView: UIViewControllerRepresentable {
         var onCode: ((String) -> Void)?
         var onDenied: (() -> Void)?
         private let session = AVCaptureSession()
+        private let captureQueue = DispatchQueue(label: "sl.remote.scanner")
         private var previewLayer: AVCaptureVideoPreviewLayer?
         private var fired = false
 
         override func viewDidLoad() {
             super.viewDidLoad()
             view.backgroundColor = .black
-            AVCaptureDevice.requestAccess(for: .video) { granted in
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
+                    guard let self, !self.fired else { return }
                     if granted { self.startCapture() } else { self.onDenied?() }
                 }
             }
@@ -2379,7 +2425,7 @@ private struct QRScannerView: UIViewControllerRepresentable {
             preview.frame = view.bounds
             view.layer.addSublayer(preview)
             self.previewLayer = preview
-            DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
+            captureQueue.async { [session] in session.startRunning() }
         }
 
         func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
@@ -2387,13 +2433,14 @@ private struct QRScannerView: UIViewControllerRepresentable {
                   let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   let value = obj.stringValue else { return }
             fired = true
-            session.stopRunning()
+            captureQueue.async { [session] in session.stopRunning() }
             onCode?(value)
         }
 
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
-            if session.isRunning { session.stopRunning() }
+            fired = true
+            captureQueue.async { [session] in session.stopRunning() }
         }
     }
 }
