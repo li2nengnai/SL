@@ -72,18 +72,29 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         switch style {
         case .clear:
             base = .clear
-        case .sheetCard:
-            let cardTint = tint ?? (scheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.18))
-            base = .clear.tint(cardTint)
-        case .home, .homeThin, .remote:
+        case .sheetCard, .home, .homeThin, .remote:
             base = .regular
         }
-        if let tint, style != .sheetCard {
+        if let tint {
             base = base.tint(tint)
         }
         return interactive ? base.interactive() : base
     }
     #endif
+
+    private var sheetRim: LinearGradient {
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [.white.opacity(0.26), .white.opacity(0.08), .white.opacity(0.04)],
+                startPoint: .top, endPoint: .bottom
+            )
+        } else {
+            return LinearGradient(
+                colors: [.white.opacity(0.82), .white.opacity(0.28), .black.opacity(0.08)],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+    }
 
     func body(content: Content) -> some View {
         if reduceTransparency {
@@ -93,7 +104,14 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                content.glassEffect(resolvedGlass, in: shape)
+                if style == .sheetCard {
+                    content
+                        .glassEffect(resolvedGlass, in: shape)
+                        .overlay(shape.strokeBorder(sheetRim, lineWidth: 0.75))
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.10), radius: 14, y: 6)
+                } else {
+                    content.glassEffect(resolvedGlass, in: shape)
+                }
             } else {
                 legacyBody(content)
             }

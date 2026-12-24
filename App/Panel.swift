@@ -2,11 +2,12 @@ import SwiftUI
 
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
+    let close: () -> Void
     @Binding var editingTool: Bool
     @State private var query = ""
     @State private var newItem: Tool?
@@ -16,6 +17,7 @@ struct Panel: View {
     @State private var confirmRemove = false
     @State private var reorder = false
     @State private var primaryList = false
+    @State private var dragOffset: CGFloat = 0
 
     private var active: Space { desk.data.active }
     private var mode: Page { primaryList ? .primary : start }
@@ -29,8 +31,81 @@ struct Panel: View {
         return options
     }
 
+    private var sheetShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: 34,
+            bottomLeadingRadius: 0,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 34,
+            style: .continuous
+        )
+    }
+
+    private var headerBar: some View {
+        VStack(spacing: 10) {
+            Capsule()
+                .fill(Color.primary.opacity(scheme == .dark ? 0.34 : 0.28))
+                .frame(width: 38, height: 5)
+                .padding(.top, 10)
+
+            ZStack {
+                Text(mode.rawValue)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .shadow(color: (scheme == .dark ? Color.black : Color.white).opacity(0.35), radius: 3, y: 0.5)
+
+                SLGlassGroup(spacing: 10) {
+                    HStack {
+                        if primaryList {
+                            Button("返回") { primaryList = false }
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .frame(minWidth: 44, minHeight: 36)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .buttonStyle(.plain)
+                        } else if mode == .spaces {
+                            Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .frame(minWidth: 44, minHeight: 36)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .buttonStyle(.plain)
+                        }
+                        Spacer()
+                        Button("完成") { close() }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16)
+                            .frame(minWidth: 44, minHeight: 36)
+                            .slGlass(in: Capsule(), style: .home, interactive: true)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("done")
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 6)
+        }
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { value in
+                    dragOffset = max(0, value.translation.height)
+                }
+                .onEnded { value in
+                    if value.translation.height > 90 || value.predictedEndTranslation.height > 180 {
+                        close()
+                    } else {
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.16)) {
+                            dragOffset = 0
+                        }
+                    }
+                }
+        )
+    }
+
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            headerBar
             Group {
                 switch mode {
                 case .options: options
@@ -38,28 +113,18 @@ struct Panel: View {
                 default: catalog
                 }
             }
-            .clearNavigationBackgroundIfAvailable()
-            .navigationTitle(mode.rawValue)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.accessibilityIdentifier("done")
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    if primaryList {
-                        Button("返回") { primaryList = false }
-                    } else if mode == .spaces {
-                        Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
-                    }
-                }
-            }
         }
+        .background(PanelSheetBackground())
+        .clipShape(sheetShape)
+        .offset(y: dragOffset)
         .sheet(item: $newItem) { item in
             NavigationStack {
                 ToolEditor(item: item, pinNew: desk.data.tool(item.id) == nil) { saved in
                     if mode == .primary { desk.data.active.primary = saved.id }
                 }
-            }.presentationDragIndicator(.visible)
+            }
+            .presentationCornerRadius(32)
+            .presentationDragIndicator(.visible)
         }
         .onChange(of: newItem != nil) { _, active in
             editingTool = active
@@ -74,12 +139,12 @@ struct Panel: View {
                     let space = Space(name: title)
                     desk.data.spaces.append(space)
                     desk.data.current = space.id
-                    dismiss()
+                    close()
                 } else { desk.data.active.name = title }
             }.disabled(rename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("删除空间",role:.destructive) { desk.data.remove(active.id); dismiss() }
+            Button("删除空间",role:.destructive) { desk.data.remove(active.id); close() }
         }
     }
 
@@ -187,7 +252,8 @@ struct Panel: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
             }
         }
         .scrollContentBackground(.hidden)
@@ -319,7 +385,8 @@ struct Panel: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
             }
         }
         .scrollContentBackground(.hidden)
@@ -466,7 +533,8 @@ struct Panel: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 36)
             }
         }
         .scrollContentBackground(.hidden)
@@ -481,10 +549,10 @@ struct Panel: View {
                 switch mode {
                 case .primary:
                     desk.data.active.primary = item.id
-                    dismiss()
+                    close()
                 case .add:
                     if !pinned { desk.data.addPin(item) }
-                    dismiss()
+                    close()
                 default:
                     choose(item)
                 }
@@ -546,69 +614,21 @@ struct PanelSheetBackground: View {
         } else {
             let rim = LinearGradient(
                 colors: scheme == .dark
-                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.32), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.10), .clear]
-                    : [.white.opacity(0.75), .white.opacity(0.22), .clear],
+                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.38), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.10), .clear]
+                    : [.white.opacity(0.86), .white.opacity(0.24), .clear],
                 startPoint: .top, endPoint: .bottom
             )
             ZStack {
                 Color.clear
                 UnevenRoundedRectangle(
-                    topLeadingRadius: 32,
+                    topLeadingRadius: 34,
                     bottomLeadingRadius: 0,
                     bottomTrailingRadius: 0,
-                    topTrailingRadius: 32,
+                    topTrailingRadius: 34,
                     style: .continuous
                 )
-                .strokeBorder(rim, lineWidth: 0.75)
+                .strokeBorder(rim, lineWidth: 1.0)
             }
-        }
-    }
-}
-
-private struct SLPanelSheetChromeModifier: ViewModifier {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            if reduceTransparency {
-                content
-                    .presentationBackground(
-                        scheme == .dark
-                            ? Color(red: 0.086, green: 0.118, blue: 0.157)
-                            : Color(red: 0.969, green: 0.961, blue: 0.945)
-                    )
-            } else {
-                // Native iOS 26 Liquid Glass partial-detent sheet (no custom material or stroke override).
-                content
-            }
-        } else {
-            content
-                .presentationCornerRadius(32)
-                .presentationBackground { PanelSheetBackground() }
-        }
-        #else
-        content
-            .presentationCornerRadius(32)
-            .presentationBackground { PanelSheetBackground() }
-        #endif
-    }
-}
-
-extension View {
-    func slPanelSheetChrome() -> some View {
-        modifier(SLPanelSheetChromeModifier())
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func clearNavigationBackgroundIfAvailable() -> some View {
-        if #available(iOS 18.0, *) {
-            self.containerBackground(.clear, for: .navigation)
-        } else {
-            self
         }
     }
 }

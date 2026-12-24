@@ -184,7 +184,9 @@ def main():
     print(f"Cloud motion MAD (home vs cloud): {mad:.2f}")
 
     for panel_name, detent in (
+        ("panel-options-light.png", "tall"),
         ("panel-options-dark.png", "tall"),
+        ("panel-library-light.png", "tall"),
         ("panel-library-dark.png", "tall"),
         ("panel-spaces-dark.png", "medium"),
     ):
