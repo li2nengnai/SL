@@ -23,7 +23,7 @@ struct RemoteAgentSlot: Identifiable, Codable, Equatable {
 
     static let defaults: [RemoteAgentSlot] = [
         RemoteAgentSlot(slot: "antigravity", name: "反重力", online: false, manualOnly: false, activeOutput: false, collapseWhenOffline: false),
-        RemoteAgentSlot(slot: "gemini", name: "Gemini", online: false, manualOnly: false, activeOutput: false, collapseWhenOffline: false),
+        RemoteAgentSlot(slot: "gemini", name: "Gemini", online: false, manualOnly: true, activeOutput: false, collapseWhenOffline: false),
         RemoteAgentSlot(slot: "dsh", name: "DSH", online: false, manualOnly: false, activeOutput: false, collapseWhenOffline: false),
         RemoteAgentSlot(slot: "doubao", name: "豆包", online: false, manualOnly: false, activeOutput: false, collapseWhenOffline: false),
         RemoteAgentSlot(slot: "codex", name: "Codex", online: false, manualOnly: false, activeOutput: false, collapseWhenOffline: true),
@@ -373,7 +373,7 @@ struct RemoteCommandComposerBar: View {
     let targetName: String
     var manualOnly: Bool = false
     @Binding var draft: String
-    let onSendText: (String, Bool) -> Void
+    let onSendText: (String, Bool) -> Bool
     let onSafeKey: (String) -> Void
     let onScroll: (Int) -> Void
     let onClose: () -> Void
@@ -441,8 +441,7 @@ struct RemoteCommandComposerBar: View {
                     Button {
                         let text = draft
                         guard !text.isEmpty else { return }
-                        onSendText(text, false)
-                        draft = ""
+                        if onSendText(text, false) { draft = "" }
                     } label: {
                         Text("粘贴")
                             .font(.caption.weight(.semibold))
@@ -458,8 +457,7 @@ struct RemoteCommandComposerBar: View {
                     Button {
                         let text = draft
                         guard !text.isEmpty else { return }
-                        onSendText(text, !manualOnly)
-                        draft = ""
+                        if onSendText(text, !manualOnly) { draft = "" }
                     } label: {
                         Image(systemName: manualOnly ? "arrow.down.doc.fill" : "arrow.up")
                             .font(.subheadline.weight(.bold))
