@@ -162,12 +162,18 @@ struct RemoteGhostCompareOverlay: View {
     }
 }
 
-/// Primary one-hand switcher A: bottom-right liquid orb splitting along a natural thumb arc (112°-132°).
+/// Primary one-hand switcher A: fixed-anchor liquid orb splitting along a thumb arc with >=16pt net clearance.
 struct RemoteArcOrbSwitcher: View {
+    static let orbDiameter: CGFloat = 48
+    static let anchorDiameter: CGFloat = 54
+    static let deadzoneRadius: CGFloat = 34
+
     let slots: [RemoteAgentSlot]
     let currentSlot: String
     let isAnyOutputting: Bool
     let reduceMotion: Bool
+    var containerWidth: CGFloat = 393
+    var mirrored: Bool = false
     @Binding var isExpanded: Bool
     let onSelectSlot: (String) -> Void
 
@@ -182,32 +188,48 @@ struct RemoteArcOrbSwitcher: View {
         return filtered + [full]
     }
 
-    private func fanRadius(for total: Int) -> CGFloat {
-        total <= 5 ? 148 : 162
+    static func arcAngles(for total: Int, mirrored: Bool = false) -> (startDeg: Double, endDeg: Double) {
+        let start = total <= 5 ? 188.0 : 195.0
+        let end = 90.0
+        return mirrored ? (180.0 - start, 180.0 - end) : (start, end)
     }
 
-    private func satelliteOffset(index: Int, total: Int) -> CGSize {
-        let radius = fanRadius(for: total)
-        guard total > 1 else { return CGSize(width: -radius, height: 0) }
-        // Spread from 184 deg to 84 deg (100 deg arc) so satellites keep >=16pt independent spacing
-        let startDeg = 184.0
-        let endDeg = 84.0
+    static func fanRadius(for total: Int, containerWidth: CGFloat) -> CGFloat {
+        // Guaranteed >=16pt net clearance (chord >= 64pt for 48pt orbs) within fixed-anchor horizontal reach
+        let base: CGFloat = total <= 5 ? 156 : 180
+        let anchorInset: CGFloat = 18 + anchorDiameter / 2 // 45pt
+        let edgeSafe: CGFloat = 14 + orbDiameter / 2       // 38pt
+        let maxReach = max(96, containerWidth - anchorInset - edgeSafe)
+        return min(base, maxReach)
+    }
+
+    static func satelliteOffset(index: Int, total: Int, containerWidth: CGFloat, mirrored: Bool = false) -> CGSize {
+        let radius = fanRadius(for: total, containerWidth: containerWidth)
+        let (startDeg, endDeg) = arcAngles(for: total, mirrored: mirrored)
+        guard total > 1 else {
+            return CGSize(width: mirrored ? radius : -radius, height: 0)
+        }
         let t = Double(index) / Double(max(1, total - 1))
         let rad = (startDeg + (endDeg - startDeg) * t) * .pi / 180.0
         return CGSize(width: CGFloat(cos(rad)) * radius, height: CGFloat(-sin(rad)) * radius)
     }
 
-    private func hitTestSlot(translation: CGSize, entries: [RemoteAgentSlot]) -> String? {
-        var best: (String, CGFloat)?
+    static func hitTestSlot(translation: CGSize, entries: [RemoteAgentSlot], containerWidth: CGFloat, mirrored: Bool = false) -> String? {
+        let dist = hypot(translation.width, translation.height)
+        guard dist >= deadzoneRadius, !entries.isEmpty else { return nil }
+        let (startDeg, endDeg) = arcAngles(for: entries.count, mirrored: mirrored)
+        var deg = atan2(Double(-translation.height), Double(translation.width)) * 180.0 / .pi
+        if !mirrored && deg < -90 { deg += 360 }
+        let lo = min(startDeg, endDeg) - 16.0
+        let hi = max(startDeg, endDeg) + 16.0
+        guard deg >= lo && deg <= hi else { return nil }
+        var best: (String, Double)?
         for (idx, item) in entries.enumerated() {
-            let off = satelliteOffset(index: idx, total: entries.count)
-            let dx = translation.width - off.width
-            let dy = translation.height - off.height
-            let dist = hypot(dx, dy)
-            if dist < 46 {
-                if best == nil || dist < best!.1 {
-                    best = (item.slot, dist)
-                }
+            let t = entries.count > 1 ? Double(idx) / Double(entries.count - 1) : 0
+            let slotDeg = startDeg + (endDeg - startDeg) * t
+            let diff = abs(deg - slotDeg)
+            if best == nil || diff < best!.1 {
+                best = (item.slot, diff)
             }
         }
         return best?.0
@@ -224,141 +246,150 @@ struct RemoteArcOrbSwitcher: View {
 
     var body: some View {
         let entries = visibleEntries
-        let arcR = fanRadius(for: entries.count)
-        ZStack {
-            // Subtle curved arc backdrop outside GlassEffectContainer so it never merges with orbs
-            if isExpanded {
-                Circle()
-                    .trim(from: 0.48, to: 0.78)
-                    .stroke(
-                        Color.white.opacity(0.14),
-                        style: StrokeStyle(lineWidth: 58, lineCap: .round)
-                    )
-                    .frame(width: arcR * 2, height: arcR * 2)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
+        let arcR = Self.fanRadius(for: entries.count, containerWidth: containerWidth)
+        let angles = Self.arcAngles(for: entries.count, mirrored: mirrored)
+        let spanDeg = abs(angles.endDeg - angles.startDeg)
 
-            // Small container spacing prevents adjacent orbs from fusing into a caterpillar blob
-            SLGlassGroup(spacing: 2) {
-                ZStack {
-                    if isExpanded {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
-                            let off = satelliteOffset(index: idx, total: entries.count)
-                            let selected = hoveredSlot == item.slot || (!dragActive && currentSlot == item.slot)
-                            Button {
-                                withAnimation(collapseAnimation) {
-                                    isExpanded = false
-                                    hoveredSlot = nil
-                                }
-                                onSelectSlot(item.slot)
-                            } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    VStack(spacing: 2) {
-                                        Image(systemName: item.symbolName)
-                                            .font(.system(size: 14, weight: .semibold))
-                                        Text(item.name)
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .lineLimit(1)
-                                    }
-                                    .foregroundStyle(
-                                        selected
-                                            ? Color.black
-                                            : (item.online || item.slot == "full_screen" ? Color.white : Color.white.opacity(0.50))
-                                    )
-                                    .frame(width: 48, height: 48)
-                                    .background(selected ? Color.white.opacity(0.92) : Color.clear, in: Circle())
-                                    .slGlass(in: Circle(), style: .remote, interactive: true)
-                                    .slGlassID("sat-" + item.slot, in: orbNS)
-
-                                    if item.activeOutput {
-                                        Circle()
-                                            .fill(Color.green)
-                                            .frame(width: 8, height: 8)
-                                            .offset(x: 1, y: -1)
-                                    }
-                                }
+        // Outer ZStack stays strictly 54x54 so expanding never shifts the anchor center.
+        SLGlassGroup(spacing: 2) {
+            ZStack {
+                if isExpanded {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
+                        let off = Self.satelliteOffset(index: idx, total: entries.count, containerWidth: containerWidth, mirrored: mirrored)
+                        let selected = hoveredSlot == item.slot || (!dragActive && currentSlot == item.slot)
+                        Button {
+                            withAnimation(collapseAnimation) {
+                                isExpanded = false
+                                hoveredSlot = nil
                             }
-                            .buttonStyle(.plain)
-                            .scaleEffect(selected ? 1.12 : 1.0, anchor: .center)
-                            .offset(off)
-                            .zIndex(selected ? 1.5 : 1.0)
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .asymmetric(
-                                        insertion: .offset(x: -off.width, y: -off.height)
-                                            .combined(with: .scale(scale: 0.25, anchor: .center))
-                                            .combined(with: .opacity),
-                                        removal: .offset(x: -off.width, y: -off.height)
-                                            .combined(with: .scale(scale: 0.20, anchor: .center))
-                                            .combined(with: .opacity)
-                                    )
-                            )
-                            .accessibilityLabel(item.name)
-                        }
-                    }
-
-                    // Anchor cloud-core liquid orb (always on top so collapsing satellites tuck cleanly behind it)
-                    ZStack {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        Color.white.opacity(isAnyOutputting ? (pulse ? 0.42 : 0.18) : 0.16),
-                                        Color.white.opacity(0.02),
-                                    ],
-                                    center: .center,
-                                    startRadius: 2,
-                                    endRadius: 22
+                            onSelectSlot(item.slot)
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                VStack(spacing: 2) {
+                                    Image(systemName: item.symbolName)
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text(item.name)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(
+                                    selected
+                                        ? Color.black
+                                        : (item.online || item.slot == "full_screen" ? Color.white : Color.white.opacity(0.55))
                                 )
-                            )
-                            .frame(width: 42, height: 42)
-                        Image(systemName: isExpanded ? "xmark" : "cloud.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 54, height: 54)
-                    .slGlass(in: Circle(), style: .remote, interactive: true)
-                    .slGlassID("orb-anchor", in: orbNS)
-                    .contentShape(Circle())
-                    .zIndex(2)
-                    .onTapGesture {
-                        withAnimation(isExpanded ? collapseAnimation : expandAnimation) {
-                            isExpanded.toggle()
-                            hoveredSlot = nil
+                                .frame(width: Self.orbDiameter, height: Self.orbDiameter)
+                                .background(selected ? Color.white.opacity(0.92) : Color.clear, in: Circle())
+                                .slGlass(in: Circle(), style: .remote, interactive: true)
+                                .slGlassID("sat-" + item.slot, in: orbNS)
+
+                                if item.activeOutput {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 8, height: 8)
+                                        .offset(x: 1, y: -1)
+                                }
+                            }
                         }
+                        .buttonStyle(.plain)
+                        .scaleEffect(selected ? 1.08 : 1.0, anchor: .center)
+                        .offset(off)
+                        .zIndex(selected ? 1.5 : 1.0)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .asymmetric(
+                                    insertion: .offset(x: -off.width, y: -off.height)
+                                        .combined(with: .scale(scale: 0.25, anchor: .center))
+                                        .combined(with: .opacity),
+                                    removal: .offset(x: -off.width, y: -off.height)
+                                        .combined(with: .scale(scale: 0.20, anchor: .center))
+                                        .combined(with: .opacity)
+                                )
+                        )
+                        .accessibilityLabel(item.name)
                     }
-                    .gesture(
-                        DragGesture(minimumDistance: 6)
-                            .onChanged { val in
-                                if !isExpanded {
-                                    withAnimation(expandAnimation) {
-                                        isExpanded = true
-                                    }
-                                }
-                                dragActive = true
-                                let hit = hitTestSlot(translation: val.translation, entries: entries)
-                                if hit != hoveredSlot {
-                                    hoveredSlot = hit
-                                }
-                            }
-                            .onEnded { val in
-                                let hit = hitTestSlot(translation: val.translation, entries: entries)
-                                dragActive = false
-                                withAnimation(collapseAnimation) {
-                                    isExpanded = false
-                                    hoveredSlot = nil
-                                }
-                                if let hit {
-                                    onSelectSlot(hit)
-                                }
-                            }
-                    )
-                    .sensoryFeedback(.selection, trigger: hoveredSlot)
-                    .accessibilityLabel("切换 Agent 窗口")
-                    .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
                 }
+
+                // Anchor cloud-core liquid orb (fixed 54x54 layout box)
+                ZStack {
+                    Circle()
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    Color.white.opacity(isAnyOutputting ? (pulse ? 0.42 : 0.18) : 0.16),
+                                    Color.white.opacity(0.02),
+                                ],
+                                center: .center,
+                                startRadius: 2,
+                                endRadius: 22
+                            )
+                        )
+                        .frame(width: 42, height: 42)
+                    Image(systemName: isExpanded ? "xmark" : "cloud.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
+                .slGlass(in: Circle(), style: .remote, interactive: true)
+                .slGlassID("orb-anchor", in: orbNS)
+                .contentShape(Circle())
+                .zIndex(2)
+                .onTapGesture {
+                    withAnimation(isExpanded ? collapseAnimation : expandAnimation) {
+                        isExpanded.toggle()
+                        hoveredSlot = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { val in
+                            if !isExpanded {
+                                withAnimation(expandAnimation) {
+                                    isExpanded = true
+                                }
+                            }
+                            dragActive = true
+                            let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
+                            if hit != hoveredSlot {
+                                hoveredSlot = hit
+                            }
+                        }
+                        .onEnded { val in
+                            let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
+                            dragActive = false
+                            withAnimation(collapseAnimation) {
+                                isExpanded = false
+                                hoveredSlot = nil
+                            }
+                            if let hit {
+                                onSelectSlot(hit)
+                            }
+                        }
+                )
+                .sensoryFeedback(.selection, trigger: hoveredSlot)
+                .accessibilityLabel("切换 Agent 窗口")
+                .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
+            }
+        }
+        .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
+        .background {
+            // Backdrop arc lives in .background so it never alters the 54x54 anchor layout frame
+            if isExpanded {
+                Group {
+                    if mirrored {
+                        Circle()
+                            .trim(from: 0, to: spanDeg / 360.0)
+                            .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 58, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    } else {
+                        Circle()
+                            .trim(from: (360.0 - angles.startDeg) / 360.0, to: (360.0 - angles.endDeg) / 360.0)
+                            .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: 58, lineCap: .round))
+                    }
+                }
+                .frame(width: arcR * 2, height: arcR * 2)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
         }
         .onAppear {

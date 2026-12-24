@@ -991,6 +991,8 @@ final class RemoteClient: NSObject, ObservableObject {
                         collapseWhenOffline: $0.collapse_when_offline ?? false
                     )
                 }
+                let validKeys = Set(switchableSlotSequence() + [lockedSlot, "full_screen"])
+                slotSnapshots = slotSnapshots.filter { validKeys.contains($0.key) }
             }
             if let ce = pkt.control_enabled { controlEnabled = ce }
             updateWindowStatus(pkt)
@@ -1783,6 +1785,29 @@ extension RemoteClient {
         precondition(client.selectingSlot == "dsh" && client.pendingPullClipboard)
         client.handleMessage(.string(#"{"type":"window_selected","slot":"dsh","ok":false,"reason":"window_not_found"}"#), ws: ws, gen: 0)
         precondition(client.selectingSlot == nil && !client.pendingPullClipboard && client.pendingPaste == nil)
+        // #10: 5-orb and 6-orb >= 16pt net clearance, screen bounds, deadzone cancel, mirrored endpoints
+        let allSix = RemoteAgentSlot.defaults.map {
+            RemoteAgentSlot(slot: $0.slot, name: $0.name, online: true, manualOnly: $0.manualOnly, activeOutput: false, collapseWhenOffline: false)
+        } + [RemoteAgentSlot(slot: "full_screen", name: "全屏", online: true, manualOnly: false, activeOutput: false, collapseWhenOffline: false)]
+        for entries in [Array(allSix.prefix(5)), allSix] {
+            for mirrored in [false, true] {
+                let anchorX: CGFloat = mirrored ? 45 : (393 - 45)
+                let offs = entries.indices.map {
+                    RemoteArcOrbSwitcher.satelliteOffset(index: $0, total: entries.count, containerWidth: 393, mirrored: mirrored)
+                }
+                for i in 0..<(offs.count - 1) {
+                    let chord = hypot(offs[i + 1].width - offs[i].width, offs[i + 1].height - offs[i].height)
+                    precondition(chord - RemoteArcOrbSwitcher.orbDiameter >= 16.0)
+                }
+                for off in offs {
+                    let cx = anchorX + off.width
+                    precondition(cx - RemoteArcOrbSwitcher.orbDiameter / 2 >= 14 && cx + RemoteArcOrbSwitcher.orbDiameter / 2 <= 393 - 14)
+                }
+                precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: CGSize(width: 10, height: -10), entries: entries, containerWidth: 393, mirrored: mirrored) == nil)
+                precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: offs.first!, entries: entries, containerWidth: 393, mirrored: mirrored) == entries.first?.slot)
+                precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: offs.last!, entries: entries, containerWidth: 393, mirrored: mirrored) == entries.last?.slot)
+            }
+        }
         client.cancelToDisconnected()
         ws.cancel()
     }
@@ -2339,9 +2364,10 @@ struct RemoteView: View {
                                         pinchStartPan = pan
                                     }
                             )
-                            .simultaneousGesture(
+                                .simultaneousGesture(
                                 MagnifyGesture()
                                     .onChanged { value in
+                                        guard ghostSnapshot == nil else { return }
                                         let newZoom = min(5.0, max(1.0, pinchStartZoom * value.magnification))
                                         let ratio = newZoom / max(pinchStartZoom, 0.01)
                                         let anchorOffset = CGSize(width: (value.startAnchor.x - 0.5) * container.width, height: (value.startAnchor.y - 0.5) * container.height)
@@ -2413,6 +2439,7 @@ struct RemoteView: View {
                                 currentSlot: client.lockedSlot,
                                 isAnyOutputting: client.slots.contains(where: \.activeOutput),
                                 reduceMotion: reduceMotion,
+                                containerWidth: container.width,
                                 isExpanded: $orbExpanded
                             ) { chosenSlot in
                                 client.selectSlot(chosenSlot, narrow: true)
@@ -2620,7 +2647,44 @@ struct RemoteView: View {
                             .accessibilityLabel("快捷按键与滚屏")
                         }
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .padding(.horizontal, 12).padding(.bottom, 8)
+                        .padding(.horizontal, 12).padding(.bottom, 2)
+                    }
+
+                    // Bottom horizontal swipe rail for one-hand adjacent slot switching
+                    if ghostSnapshot == nil && !inputFocused && !keyboardVisible {
+                        Capsule()
+                            .fill(Color.white.opacity(client.isViewReady && client.switchableSlotSequence().count > 1 ? 0.30 : 0.12))
+                            .frame(width: 40, height: 4)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 22)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 12)
+                                    .onChanged { val in
+                                        guard !orbExpanded, zoom <= 1.01, client.isViewReady,
+                                              client.switchableSlotSequence().count > 1 else { return }
+                                        let dx = val.translation.width
+                                        let dy = val.translation.height
+                                        if swipeNeighborSlot == nil && abs(dx) <= abs(dy) * 1.4 { return }
+                                        swipeNeighborSlot = client.adjacentSlot(direction: dx < 0 ? 1 : -1)
+                                        swipeDragX = dx
+                                    }
+                                    .onEnded { val in
+                                        let neighbor = swipeNeighborSlot
+                                        let dx = val.translation.width
+                                        let predX = val.predictedEndTranslation.width
+                                        let commit = neighbor != nil && (abs(dx) >= container.width * 0.28 || abs(predX) >= container.width * 0.42)
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.9)) {
+                                            swipeDragX = 0
+                                            swipeNeighborSlot = nil
+                                        }
+                                        if commit, let neighbor {
+                                            client.selectSlot(neighbor, narrow: true)
+                                        }
+                                    }
+                            )
+                            .accessibilityLabel("底部横滑切换窗口")
+                            .accessibilityHint("左右滑动切换到相邻 Agent 窗口")
                     }
                 }
             }
