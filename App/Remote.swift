@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import ImageIO
 import CryptoKit
+import QuartzCore
 import Security
 
 enum RemoteStage: Equatable {
@@ -263,23 +264,86 @@ private struct RemotePacket: Decodable {
     let auto_enter_applied: Bool?
 }
 
+/// Zero-diff GPU-backed CALayer surface for 30-60fps remote frames (avoids per-frame SwiftUI view-tree diff).
+@MainActor
+final class RemoteFrameSurface {
+    private weak var layer: CALayer?
+    private(set) var currentImage: UIImage?
+
+    func attach(_ layer: CALayer) {
+        self.layer = layer
+        layer.contentsGravity = .resizeAspect
+        layer.magnificationFilter = .linear
+        layer.minificationFilter = .trilinear
+        layer.drawsAsynchronously = true
+        apply(currentImage, to: layer)
+    }
+
+    func setImage(_ image: UIImage?) {
+        currentImage = image
+        if let layer {
+            apply(image, to: layer)
+        }
+    }
+
+    private func apply(_ image: UIImage?, to layer: CALayer) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.contents = image?.cgImage
+        CATransaction.commit()
+    }
+}
+
+private struct RemoteFrameCanvasView: UIViewRepresentable {
+    let surface: RemoteFrameSurface
+    let fallbackImage: UIImage?
+
+    func makeUIView(context: Context) -> CanvasHostView {
+        let v = CanvasHostView()
+        v.backgroundColor = .clear
+        v.isOpaque = false
+        v.contentMode = .scaleAspectFit
+        surface.attach(v.layer)
+        if surface.currentImage == nil, let fallbackImage {
+            surface.setImage(fallbackImage)
+        }
+        return v
+    }
+
+    func updateUIView(_ uiView: CanvasHostView, context: Context) {
+        if surface.currentImage == nil, let fallbackImage {
+            surface.setImage(fallbackImage)
+        }
+    }
+
+    final class CanvasHostView: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            layer.contentsGravity = .resizeAspect
+        }
+    }
+}
+
 @MainActor
 final class RemoteClient: NSObject, ObservableObject {
     private static var cachedPendingSaveRecord: TrustedHostRecord?
 
+    let frameSurface = RemoteFrameSurface()
     @Published private(set) var stage: RemoteStage = .disconnected
     @Published private(set) var trustedHost: TrustedHostRecord?
     @Published private(set) var keychainError: String?
     @Published private(set) var pendingSaveRecord: TrustedHostRecord?
     @Published private(set) var diagnostic = RemoteDiagnostic()
-    @Published private(set) var frameImage: UIImage?
+    private(set) var frameImage: UIImage?
     @Published private(set) var frameSize: CGSize = .zero
-    @Published private(set) var frameSeq: Int = 0
+    private(set) var frameSeq: Int = 0
     @Published private(set) var hasDecodedFirstFrame = false
     @Published private(set) var needsRepair = false
     @Published private(set) var rttMs: Int?
     @Published private(set) var currentFps: Double = 0
     @Published private(set) var isHighQualityStill = false
+    private var lastFpsPublishAt: Date = .distantPast
+    private var lastDecodeMs: Double = 0
     @Published private(set) var slots: [RemoteAgentSlot] = RemoteAgentSlot.defaults
     @Published private(set) var lockedSlot: String = "full_screen"
     @Published private(set) var lockedManualOnly: Bool = false
@@ -1228,15 +1292,21 @@ final class RemoteClient: NSObject, ObservableObject {
         let rect = flags & 1 == 0 ? CGRect(x: x, y: y, width: tw, height: th) : nil
         let base = frameImage
         let upgradeStill = lockedSlot == "full_screen" && isHighQualityStill && flags & 2 != 0
+        let payloadStart = 24 + sidLen
         // Await one decode before receiving the next delta. Never queue a backlog of decoded screens.
-        let image = await Task.detached(priority: .userInitiated) {
-            Self.renderFrame(data.subdata(in: (24 + sidLen)..<data.count), size: fullSize, rect: rect, base: base, upgradeStill: upgradeStill)
+        let decodeResult: (UIImage?, Double) = await Task.detached(priority: .userInitiated) {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let slice = data[payloadStart..<data.count]
+            let img = Self.renderFrame(slice, size: fullSize, rect: rect, base: base, upgradeStill: upgradeStill)
+            let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            return (img, dtMs)
         }.value
         guard connectionGeneration == gen, task === ws, expectedVer == ver else { return }
-        guard let image else {
+        guard let image = decodeResult.0 else {
             recordTerminalError(domain: "SLDisplay", code: "invalid_frame", reason: "画面尺寸或增量帧无效，请重连。")
             return
         }
+        lastDecodeMs = decodeResult.1
         applyDecodedFrame(image: image, fullSize: fullSize, hqStill: flags & 2 != 0, seq: seq, ws: ws, gen: gen)
     }
 
@@ -1255,7 +1325,8 @@ final class RemoteClient: NSObject, ObservableObject {
             }
         }
         let expected = rect?.size ?? size
-        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+        let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, srcOpts),
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = info[kCGImagePropertyPixelWidth] as? Int, width == Int(expected.width),
               let height = info[kCGImagePropertyPixelHeight] as? Int, height == Int(expected.height),
@@ -1287,9 +1358,11 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         frameImage = image
-        frameSize = fullSize
+        frameSurface.setImage(image)
         frameSeq = seq
-        isHighQualityStill = hqStill
+        sendFrameAck(seq: seq)
+        if frameSize != fullSize { frameSize = fullSize }
+        if isHighQualityStill != hqStill { isHighQualityStill = hqStill }
 
         let now = Date()
         frameTimestamps.append(now)
@@ -1311,28 +1384,36 @@ final class RemoteClient: NSObject, ObservableObject {
             UIAccessibility.post(notification: .announcement, argument: diagnostic.stage)
             syncLiveActivity()
         }
-        sendFrameAck(seq: seq)
     }
 
     private func refreshFps(at now: Date) {
         frameTimestamps.removeAll { now.timeIntervalSince($0) > 2.0 }
         guard let latest = frameTimestamps.last else {
-            currentFps = 0
+            if currentFps != 0 { currentFps = 0 }
+            lastFpsPublishAt = now
             return
         }
         if now.timeIntervalSince(latest) > 1.5 {
-            currentFps = 0
+            if currentFps != 0 { currentFps = 0 }
+            lastFpsPublishAt = now
             return
         }
         if frameTimestamps.count >= 2, let first = frameTimestamps.first {
             let span = max(0.25, now.timeIntervalSince(first))
-            currentFps = Double(frameTimestamps.count - 1) / span
+            let fps = Double(frameTimestamps.count - 1) / span
+            if currentFps == 0 || now.timeIntervalSince(lastFpsPublishAt) >= 0.25 {
+                if abs(fps - currentFps) >= 0.4 || currentFps == 0 {
+                    currentFps = fps
+                }
+                lastFpsPublishAt = now
+            }
         }
     }
 
     private func sendFrameAck(seq: Int) {
         var ack: [String: Any] = ["type": "frame_ack", "seq": seq]
         if let rttMs { ack["rtt_ms"] = rttMs }
+        if lastDecodeMs > 0 { ack["decode_ms"] = round(lastDecodeMs * 10) / 10 }
         sendJSON(ack)
     }
 
@@ -1672,9 +1753,12 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func resetFrame() {
         frameImage = nil
+        frameSurface.setImage(nil)
         frameSize = .zero
         frameSeq = 0
         currentFps = 0
+        lastFpsPublishAt = .distantPast
+        lastDecodeMs = 0
         isHighQualityStill = false
         frameTimestamps.removeAll()
         hasDecodedFirstFrame = false
@@ -1938,6 +2022,7 @@ extension RemoteClient {
         controlEnabled = true
         hasDecodedFirstFrame = true
         frameImage = img
+        frameSurface.setImage(img)
         frameSize = size
         rttMs = 14
         currentFps = 24
@@ -2463,14 +2548,18 @@ struct RemoteView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Active workspace stream canvas (falls back to cached background frame during silent resume to prevent black flash)
+                // Active workspace stream canvas (GPU-backed CALayer avoids 30-60Hz SwiftUI diff)
                 ZStack {
-                    if let img = (client.hasDecodedFirstFrame ? client.frameImage : nil) ?? client.cachedBackgroundFrame {
-                        Image(uiImage: img)
-                            .resizable().aspectRatio(contentMode: .fit)
-                            .scaleEffect(zoom).offset(pan)
-                            .accessibilityLabel("电脑实时画面")
-                            .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
+                    if client.hasDecodedFirstFrame || client.cachedBackgroundFrame != nil {
+                        RemoteFrameCanvasView(
+                            surface: client.frameSurface,
+                            fallbackImage: client.cachedBackgroundFrame
+                        )
+                        .frame(width: container.width, height: container.height)
+                        .scaleEffect(zoom).offset(pan)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("电脑实时画面")
+                        .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
                             .onTapGesture { loc in
                                 guard client.isInputReady, ghostSnapshot == nil, !orbExpanded else { return }
                                 let fit = min(container.width / max(imgSize.width, 1), container.height / max(imgSize.height, 1))
