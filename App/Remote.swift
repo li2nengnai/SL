@@ -19,6 +19,8 @@ enum RemoteStage: Equatable {
 struct TrustedHostRecord: Codable, Equatable {
     let host: String
     let ep: String
+    var lanEp: String? = nil
+    var wanEp: String? = nil
     let fp: String
     let pairedAt: TimeInterval
     var lastConnected: TimeInterval?
@@ -285,6 +287,9 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var transitionBanner: String?
     @Published private(set) var actionFeedback: String?
     @Published private(set) var slotSnapshots: [String: UIImage] = [:]
+    @Published private(set) var cachedBackgroundFrame: UIImage?
+    @Published private(set) var isSilentReconnecting: Bool = false
+    @Published private(set) var activeRouteLabel: String = ""
 
     var pendingInitialSlot: String?
     var pendingPullClipboard: Bool = false
@@ -292,6 +297,13 @@ final class RemoteClient: NSObject, ObservableObject {
     private var frameTimestamps: [Date] = []
     private var bannerTask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundExpiryTask: Task<Void, Never>?
+    private var isInBackground = false
+    private var suspendedInBackground = false
+    private var resumeTargetSlot: String?
+    private var pendingFallbackEndpoints: [(url: URL, label: String)] = []
+    private var activeFpBytes: Data?
 
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -347,18 +359,218 @@ final class RemoteClient: NSObject, ObservableObject {
         stage = .scanning
     }
 
-    func connectTrustedHost() {
+    func connectTrustedHost(silentResume: Bool = false) {
         guard let rec = trustedHost,
-              let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32,
-              let url = URL(string: rec.ep),
-              Self.isValidRemoteEndpoint(url) else {
+              let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32 else {
+            isSilentReconnecting = false
+            cachedBackgroundFrame = nil
             needsRepair = true
             recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑记录无效，请重新配对。")
             return
         }
+        let candidates = Self.orderedCandidates(for: rec)
+        guard let first = candidates.first else {
+            isSilentReconnecting = false
+            cachedBackgroundFrame = nil
+            needsRepair = true
+            recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑地址无效，请检查双地址设置或重新配对。")
+            return
+        }
         isPairingFlow = false
         needsRepair = false
-        startConnection(url: url, host: rec.host, fpHex: rec.fp, fpBytes: fpBytes, code: "已配对", pairToken: nil)
+        isSilentReconnecting = silentResume
+        activeFpBytes = fpBytes
+        pendingFallbackEndpoints = Array(candidates.dropFirst())
+        activeRouteLabel = first.label
+        startConnection(
+            url: first.url,
+            host: rec.host,
+            fpHex: rec.fp,
+            fpBytes: fpBytes,
+            code: "已配对",
+            pairToken: nil,
+            preserveCachedFrame: silentResume
+        )
+    }
+
+    func updateDualEndpoints(lanRaw: String, wanRaw: String) -> String? {
+        guard var rec = trustedHost else { return "尚未配对电脑。" }
+        let lanClean = lanRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wanClean = wanRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var newLan: String? = nil
+        var newWan: String? = nil
+        if !lanClean.isEmpty {
+            guard let ep = Self.normalizeEndpointInput(lanClean) else {
+                return "局域网地址无效（可填 IP 如 192.168.1.10 或完整 wss://…:47831/ws）。"
+            }
+            newLan = ep
+        }
+        if !wanClean.isEmpty {
+            guard let ep = Self.normalizeEndpointInput(wanClean) else {
+                return "外网 ECS 地址无效（可填香港 ECS 公网 IP/域名或完整 wss://…:47831/ws）。"
+            }
+            newWan = ep
+        }
+        rec.lanEp = newLan
+        rec.wanEp = newWan
+        if case .failure = RemoteKeychain.saveHost(rec) {
+            return "保存双地址到钥匙串失败，请确认设备已解锁后重试。"
+        }
+        trustedHost = rec
+        return nil
+    }
+
+    static func normalizeEndpointInput(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate: String
+        if trimmed.lowercased().hasPrefix("wss://") {
+            if let u = URL(string: trimmed), u.path.isEmpty || u.path == "/" {
+                let host = u.host ?? ""
+                let port = u.port ?? 47831
+                candidate = "wss://\(host):\(port)/ws"
+            } else {
+                candidate = trimmed
+            }
+        } else {
+            let cleanHost = trimmed
+                .replacingOccurrences(of: "https://", with: "")
+                .replacingOccurrences(of: "http://", with: "")
+                .replacingOccurrences(of: "/ws", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if cleanHost.contains(":") {
+                candidate = "wss://\(cleanHost)/ws"
+            } else {
+                candidate = "wss://\(cleanHost):47831/ws"
+            }
+        }
+        guard let url = URL(string: candidate), isValidRemoteEndpoint(url) else { return nil }
+        return url.absoluteString
+    }
+
+    private static func orderedCandidates(for rec: TrustedHostRecord) -> [(url: URL, label: String)] {
+        var list: [(url: URL, label: String)] = []
+        var seen = Set<String>()
+        func add(_ raw: String?, _ label: String) {
+            guard let raw, !raw.isEmpty, let url = URL(string: raw), isValidRemoteEndpoint(url) else { return }
+            let key = url.absoluteString.lowercased()
+            if seen.insert(key).inserted {
+                list.append((url, label))
+            }
+        }
+        // 1) Configured Wi-Fi LAN IP first (0 ECS traffic, lowest latency)
+        add(rec.lanEp, "局域网直连")
+        // 2) Primary paired endpoint (if RFC1918 LAN, keep ahead of WAN; else after LAN)
+        if let primaryURL = URL(string: rec.ep), isValidRemoteEndpoint(primaryURL) {
+            let isLan = isPrivateLANHost(primaryURL.host ?? "")
+            if isLan {
+                add(rec.ep, "局域网直连")
+                add(rec.wanEp, "香港 ECS")
+            } else {
+                add(rec.wanEp, "香港 ECS")
+                add(rec.ep, "备用地址")
+            }
+        } else {
+            add(rec.wanEp, "香港 ECS")
+        }
+        return list
+    }
+
+    private static func isPrivateLANHost(_ host: String) -> Bool {
+        let segs = host.split(separator: ".").compactMap { Int($0) }
+        guard segs.count == 4 else { return false }
+        if segs[0] == 10 { return true }
+        if segs[0] == 172 && (16...31).contains(segs[1]) { return true }
+        if segs[0] == 192 && segs[1] == 168 { return true }
+        return false
+    }
+
+    func handleScenePhaseChange(_ phase: ScenePhase) {
+        switch phase {
+        case .inactive:
+            if case .viewOnly = stage, let img = frameImage {
+                cachedBackgroundFrame = img
+                slotSnapshots[lockedSlot] = img
+            }
+        case .background:
+            isInBackground = true
+            switch stage {
+            case .scanning, .connecting, .waiting:
+                cancelToDisconnected()
+            case .viewOnly, .hostStatus, .requestingControl, .controllable:
+                if let img = frameImage {
+                    cachedBackgroundFrame = img
+                    slotSnapshots[lockedSlot] = img
+                }
+                resumeTargetSlot = lockedSlot != "full_screen" ? lockedSlot : nil
+                beginBackgroundKeepAliveTask()
+            default:
+                break
+            }
+        case .active:
+            let wasBackground = isInBackground
+            isInBackground = false
+            endBackgroundKeepAliveTask()
+            guard wasBackground || suspendedInBackground else { return }
+            if suspendedInBackground {
+                suspendedInBackground = false
+                guard trustedHost != nil, !needsRepair else { return }
+                pendingInitialSlot = resumeTargetSlot
+                connectTrustedHost(silentResume: true)
+            } else if case .viewOnly = stage, let ws = task, ws.state == .running {
+                lastInboundAt = Date()
+                let ping: [String: Any] = ["type": "ping", "ts": Int(Date().timeIntervalSince1970 * 1000)]
+                if let d = try? JSONSerialization.data(withJSONObject: ping), let s = String(data: d, encoding: .utf8) {
+                    ws.send(.string(s)) { _ in }
+                }
+            } else if case .hostStatus = stage, let ws = task, ws.state == .running {
+                lastInboundAt = Date()
+            } else if cachedBackgroundFrame != nil, trustedHost != nil, !needsRepair {
+                pendingInitialSlot = resumeTargetSlot
+                connectTrustedHost(silentResume: true)
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func beginBackgroundKeepAliveTask() {
+        endBackgroundKeepAliveTask()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "SLRemoteKeepAlive") { [weak self] in
+            DispatchQueue.main.async {
+                self?.suspendSocketForBackground()
+            }
+        }
+        backgroundExpiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(29))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.isInBackground else { return }
+                self.suspendSocketForBackground()
+            }
+        }
+    }
+
+    private func endBackgroundKeepAliveTask() {
+        backgroundExpiryTask?.cancel()
+        backgroundExpiryTask = nil
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
+    }
+
+    private func suspendSocketForBackground() {
+        endBackgroundKeepAliveTask()
+        guard !suspendedInBackground else { return }
+        if let img = frameImage {
+            cachedBackgroundFrame = img
+        }
+        if lockedSlot != "full_screen" {
+            resumeTargetSlot = lockedSlot
+        }
+        suspendedInBackground = true
+        clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
     }
 
     func forgetTrustedHost() {
@@ -411,8 +623,8 @@ final class RemoteClient: NSObject, ObservableObject {
         startConnection(url: url, host: hostName, fpHex: invite.fp, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
     }
 
-    private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?) {
-        clearFrameAndSocket(endLiveActivity: false)
+    private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?, preserveCachedFrame: Bool = false) {
+        clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: preserveCachedFrame)
         connectionGeneration &+= 1
         let gen = connectionGeneration
         expectedHost = host
@@ -500,12 +712,20 @@ final class RemoteClient: NSObject, ObservableObject {
             }
         }
 
-        // Separate 10-second initial handshake budget (tolerates cellular DERP relay) before 12s heartbeat watchdog
+        // Fast 1.2s LAN probe when a WAN/ECS fallback is queued; full 10s budget on the final candidate
+        let hasFallback = !pendingFallbackEndpoints.isEmpty
         initialBudgetTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10.0))
-            guard !Task.isCancelled else { return }
-            guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
-            self.recordTerminalError(domain: "SLTimeout", code: "initial_10s", reason: "10 秒内未收到电脑端首个响应，请重试。")
+            if hasFallback {
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard !Task.isCancelled else { return }
+                guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
+                self.recordTerminalError(domain: "SLTimeout", code: "lan_probe_timeout", reason: "局域网直连超时，正在自动切换外网线路。")
+            } else {
+                try? await Task.sleep(for: .seconds(10.0))
+                guard !Task.isCancelled else { return }
+                guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
+                self.recordTerminalError(domain: "SLTimeout", code: "initial_10s", reason: "10 秒内未收到电脑端首个响应，请重试。")
+            }
         }
 
         startReceiveLoop(ws, gen: gen)
@@ -573,6 +793,7 @@ final class RemoteClient: NSObject, ObservableObject {
         lastInboundAt = Date()
         if !hasReceivedServerResponse {
             hasReceivedServerResponse = true
+            pendingFallbackEndpoints.removeAll()
             initialBudgetTask?.cancel()
             initialBudgetTask = nil
             startHeartbeat(ws, gen: gen)
@@ -673,7 +894,9 @@ final class RemoteClient: NSObject, ObservableObject {
             let nowTs = Date().timeIntervalSince1970
             let rec = TrustedHostRecord(
                 host: host,
-                ep: pendingRecordEndpoint,
+                ep: isPairingFlow ? pendingRecordEndpoint : (trustedHost?.ep ?? pendingRecordEndpoint),
+                lanEp: trustedHost?.lanEp,
+                wanEp: trustedHost?.wanEp,
                 fp: expectedFpHex,
                 pairedAt: trustedHost?.pairedAt ?? nowTs,
                 lastConnected: nowTs
@@ -692,6 +915,8 @@ final class RemoteClient: NSObject, ObservableObject {
             if pkt.state == "status_only" {
                 let dstate = pkt.desktop_state ?? "locked"
                 let label = dstate == "awaiting_login" ? "已连接 · 等待 Windows 登录" : "已连接 · 电脑已锁定"
+                isSilentReconnecting = false
+                cachedBackgroundFrame = nil
                 frameImage = nil
                 frameSize = .zero
                 frameSeq = 0
@@ -705,11 +930,12 @@ final class RemoteClient: NSObject, ObservableObject {
                 diagnostic.stage = "等待首帧"
                 controlEnabled = pkt.control_enabled ?? false
                 lockedSlot = pkt.locked_slot ?? "full_screen"
-                lockedManualOnly = false
+                lockedManualOnly = pkt.manual_only ?? (lockedSlot == "gemini")
                 stage = .viewOnly(host: host, code: code)
                 requestWindowList()
                 if let targetSlot = pendingInitialSlot, !targetSlot.isEmpty {
                     pendingInitialSlot = nil
+                    resumeTargetSlot = targetSlot
                     selectSlot(targetSlot, narrow: true)
                 }
                 if pendingPullClipboard {
@@ -726,14 +952,14 @@ final class RemoteClient: NSObject, ObservableObject {
                         slot: $0.slot,
                         name: $0.name,
                         online: $0.online,
-                        manualOnly: false,
+                        manualOnly: $0.manual_only ?? ($0.slot == "gemini"),
                         activeOutput: $0.active_output ?? false,
                         collapseWhenOffline: $0.collapse_when_offline ?? false
                     )
                 }
             }
             if let ls = pkt.locked_slot { lockedSlot = ls }
-            lockedManualOnly = false
+            lockedManualOnly = pkt.manual_only ?? (lockedSlot == "gemini")
             if let ce = pkt.control_enabled { controlEnabled = ce }
 
         case "window_selected":
@@ -744,7 +970,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 let newSlot = pkt.slot ?? "full_screen"
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 lockedSlot = newSlot
-                lockedManualOnly = false
+                lockedManualOnly = pkt.manual_only ?? (newSlot == "gemini")
                 showIslandDroplet("\(prevName) → \(newName)")
                 LiveActivityManager.shared.update(
                     hostName: expectedHost,
@@ -764,7 +990,7 @@ final class RemoteClient: NSObject, ObservableObject {
             markValidProtocolResponse(ws, gen: gen)
             if let ce = pkt.control_enabled { controlEnabled = ce }
             if let ls = pkt.locked_slot { lockedSlot = ls }
-            lockedManualOnly = false
+            lockedManualOnly = pkt.manual_only ?? (lockedSlot == "gemini")
             showActionFeedback(controlEnabled ? "电脑端已开启受控模式" : "电脑端已切回只读模式")
 
         case "clipboard_sync":
@@ -783,7 +1009,7 @@ final class RemoteClient: NSObject, ObservableObject {
             markValidProtocolResponse(ws, gen: gen)
             if pkt.ok == true {
                 clipboardPayload = nil
-                showActionFeedback("已原样粘贴（SHA-256 校验通过）")
+                showActionFeedback(lockedManualOnly ? "已原样粘贴到 Gemini（未自动回车）" : "已原样粘贴（SHA-256 校验通过）")
             } else {
                 showActionFeedback(Self.mapReason(pkt.reason ?? "paste_failed"))
             }
@@ -928,6 +1154,8 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
+            isSilentReconnecting = false
+            cachedBackgroundFrame = nil
             diagnostic.stage = "已连接（只读）"
             diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
             UIAccessibility.post(notification: .announcement, argument: "已连接，仅可查看")
@@ -949,8 +1177,30 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func recordTerminalError(domain: String, code: String, reason: String) {
+        if !hasReceivedServerResponse, !isPairingFlow, !needsRepair, !pendingFallbackEndpoints.isEmpty, let fpBytes = activeFpBytes {
+            let next = pendingFallbackEndpoints.removeFirst()
+            activeRouteLabel = next.label
+            startConnection(
+                url: next.url,
+                host: expectedHost,
+                fpHex: expectedFpHex,
+                fpBytes: fpBytes,
+                code: activeCode,
+                pairToken: nil,
+                preserveCachedFrame: isSilentReconnecting
+            )
+            return
+        }
+        if isInBackground && trustedHost != nil && !needsRepair {
+            suspendSocketForBackground()
+            return
+        }
         if hasTerminalError { return }
         hasTerminalError = true
+        pendingFallbackEndpoints.removeAll()
+        isSilentReconnecting = false
+        cachedBackgroundFrame = nil
+        resumeTargetSlot = nil
         diagnostic.errorDomain = domain
         diagnostic.errorCode = code
         diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
@@ -965,6 +1215,12 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func sendStopAndClose(nextStage: RemoteStage, announce: String?) {
+        endBackgroundKeepAliveTask()
+        pendingFallbackEndpoints.removeAll()
+        isInBackground = false
+        suspendedInBackground = false
+        isSilentReconnecting = false
+        resumeTargetSlot = nil
         if let ws = task {
             ws.send(.string("{\"type\":\"stop\"}")) { _ in }
         }
@@ -1065,13 +1321,27 @@ final class RemoteClient: NSObject, ObservableObject {
         guard let ver = expectedVer else { return }
         let raw = Data(text.utf8)
         let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+        // Gemini manual_only guardrail: paste UTF-8 verbatim into input box, never auto-enter
+        let effectiveAutoEnter = autoEnter && !lockedManualOnly
         sendJSON([
             "type": "paste_text",
             "ver": ver,
             "text": text,
             "sha256": digest,
-            "auto_enter": autoEnter,
+            "auto_enter": effectiveAutoEnter,
         ])
+    }
+
+    func pasteOneTapClipboard() {
+        if clipboardPayload != nil {
+            pasteCondensedClipboard(autoEnter: false)
+            return
+        }
+        if let localText = UIPasteboard.general.string, !localText.isEmpty {
+            sendInstruction(localText, autoEnter: false)
+            return
+        }
+        pullClipboard()
     }
 
     private func sendJSON(_ obj: [String: Any]) {
@@ -1101,7 +1371,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func clearFrameAndSocket(endLiveActivity: Bool = true) {
+    private func clearFrameAndSocket(endLiveActivity: Bool = true, preserveCachedFrame: Bool = false) {
         if endLiveActivity {
             LiveActivityManager.shared.endAll()
         }
@@ -1124,13 +1394,16 @@ final class RemoteClient: NSObject, ObservableObject {
         rttMs = nil
         currentFps = 0
         isHighQualityStill = false
-        lockedSlot = "full_screen"
-        lockedManualOnly = false
+        if !preserveCachedFrame {
+            cachedBackgroundFrame = nil
+            lockedSlot = "full_screen"
+            lockedManualOnly = false
+            slotSnapshots.removeAll()
+        }
         controlEnabled = false
         clipboardPayload = nil
         transitionBanner = nil
         actionFeedback = nil
-        slotSnapshots.removeAll()
         frameTimestamps.removeAll()
         expectedSid = nil
         expectedVer = nil
@@ -1159,6 +1432,7 @@ final class RemoteClient: NSObject, ObservableObject {
         case "screen_locked": return "电脑当前已锁屏或未登录桌面，无法查看。"
         case "display_changed", "capture_lost": return "电脑授权屏幕已变化或不可捕获。"
         case "manual_only_blocked": return "Gemini 纯手动模式：已硬拦截点击、粘贴与回车。"
+        case "manual_only_no_enter": return "Gemini 纯手动模式：仅允许粘贴与点击，已拦截自动回车。"
         case "focus_failed", "focus_mismatch": return "目标窗口未处于前台，已安全拦截操作。"
         case "window_occluded": return "目标窗口被其他窗口遮挡，已取消点击。"
         case "window_offline": return "该 Agent 窗口当前未运行。"
@@ -1269,6 +1543,10 @@ struct RemoteView: View {
     @State private var showComposer = false
     @State private var commandDraft = ""
     @State private var lastScrollDragY: CGFloat = 0
+    @State private var showDualAddressSheet = false
+    @State private var lanAddressInput = ""
+    @State private var wanAddressInput = ""
+    @State private var dualAddressError: String?
 
     private var pageBg: Color { scheme == .dark ? Color(red: 0.067, green: 0.090, blue: 0.125) : Color(red: 0.980, green: 0.976, blue: 0.965) }
     private var mainText: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
@@ -1289,15 +1567,19 @@ struct RemoteView: View {
             case .viewOnly(let host, _):
                 workbenchView(host: host)
             case .connecting(let host):
-                statusCardView(
-                    navTitle: "连接我的电脑",
-                    icon: "lock.shield",
-                    accent: viewOnlyAccent,
-                    title: "正在连接「\(host)」…",
-                    subtitle: "正在验证电脑身份与设备签名（6 秒建连预算）。",
-                    actionTitle: "取消连接",
-                    isPrimaryAction: false
-                ) { client.cancelToDisconnected() }
+                if client.isSilentReconnecting, client.cachedBackgroundFrame != nil {
+                    workbenchView(host: host)
+                } else {
+                    statusCardView(
+                        navTitle: "连接我的电脑",
+                        icon: "lock.shield",
+                        accent: viewOnlyAccent,
+                        title: "正在连接「\(host)」…",
+                        subtitle: "正在验证电脑身份与设备签名（6 秒建连预算）。",
+                        actionTitle: "取消连接",
+                        isPrimaryAction: false
+                    ) { client.cancelToDisconnected() }
+                }
             case .waiting(let host, let code):
                 statusCardView(
                     navTitle: "等待电脑批准",
@@ -1354,6 +1636,7 @@ struct RemoteView: View {
             }
         }
         .onChange(of: client.stage) { _, newStage in
+            if client.isSilentReconnecting { return }
             switch newStage {
             case .disconnected, .scanning, .ended, .failed:
                 resetViewport()
@@ -1362,16 +1645,7 @@ struct RemoteView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                switch client.stage {
-                case .scanning, .connecting:
-                    client.cancelToDisconnected()
-                case .waiting, .hostStatus, .viewOnly, .requestingControl, .controllable:
-                    client.disconnect(reason: "应用切到后台，已自动停止查看。")
-                default:
-                    break
-                }
-            }
+            client.handleScenePhaseChange(phase)
         }
         .onAppear {
             client.pendingInitialSlot = initialSlot
@@ -1386,6 +1660,54 @@ struct RemoteView: View {
             Button("仅移除本机记录", role: .destructive) { client.forgetTrustedHost() }
         } message: {
             Text("这只会清除本机保存的信任记录；若电脑端尚未撤销此手机，请在电脑端点击「撤销此手机」。")
+        }
+        .sheet(isPresented: $showDualAddressSheet) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("例如 192.168.1.10", text: $lanAddressInput)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } header: {
+                        Text("局域网 IP（在家 Wi-Fi 优先 · 0 流量）")
+                    }
+                    Section {
+                        TextField("例如 香港 ECS 公网 IP 或域名", text: $wanAddressInput)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } header: {
+                        Text("外网中转地址（5G / 外出自动切换）")
+                    } footer: {
+                        Text("均自动补全 wss://<地址>:47831/ws，并复用当前电脑固定指纹（fp）强校验。")
+                    }
+                    if let err = dualAddressError {
+                        Section {
+                            Text(err).foregroundStyle(.red).font(.footnote)
+                        }
+                    }
+                }
+                .navigationTitle("双地址直连设置")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showDualAddressSheet = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存") {
+                            if let err = client.updateDualEndpoints(lanRaw: lanAddressInput, wanRaw: wanAddressInput) {
+                                dualAddressError = err
+                            } else {
+                                dualAddressError = nil
+                                showDualAddressSheet = false
+                            }
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+            .presentationDragIndicator(.visible)
         }
     }
 
@@ -1420,18 +1742,32 @@ struct RemoteView: View {
             return "上次成功连接：\(fmt.string(from: Date(timeIntervalSince1970: ts)))"
         }()
         let errNote = client.keychainError.map { "\n注意：\($0)" } ?? ""
+        let routeSummary: String = {
+            guard let h = host else { return "" }
+            var parts: [String] = []
+            if let lan = h.lanEp, let u = URL(string: lan), let ip = u.host { parts.append("局域网 \(ip)") }
+            if let wan = h.wanEp, let u = URL(string: wan), let ip = u.host { parts.append("外网 \(ip)") }
+            return parts.isEmpty ? "" : "\n双地址：" + parts.joined(separator: " → ")
+        }()
         return AnyView(statusCardView(
             navTitle: "远程电脑",
             icon: host != nil ? "desktopcomputer" : "qrcode.viewfinder",
             accent: viewOnlyAccent,
             title: host != nil ? host!.host : "配对我的电脑",
             subtitle: host != nil
-                ? "\(lastStr)\n点击下方即可通过 Tailscale 一键只读查看，无需重新扫码。\(errNote)"
-                : "在家时在电脑端开启「配对这台手机」并扫码批准一次，外出即可一键只读连接。",
+                ? "\(lastStr)\(routeSummary)\n在家优先局域网直连（0 流量），外出自动切换香港 ECS 外网通道。\(errNote)"
+                : "在家时在电脑端开启「配对这台手机」并扫码批准一次，外出即可一键连接。",
             actionTitle: host != nil ? "连接我的电脑" : "配对电脑",
             isPrimaryAction: true,
-            secondaryTitle: host != nil ? "忘记这台电脑" : nil,
-            secondaryAction: host != nil ? { confirmForget = true } : nil
+            secondaryTitle: host != nil ? "双地址设置（局域网 / 香港 ECS）" : nil,
+            secondaryAction: host != nil ? {
+                lanAddressInput = host?.lanEp ?? ""
+                wanAddressInput = host?.wanEp ?? ""
+                dualAddressError = nil
+                showDualAddressSheet = true
+            } : nil,
+            tertiaryTitle: host != nil ? "忘记这台电脑" : nil,
+            tertiaryAction: host != nil ? { confirmForget = true } : nil
         ) {
             if host != nil { client.connectTrustedHost() } else { client.beginPairScan() }
         })
@@ -1463,6 +1799,8 @@ struct RemoteView: View {
         isPrimaryAction: Bool,
         secondaryTitle: String? = nil,
         secondaryAction: (() -> Void)? = nil,
+        tertiaryTitle: String? = nil,
+        tertiaryAction: (() -> Void)? = nil,
         action: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 0) {
@@ -1535,8 +1873,15 @@ struct RemoteView: View {
                 if let secondaryTitle, let secondaryAction {
                     Button(secondaryTitle, action: secondaryAction)
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(dangerAccent)
+                        .foregroundStyle(tertiaryTitle != nil ? viewOnlyAccent : dangerAccent)
                         .frame(minHeight: 44)
+                }
+
+                if let tertiaryTitle, let tertiaryAction {
+                    Button(tertiaryTitle, action: tertiaryAction)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(dangerAccent)
+                        .frame(minHeight: 40)
                 }
             }
             .padding(.horizontal, 20).padding(.bottom, 20)
@@ -1574,7 +1919,7 @@ struct RemoteView: View {
     private func workbenchView(host: String) -> some View {
         GeometryReader { proxy in
             let container = proxy.size
-            let imgSize = client.frameSize == .zero ? (client.frameImage?.size ?? CGSize(width: 1280, height: 720)) : client.frameSize
+            let imgSize = client.frameSize == .zero ? ((client.frameImage ?? client.cachedBackgroundFrame)?.size ?? CGSize(width: 1280, height: 720)) : client.frameSize
             let swipeProgress = min(1.0, abs(swipeDragX) / max(120, container.width * 0.45))
             let canvasScale: CGFloat = reduceMotion ? 1.0 : (1.0 - 0.06 * swipeProgress)
             let canvasCorner: CGFloat = reduceMotion ? 0 : (36.0 * swipeProgress)
@@ -1604,12 +1949,11 @@ struct RemoteView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Active workspace stream canvas
+                // Active workspace stream canvas (falls back to cached background frame during silent resume to prevent black flash)
                 ZStack {
-                    if client.hasDecodedFirstFrame, let img = client.frameImage {
+                    if let img = (client.hasDecodedFirstFrame ? client.frameImage : nil) ?? client.cachedBackgroundFrame {
                         Image(uiImage: img)
                             .resizable().aspectRatio(contentMode: .fit)
-                            .overlay(Rectangle().strokeBorder(glassStroke, lineWidth: 1))
                             .scaleEffect(zoom).offset(pan)
                             .accessibilityLabel("电脑实时画面")
                             .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
@@ -1732,9 +2076,9 @@ struct RemoteView: View {
                     let ready = client.hasDecodedFirstFrame
                     let topAccent = ready ? Color(red: 0.494, green: 0.608, blue: 0.710) : waitAccent
                     HStack(spacing: 5) {
-                        Image(systemName: client.controlEnabled ? "cursorarrow.click" : (ready ? "eye" : "clock"))
+                        Image(systemName: client.isSilentReconnecting ? "arrow.triangle.2.circlepath" : (client.controlEnabled ? "cursorarrow.click" : (ready ? "eye" : "clock")))
                             .font(.caption.weight(.semibold))
-                        Text(client.controlEnabled ? "可控" : (ready ? "只看" : "等待首帧"))
+                        Text(client.isSilentReconnecting ? "重连中" : (client.controlEnabled ? "可控" : (ready ? "只看" : "等待首帧")))
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(topAccent)
@@ -1774,6 +2118,7 @@ struct RemoteView: View {
                     if showComposer {
                         RemoteCommandComposerBar(
                             targetName: client.slotDisplayName(client.lockedSlot),
+                            manualOnly: client.lockedManualOnly,
                             draft: $commandDraft,
                             onSendText: { txt, autoEnter in
                                 client.sendInstruction(txt, autoEnter: autoEnter)
@@ -1793,132 +2138,95 @@ struct RemoteView: View {
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
 
+                    // Minimal native Liquid Glass input capsule + left One-Tap Clipboard droplet
                     SLGlassGroup(spacing: 8) {
-                        HStack(spacing: 8) {
-                            // Left: Condensed "One-Tap Paste" droplet (all 5 Agents incl. Gemini) or pull clipboard
+                        HStack(alignment: .bottom, spacing: 8) {
+                            // Left droplet: One-tap clipboard paste (iPhone clipboard -> PC paste_text, or queued PC payload)
                             if let clip = client.clipboardPayload {
                                 Button {
                                     client.pasteCondensedClipboard(autoEnter: false)
                                 } label: {
-                                    HStack(spacing: 5) {
+                                    HStack(spacing: 4) {
                                         Image(systemName: "doc.on.clipboard.fill").font(.caption.weight(.semibold))
-                                        Text("粘贴·\(clip.charCount)字").font(.caption.weight(.semibold)).lineLimit(1)
+                                        Text("\(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
                                     }
                                     .foregroundStyle(.black)
-                                    .padding(.horizontal, 12).frame(minWidth: 44, minHeight: 44)
+                                    .padding(.horizontal, 11).frame(minWidth: 44, minHeight: 44)
                                     .background(Color.white, in: Capsule())
                                 }
                                 .buttonStyle(SoftPress(fade: false))
                                 .accessibilityLabel("一键原样粘贴剪贴板原文")
                             } else {
-                                Button { client.pullClipboard() } label: {
+                                Button { client.pasteOneTapClipboard() } label: {
                                     Image(systemName: "doc.on.clipboard")
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.white)
                                         .frame(width: 44, height: 44)
-                                        .slGlass(in: Circle(), style: .clear, interactive: true)
+                                        .slGlass(in: Circle(), style: .home, interactive: true)
                                 }
                                 .buttonStyle(SoftPress(fade: false))
-                                .accessibilityLabel("拉取电脑剪贴板")
+                                .accessibilityLabel("一键粘贴剪贴板")
                             }
 
-                            // Center: Swipeable Agent capsule (← swipe to 3D switch Agent →) + Ghost Compare + Zoom
-                            HStack(spacing: 2) {
-                                Button {
-                                    if let img = client.frameImage {
-                                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                                            ghostSplit = 0.5
-                                            ghostSnapshot = ghostSnapshot == nil ? img : nil
-                                        }
-                                    }
-                                } label: {
-                                    Image(systemName: ghostSnapshot == nil ? "rectangle.split.2x1" : "rectangle.split.2x1.fill")
-                                        .font(.subheadline.weight(.medium))
-                                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                            // Center native iOS local-rendered Liquid Glass input capsule
+                            HStack(alignment: .bottom, spacing: 6) {
+                                TextField(
+                                    client.lockedManualOnly
+                                        ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
+                                        : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…",
+                                    text: $commandDraft,
+                                    axis: .vertical
+                                )
+                                .lineLimit(1...3)
+                                .font(.subheadline)
+                                .foregroundStyle(.white)
+                                .tint(.white)
+                                .submitLabel(client.lockedManualOnly ? .done : .send)
+                                .onSubmit {
+                                    let txt = commandDraft
+                                    guard !txt.isEmpty else { return }
+                                    client.sendInstruction(txt, autoEnter: !client.lockedManualOnly)
+                                    commandDraft = ""
                                 }
-                                .buttonStyle(SoftPress())
-                                .accessibilityLabel(ghostSnapshot == nil ? "定格光幕对比" : "退出光幕对比")
-
-                                Spacer(minLength: 2)
-
-                                VStack(spacing: 1) {
-                                    Text(client.slotDisplayName(client.lockedSlot))
-                                        .font(.caption.weight(.semibold)).lineLimit(1)
-                                    Text("← 左右滑切 →")
-                                        .font(.system(size: 9, weight: .medium))
-                                        .foregroundStyle(.white.opacity(0.55))
-                                }
-                                .accessibilityLabel("左右滑动切换 Agent")
-
-                                Spacer(minLength: 2)
+                                .padding(.leading, 12)
+                                .padding(.vertical, 10)
 
                                 Button {
-                                    let next: CGFloat = zoom < 1.5 ? 2.0 : zoom < 4.0 ? 5.0 : 1.0
-                                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                                        zoom = next; pinchStartZoom = next
-                                        pan = next == 1.0 ? .zero : clampPan(pan, container: container, imageSize: imgSize, zoom: next)
-                                        dragStartPan = pan; pinchStartPan = pan
-                                    }
+                                    let txt = commandDraft
+                                    guard !txt.isEmpty else { return }
+                                    client.sendInstruction(txt, autoEnter: !client.lockedManualOnly)
+                                    commandDraft = ""
                                 } label: {
-                                    Text(String(format: "%.1f×", zoom).replacingOccurrences(of: ".0×", with: "×"))
-                                        .font(.caption.monospacedDigit().weight(.semibold))
-                                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                    Image(systemName: client.lockedManualOnly ? "arrow.down.doc.fill" : "arrow.up")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(commandDraft.isEmpty ? .white.opacity(0.45) : .black)
+                                        .frame(width: 34, height: 34)
+                                        .background(commandDraft.isEmpty ? Color.white.opacity(0.14) : Color.white, in: Circle())
                                 }
-                                .buttonStyle(SoftPress())
-                                .accessibilityLabel("切换缩放倍率")
+                                .buttonStyle(SoftPress(fade: false))
+                                .disabled(commandDraft.isEmpty)
+                                .padding(.trailing, 5)
+                                .padding(.bottom, 5)
+                                .accessibilityLabel(client.lockedManualOnly ? "原样粘贴到输入框（不自动回车）" : "发送并回车")
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .slGlass(in: Capsule(), style: .clear, interactive: true)
-                            .gesture(
-                                DragGesture(minimumDistance: 12)
-                                    .onChanged { val in
-                                        guard abs(val.translation.width) > abs(val.translation.height) else { return }
-                                        swipeDragX = val.translation.width
-                                        let dir = val.translation.width < 0 ? 1 : -1
-                                        swipeNeighborSlot = client.adjacentSlot(direction: dir)
-                                    }
-                                    .onEnded { val in
-                                        let threshold: CGFloat = 68
-                                        let target = abs(val.translation.width) >= threshold ? swipeNeighborSlot : nil
-                                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82)) {
-                                            swipeDragX = 0
-                                            swipeNeighborSlot = nil
-                                        }
-                                        if let target {
-                                            client.selectSlot(target, narrow: true)
-                                        }
-                                    }
-                            )
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .home, interactive: true)
 
-                            // Right: Command input composer toggle + One-tap Enter key (all 5 Agents incl. Gemini)
+                            // Right: Compact tools toggle (quick keys / scroll / zoom)
                             Button {
                                 withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
                                     showComposer.toggle()
                                 }
                             } label: {
-                                Image(systemName: showComposer ? "keyboard.chevron.compact.down" : "keyboard")
+                                Image(systemName: showComposer ? "chevron.down" : "slider.horizontal.3")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(showComposer ? .black : .white)
                                     .frame(width: 44, height: 44)
                                     .background(showComposer ? Color.white : Color.clear, in: Circle())
-                                    .slGlass(in: Circle(), style: .clear, interactive: true)
+                                    .slGlass(in: Circle(), style: .home, interactive: true)
                             }
                             .buttonStyle(SoftPress(fade: false))
-                            .accessibilityLabel("发指令与快捷键")
-
-                            Button {
-                                client.sendPointer(action: "key", key: "enter")
-                            } label: {
-                                Image(systemName: "return")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 44, height: 44)
-                                    .slGlass(in: Circle(), style: .clear, interactive: true)
-                            }
-                            .buttonStyle(SoftPress(fade: false))
-                            .accessibilityLabel("发送回车")
+                            .accessibilityLabel("快捷按键与滚屏")
                         }
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .padding(.horizontal, 12).padding(.bottom, 8)

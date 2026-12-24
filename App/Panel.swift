@@ -3,7 +3,6 @@ import SwiftUI
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -79,7 +78,7 @@ struct Panel: View {
     }
 
     @ViewBuilder
-    private func glassCard<Content: View>(
+    private func sectionCard<Content: View>(
         header: String? = nil,
         footer: String? = nil,
         @ViewBuilder content: () -> Content
@@ -89,18 +88,19 @@ struct Panel: View {
             if let header, !header.isEmpty {
                 Text(header)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.primary.opacity(0.68))
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
             }
             VStack(spacing: 0) {
                 content()
             }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
             .clipShape(shape)
-            .slGlass(in: shape, style: .home)
+            .contentShape(shape)
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.footnote)
-                    .foregroundStyle(Color.primary.opacity(0.68))
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
             }
         }
@@ -108,15 +108,14 @@ struct Panel: View {
 
     private var rowDivider: some View {
         Divider()
-            .overlay(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.07))
+            .overlay(Color(uiColor: .separator).opacity(0.45))
             .padding(.leading, 16)
     }
 
     private var spaces: some View {
         ScrollView {
-            SLGlassGroup(spacing: 14) {
-                VStack(spacing: 18) {
-                    glassCard(footer: "也可以在云海上左右轻扫切换空间。") {
+            VStack(spacing: 18) {
+                sectionCard(footer: "也可以在云海上左右轻扫切换空间。") {
                         ForEach(Array(desk.data.spaces.enumerated()), id: \.element.id) { idx, space in
                             if idx > 0 { rowDivider }
                             HStack(spacing: 10) {
@@ -166,7 +165,7 @@ struct Panel: View {
                         }
                     }
 
-                    glassCard {
+                    sectionCard {
                         Button { create = true; rename = ""; showName = true } label: {
                             Label("新建空间", systemImage: "plus")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -179,16 +178,14 @@ struct Panel: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-            }
         }
         .scrollContentBackground(.hidden)
     }
 
     private var options: some View {
         ScrollView {
-            SLGlassGroup(spacing: 14) {
-                VStack(spacing: 18) {
-                    glassCard(header: active.name) {
+            VStack(spacing: 18) {
+                sectionCard(header: active.name) {
                         Button(action: edit) {
                             Label("布置桌面", systemImage: "rectangle.3.group")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -246,7 +243,7 @@ struct Panel: View {
                         }
                     }
 
-                    glassCard(footer: "开启系统的「减弱动态效果」后，云海保持静止。") {
+                    sectionCard(footer: "开启系统的「减弱动态效果」后，云海保持静止。") {
                         HStack {
                             Text("外观")
                             Spacer()
@@ -285,7 +282,7 @@ struct Panel: View {
                         }
                     }
 
-                    glassCard(footer: "在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") {
+                    sectionCard(footer: "在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") {
                         Button { choose(desk.data.tool("/import-export")!) } label: {
                             Label("学习备份", systemImage: "archivebox")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -308,121 +305,121 @@ struct Panel: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-            }
         }
         .scrollContentBackground(.hidden)
     }
 
     private var catalog: some View {
         ScrollView {
-            SLGlassGroup(spacing: 14) {
-                VStack(spacing: 18) {
-                    if mode == .library || mode == .add {
-                        glassCard {
-                            Menu {
-                                Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
-                                Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
-                                Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
-                                Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
-                                Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
-                                Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
-                                Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
-                            } label: {
-                                Label("新建并放到桌面", systemImage: "plus.circle.fill")
+            VStack(spacing: 18) {
+                if mode == .library || mode == .add {
+                    sectionCard {
+                        Menu {
+                            Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
+                            Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
+                            Button("快捷指令",systemImage:"square.stack.3d.up") { newItem = Tool(name:"",icon:"square.stack.3d.up",kind:.shortcut) }
+                            Button("照片",systemImage:"photo") { newItem = Tool(name:"照片",icon:"photo",kind:.photo) }
+                            Button("时钟",systemImage:"clock") { newItem = Tool(name:"当地时间",icon:"clock",kind:.clock) }
+                            Button("纪念日",systemImage:"calendar") { newItem = Tool(name:"",icon:"calendar",kind:.countdown) }
+                            Button("计数器",systemImage:"plus.circle") { newItem = Tool(name:"",icon:"plus.circle",kind:.counter,value:"0") }
+                        } label: {
+                            Label("新建并放到桌面", systemImage: "plus.circle.fill")
+                                .foregroundStyle(.primary)
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .tint(.primary)
+                        .accessibilityIdentifier("create-item")
+
+                        if mode == .library {
+                            rowDivider
+                            Button(action: edit) {
+                                Label("布置桌面", systemImage: "rectangle.3.group")
                                     .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                                     .padding(.horizontal, 16)
                                     .contentShape(Rectangle())
                             }
-                            .accessibilityIdentifier("create-item")
-
-                            if mode == .library {
-                                rowDivider
-                                Button(action: edit) {
-                                    Label("布置桌面", systemImage: "rectangle.3.group")
-                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    if mode == .recent {
-                        glassCard(header: active.name) {
-                            if results.isEmpty {
-                                Text("这里会保留最近打开的内容。")
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                            } else {
-                                ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
-                                    if idx > 0 { rowDivider }
-                                    row(item)
-                                }
-                            }
-                        }
-
-                        glassCard {
-                            if let history = desk.data.tool("/history") {
-                                Button { choose(history) } label: {
-                                    Text("查看学习记录")
-                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            if !active.recent.isEmpty {
-                                if desk.data.tool("/history") != nil { rowDivider }
-                                Button(role: .destructive) { desk.data.active.recent = [] } label: {
-                                    Text("清空最近列表")
-                                        .foregroundStyle(.red)
-                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                        .padding(.horizontal, 16)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    } else {
-                        let matches = results
-                        let personal = matches.filter { $0.kind != .study && $0.kind != .space }
-                        let studyItems = matches.filter { $0.kind == .study }
-                        let spaceItems = matches.filter { $0.kind == .space }
-
-                        if !personal.isEmpty {
-                            glassCard(header: "个人") {
-                                ForEach(Array(personal.enumerated()), id: \.element.id) { idx, item in
-                                    if idx > 0 { rowDivider }
-                                    row(item)
-                                }
-                            }
-                        }
-                        if !studyItems.isEmpty {
-                            glassCard(header: "学习") {
-                                ForEach(Array(studyItems.enumerated()), id: \.element.id) { idx, item in
-                                    if idx > 0 { rowDivider }
-                                    row(item)
-                                }
-                            }
-                        }
-                        if mode != .primary && !spaceItems.isEmpty {
-                            glassCard(header: "空间") {
-                                ForEach(Array(spaceItems.enumerated()), id: \.element.id) { idx, item in
-                                    if idx > 0 { rowDivider }
-                                    row(item)
-                                }
-                            }
-                        }
-                        if matches.isEmpty {
-                            ContentUnavailableView.search(text: query)
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+
+                if mode == .recent {
+                    sectionCard(header: active.name) {
+                        if results.isEmpty {
+                            Text("这里会保留最近打开的内容。")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                        } else {
+                            ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 { rowDivider }
+                                row(item)
+                            }
+                        }
+                    }
+
+                    sectionCard {
+                        if let history = desk.data.tool("/history") {
+                            Button { choose(history) } label: {
+                                Text("查看学习记录")
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if !active.recent.isEmpty {
+                            if desk.data.tool("/history") != nil { rowDivider }
+                            Button(role: .destructive) { desk.data.active.recent = [] } label: {
+                                Text("清空最近列表")
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    let matches = results
+                    let personal = matches.filter { $0.kind != .study && $0.kind != .space }
+                    let studyItems = matches.filter { $0.kind == .study }
+                    let spaceItems = matches.filter { $0.kind == .space }
+
+                    if !personal.isEmpty {
+                        sectionCard(header: "个人") {
+                            ForEach(Array(personal.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 { rowDivider }
+                                row(item)
+                            }
+                        }
+                    }
+                    if !studyItems.isEmpty {
+                        sectionCard(header: "学习") {
+                            ForEach(Array(studyItems.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 { rowDivider }
+                                row(item)
+                            }
+                        }
+                    }
+                    if mode != .primary && !spaceItems.isEmpty {
+                        sectionCard(header: "空间") {
+                            ForEach(Array(spaceItems.enumerated()), id: \.element.id) { idx, item in
+                                if idx > 0 { rowDivider }
+                                row(item)
+                            }
+                        }
+                    }
+                    if matches.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
         .scrollContentBackground(.hidden)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
@@ -491,34 +488,15 @@ struct Panel: View {
 }
 
 struct PanelSheetBackground: View {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         if reduceTransparency {
             Rectangle()
-                .fill(scheme == .dark ? Color(red: 0.086, green: 0.118, blue: 0.157) : Color(red: 0.969, green: 0.961, blue: 0.945))
+                .fill(Color(uiColor: .systemGroupedBackground))
         } else {
-            let rim = LinearGradient(
-                colors: scheme == .dark
-                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.30), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.08), .clear]
-                    : [.white.opacity(0.75), .white.opacity(0.22), .clear],
-                startPoint: .top, endPoint: .bottom
-            )
-            ZStack {
-                Rectangle()
-                    .fill(scheme == .dark
-                        ? Color(red: 0.063, green: 0.090, blue: 0.125).opacity(0.34)
-                        : Color(red: 0.220, green: 0.282, blue: 0.361).opacity(0.08))
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 32,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 32,
-                    style: .continuous
-                )
-                .strokeBorder(rim, lineWidth: 0.75)
-            }
+            Rectangle()
+                .fill(.regularMaterial)
         }
     }
 }

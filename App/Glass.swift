@@ -87,7 +87,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
                 startPoint: .top, endPoint: .bottom
             )
             : LinearGradient(
-                colors: [.white.opacity(0.72), .white.opacity(0.18), .black.opacity(0.08)],
+                colors: [.white.opacity(0.72), .white.opacity(0.18), .clear],
                 startPoint: .top, endPoint: .bottom
             )
         content

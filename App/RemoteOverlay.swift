@@ -180,11 +180,16 @@ struct RemoteArcOrbSwitcher: View {
         return filtered + [full]
     }
 
-    private func satelliteOffset(index: Int, total: Int, radius: CGFloat = 122) -> CGSize {
+    private func fanRadius(for total: Int) -> CGFloat {
+        total <= 5 ? 148 : 162
+    }
+
+    private func satelliteOffset(index: Int, total: Int) -> CGSize {
+        let radius = fanRadius(for: total)
         guard total > 1 else { return CGSize(width: -radius, height: 0) }
-        // Spread from left-down (~182 deg) to up (~86 deg) for right-thumb natural reach
-        let startDeg = 180.0
-        let endDeg = 88.0
+        // Spread from 184 deg to 84 deg (100 deg arc) so satellites keep >=16pt independent spacing
+        let startDeg = 184.0
+        let endDeg = 84.0
         let t = Double(index) / Double(max(1, total - 1))
         let rad = (startDeg + (endDeg - startDeg) * t) * .pi / 180.0
         return CGSize(width: CGFloat(cos(rad)) * radius, height: CGFloat(-sin(rad)) * radius)
@@ -197,7 +202,7 @@ struct RemoteArcOrbSwitcher: View {
             let dx = translation.width - off.width
             let dy = translation.height - off.height
             let dist = hypot(dx, dy)
-            if dist < 44 {
+            if dist < 46 {
                 if best == nil || dist < best!.1 {
                     best = (item.slot, dist)
                 }
@@ -206,110 +211,152 @@ struct RemoteArcOrbSwitcher: View {
         return best?.0
     }
 
+    private var expandAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)
+    }
+
+    private var collapseAnimation: Animation? {
+        // Critically damped (dampingFraction = 1.0) eliminates right-side overshoot tail on collapse
+        reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 1.0)
+    }
+
     var body: some View {
         let entries = visibleEntries
-        SLGlassGroup(spacing: 14) {
-            ZStack {
-                if isExpanded {
-                    ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
-                        let off = satelliteOffset(index: idx, total: entries.count)
-                        let selected = hoveredSlot == item.slot || (!dragActive && currentSlot == item.slot)
-                        Button {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.78)) {
-                                isExpanded = false
-                                hoveredSlot = nil
-                            }
-                            onSelectSlot(item.slot)
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                VStack(spacing: 2) {
-                                    Image(systemName: item.symbolName)
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text(item.name)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(selected ? Color.black : (item.online || item.slot == "full_screen" ? Color.white : Color.white.opacity(0.45)))
-                                .frame(width: 48, height: 48)
-                                .background(selected ? Color.white : Color.clear, in: Circle())
-                                .slGlass(in: Circle(), style: .clear, interactive: true)
-                                .slGlassID("sat-" + item.slot, in: orbNS)
+        let arcR = fanRadius(for: entries.count)
+        ZStack {
+            // Subtle curved arc backdrop outside GlassEffectContainer so it never merges with orbs
+            if isExpanded {
+                Circle()
+                    .trim(from: 0.48, to: 0.78)
+                    .stroke(
+                        Color.white.opacity(0.14),
+                        style: StrokeStyle(lineWidth: 58, lineCap: .round)
+                    )
+                    .frame(width: arcR * 2, height: arcR * 2)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
 
-                                if item.activeOutput {
-                                    Circle()
-                                        .fill(Color.green)
-                                        .frame(width: 8, height: 8)
-                                        .overlay(Circle().strokeBorder(.black.opacity(0.35), lineWidth: 1))
-                                        .offset(x: 1, y: -1)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .scaleEffect(selected ? 1.15 : 1.0)
-                        .offset(off)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.35).combined(with: .opacity))
-                        .accessibilityLabel(item.name)
-                    }
-                }
-
-                // Anchor cloud-core liquid orb
+            // Small container spacing prevents adjacent orbs from fusing into a caterpillar blob
+            SLGlassGroup(spacing: 2) {
                 ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white.opacity(isAnyOutputting ? (pulse ? 0.42 : 0.18) : 0.16),
-                                    Color.white.opacity(0.02),
-                                ],
-                                center: .center,
-                                startRadius: 2,
-                                endRadius: 22
-                            )
-                        )
-                        .frame(width: 42, height: 42)
-                    Image(systemName: isExpanded ? "xmark" : "cloud.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 54, height: 54)
-                .slGlass(in: Circle(), style: .clear, interactive: true)
-                .slGlassID("orb-anchor", in: orbNS)
-                .contentShape(Circle())
-                .onTapGesture {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.76)) {
-                        isExpanded.toggle()
-                        hoveredSlot = nil
-                    }
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 6)
-                        .onChanged { val in
-                            if !isExpanded {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.75)) {
-                                    isExpanded = true
+                    if isExpanded {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
+                            let off = satelliteOffset(index: idx, total: entries.count)
+                            let selected = hoveredSlot == item.slot || (!dragActive && currentSlot == item.slot)
+                            Button {
+                                withAnimation(collapseAnimation) {
+                                    isExpanded = false
+                                    hoveredSlot = nil
+                                }
+                                onSelectSlot(item.slot)
+                            } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    VStack(spacing: 2) {
+                                        Image(systemName: item.symbolName)
+                                            .font(.system(size: 14, weight: .semibold))
+                                        Text(item.name)
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(
+                                        selected
+                                            ? Color.black
+                                            : (item.online || item.slot == "full_screen" ? Color.white : Color.white.opacity(0.50))
+                                    )
+                                    .frame(width: 48, height: 48)
+                                    .background(selected ? Color.white.opacity(0.92) : Color.clear, in: Circle())
+                                    .slGlass(in: Circle(), style: .home, interactive: true)
+                                    .slGlassID("sat-" + item.slot, in: orbNS)
+
+                                    if item.activeOutput {
+                                        Circle()
+                                            .fill(Color.green)
+                                            .frame(width: 8, height: 8)
+                                            .offset(x: 1, y: -1)
+                                    }
                                 }
                             }
-                            dragActive = true
-                            let hit = hitTestSlot(translation: val.translation, entries: entries)
-                            if hit != hoveredSlot {
-                                hoveredSlot = hit
-                            }
+                            .buttonStyle(.plain)
+                            .scaleEffect(selected ? 1.12 : 1.0, anchor: .center)
+                            .offset(off)
+                            .zIndex(selected ? 1.5 : 1.0)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .asymmetric(
+                                        insertion: .offset(x: -off.width, y: -off.height)
+                                            .combined(with: .scale(scale: 0.25, anchor: .center))
+                                            .combined(with: .opacity),
+                                        removal: .offset(x: -off.width, y: -off.height)
+                                            .combined(with: .scale(scale: 0.20, anchor: .center))
+                                            .combined(with: .opacity)
+                                    )
+                            )
+                            .accessibilityLabel(item.name)
                         }
-                        .onEnded { val in
-                            let hit = hitTestSlot(translation: val.translation, entries: entries)
-                            dragActive = false
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.78)) {
-                                isExpanded = false
-                                hoveredSlot = nil
-                            }
-                            if let hit {
-                                onSelectSlot(hit)
-                            }
+                    }
+
+                    // Anchor cloud-core liquid orb (always on top so collapsing satellites tuck cleanly behind it)
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [
+                                        Color.white.opacity(isAnyOutputting ? (pulse ? 0.42 : 0.18) : 0.16),
+                                        Color.white.opacity(0.02),
+                                    ],
+                                    center: .center,
+                                    startRadius: 2,
+                                    endRadius: 22
+                                )
+                            )
+                            .frame(width: 42, height: 42)
+                        Image(systemName: isExpanded ? "xmark" : "cloud.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 54, height: 54)
+                    .slGlass(in: Circle(), style: .home, interactive: true)
+                    .slGlassID("orb-anchor", in: orbNS)
+                    .contentShape(Circle())
+                    .zIndex(2)
+                    .onTapGesture {
+                        withAnimation(isExpanded ? collapseAnimation : expandAnimation) {
+                            isExpanded.toggle()
+                            hoveredSlot = nil
                         }
-                )
-                .sensoryFeedback(.selection, trigger: hoveredSlot)
-                .accessibilityLabel("切换 Agent 窗口")
-                .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { val in
+                                if !isExpanded {
+                                    withAnimation(expandAnimation) {
+                                        isExpanded = true
+                                    }
+                                }
+                                dragActive = true
+                                let hit = hitTestSlot(translation: val.translation, entries: entries)
+                                if hit != hoveredSlot {
+                                    hoveredSlot = hit
+                                }
+                            }
+                            .onEnded { val in
+                                let hit = hitTestSlot(translation: val.translation, entries: entries)
+                                dragActive = false
+                                withAnimation(collapseAnimation) {
+                                    isExpanded = false
+                                    hoveredSlot = nil
+                                }
+                                if let hit {
+                                    onSelectSlot(hit)
+                                }
+                            }
+                    )
+                    .sensoryFeedback(.selection, trigger: hoveredSlot)
+                    .accessibilityLabel("切换 Agent 窗口")
+                    .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
+                }
             }
         }
         .onAppear {
@@ -324,19 +371,23 @@ struct RemoteArcOrbSwitcher: View {
 /// Floating native liquid-glass instruction composer & quick-key strip for all 5 Agent slots.
 struct RemoteCommandComposerBar: View {
     let targetName: String
+    var manualOnly: Bool = false
     @Binding var draft: String
     let onSendText: (String, Bool) -> Void
     let onSafeKey: (String) -> Void
     let onScroll: (Int) -> Void
     let onClose: () -> Void
 
-    private let keys: [(label: String, key: String)] = [
-        ("回车 ↵", "enter"),
-        ("Esc", "esc"),
-        ("全选", "select_all"),
-        ("复制", "copy"),
-        ("退格", "backspace"),
-    ]
+    private var keys: [(label: String, key: String)] {
+        let base: [(label: String, key: String)] = [
+            ("回车 ↵", "enter"),
+            ("Esc", "esc"),
+            ("全选", "select_all"),
+            ("复制", "copy"),
+            ("退格", "backspace"),
+        ]
+        return manualOnly ? base.filter { $0.key != "enter" } : base
+    }
 
     var body: some View {
         SLGlassGroup(spacing: 8) {
@@ -407,10 +458,10 @@ struct RemoteCommandComposerBar: View {
                     Button {
                         let text = draft
                         guard !text.isEmpty else { return }
-                        onSendText(text, true)
+                        onSendText(text, !manualOnly)
                         draft = ""
                     } label: {
-                        Image(systemName: "arrow.up")
+                        Image(systemName: manualOnly ? "arrow.down.doc.fill" : "arrow.up")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(.black)
                             .frame(width: 44, height: 44)
@@ -419,7 +470,7 @@ struct RemoteCommandComposerBar: View {
                     .buttonStyle(SoftPress(fade: false))
                     .disabled(draft.isEmpty)
                     .opacity(draft.isEmpty ? 0.45 : 1)
-                    .accessibilityLabel("发送指令并回车")
+                    .accessibilityLabel(manualOnly ? "原样粘贴（不自动回车）" : "发送指令并回车")
 
                     Button(action: onClose) {
                         Image(systemName: "chevron.down")
