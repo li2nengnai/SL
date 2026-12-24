@@ -116,7 +116,15 @@ def check_panel_glass(width: int, height: int, bpp: int, buf: bytearray, label: 
     return card_mean, card_std, gap_mean, gap_std
 
 
+def content_stats(width, height, bpp, buf):
+    # Exclude the status bar and home indicator even on a blank launch screen.
+    return region_stats(width, bpp, buf, (40, 210, width - 40, height - 150), step=8)
+
+
 def self_test():
+    blank = bytearray([255]) * (240 * 600 * 3)
+    blank[:150 * 240 * 3] = bytes(150 * 240 * 3)
+    assert content_stats(240, 600, 3, blank)[1] == 0
     w, h, bpp = 120, 240, 3
     # 1) Textured glass shell + textured glass card -> PASS
     good = bytearray(w * h * bpp)
@@ -158,6 +166,9 @@ def main():
     if "--self-test" in sys.argv:
         self_test()
         return
+    if sys.argv[1] == "--ready":
+        _, std = content_stats(*decode_png(Path(sys.argv[2])))
+        sys.exit(0 if std > 2.0 else 1)
     root = Path(sys.argv[1])
     required = [
         "home.png", "cloud.png", "night.png",
@@ -174,7 +185,7 @@ def main():
         assert p.exists(), f"Missing screenshot: {p}"
         w, h, bpp, buf = decode_png(p)
         assert (w, h) == EXPECTED_SIZE, f"{name}: unexpected size {(w, h)} != {EXPECTED_SIZE}"
-        mean, std = region_stats(w, bpp, buf, (40, 120, w - 40, h - 120), step=8)
+        mean, std = content_stats(w, h, bpp, buf)
         assert std > 2.0, f"{name}: blank or uniform capture (mean={mean:.1f}, std={std:.2f})"
         decoded[name] = (w, h, bpp, buf)
         print(f"OK {name}: {w}x{h} mean={mean:.1f} std={std:.1f}")

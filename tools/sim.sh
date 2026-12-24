@@ -13,7 +13,13 @@ capture() {
   SL_PATH=$1
   SIMCTL_CHILD_SL_CHECK_PATH=$SL_PATH xcrun simctl launch --terminate-running-process "$DEVICE" com.li2nengnai.sl -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
   sleep 4
-  xcrun simctl io "$DEVICE" screenshot "build/checks/$2.png"
+  local shot="build/checks/$2.png"
+  xcrun simctl io "$DEVICE" screenshot "$shot"
+  if [[ -n "$SL_PATH" ]] && ! python3 tools/check_screens.py --ready "$shot"; then
+    echo "$2 content not ready, capturing again"
+    sleep 3
+    xcrun simctl io "$DEVICE" screenshot "$shot"
+  fi
 }
 capture "" home
 sleep 1
