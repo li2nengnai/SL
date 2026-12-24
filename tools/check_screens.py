@@ -165,7 +165,8 @@ def main():
         "panel-options-light.png", "panel-options-dark.png",
         "panel-library-light.png", "panel-library-dark.png",
         "panel-spaces-dark.png",
-        "remote-workbench.png", "remote-orb.png",
+        "remote-workbench.png", "remote-orb.png", "remote-reduced-light.png",
+        "widget-light.png", "widget-dark.png",
     ]
     decoded = {}
     for name in required:
@@ -182,6 +183,12 @@ def main():
     _, _, _, cloud_buf = decoded["cloud.png"]
     mad = region_mad(w, bpp, home_buf, cloud_buf, (60, 700, w - 60, 1850), step=8)
     print(f"Cloud motion MAD (home vs cloud): {mad:.2f}")
+
+    widget_box = (150, 1110, 1030, 1440)
+    light, dark = (region_stats(w, decoded[name][2], decoded[name][3], widget_box)[0]
+                   for name in ("widget-light.png", "widget-dark.png"))
+    assert light - dark > 70, f"Widget appearance did not switch: {light:.1f} vs {dark:.1f}"
+    print(f"Widget light/dark mean: {light:.1f}/{dark:.1f}")
 
     for panel_name, detent in (
         ("panel-options-light.png", "tall"),

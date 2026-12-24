@@ -192,7 +192,7 @@ struct ToolEditor: View {
             } catch { failed = true; return }
         }
         desk.data.save(item)
-        if pinNew { desk.data.addPin(item) }
+        if pinNew { desk.addPin(item) }
         if item.kind == .memo { desk.data.touch(item.id) }
         dismiss()
         didSave?(item)

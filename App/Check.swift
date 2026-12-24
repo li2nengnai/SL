@@ -45,7 +45,20 @@ extension Learning {
         let desk = Space(name:"试验")
         home.spaces.append(desk)
         home.current = desk.id
-        home.addPin(home.tool("/practice")!)
+        let canvas = CGSize(width: 351, height: 500)
+        precondition(home.addPin(home.tool("/practice")!, in: canvas))
+        precondition(!home.canPlace(Pin(id: "move", x: 0.1, y: 0.05), in: canvas))
+        precondition(home.canPlace(Pin(id: "move", x: 0.54, y: 0), in: canvas))
+        precondition(!home.canPlace(Pin(id: "move", x: 0.54, y: 0, size: 2), in: canvas))
+        var full = home
+        for item in Tool.builtins where item.kind == .study && item.id != "/practice" {
+            _ = full.addPin(item, in: canvas)
+        }
+        let before = full.active.pins
+        let extra = Tool(name: "计数", icon: "plus", kind: .counter)
+        full.save(extra)
+        precondition(before.count == 12 && !full.addPin(extra, in: canvas))
+        precondition(full.active.pins == before && full.tool(extra.id) == extra)
         home.touch("/practice")
         let decoded = try JSONDecoder().decode(Library.self,from:JSONEncoder().encode(home))
         precondition(decoded.active.pins.first?.id == "/practice" && decoded.active.recent == ["/practice"])

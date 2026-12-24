@@ -51,6 +51,13 @@ struct Pin: Codable, Identifiable, Equatable {
     var x: Double
     var y: Double
     var size = 1
+
+    func frame(in canvas: CGSize) -> CGRect {
+        let width = min(canvas.width, size == 0 ? 52 : canvas.width * (size == 1 ? 0.46 : 0.92))
+        let height = min(canvas.height, size == 2 ? 124 : 52)
+        return CGRect(x: min(x * canvas.width, canvas.width - width),
+                      y: min(y * canvas.height, canvas.height - height), width: width, height: height)
+    }
 }
 
 struct Space: Codable, Identifiable, Equatable {
@@ -105,22 +112,24 @@ struct Library: Codable {
         }
     }
 
-    mutating func addPin(_ item: Tool) {
-        var pins = active.pins
-        guard !pins.contains(where: { $0.id == item.id }), item.id != current else { return }
+    func canPlace(_ pin: Pin, in canvas: CGSize) -> Bool {
+        let rect = pin.frame(in: canvas)
+        return !active.pins.contains { $0.id != pin.id && rect.intersects($0.frame(in: canvas)) }
+    }
+
+    mutating func addPin(_ item: Tool, in canvas: CGSize) -> Bool {
+        guard item.id != current, !active.pins.contains(where: { $0.id == item.id }) else { return false }
         let wide = [.memo,.photo,.clock,.countdown].contains(item.kind)
-        let size = wide ? 2 : 1
         for row in 0...5 {
             for col in (wide ? [0.0] : [0.0, 0.54]) {
-                let y = Double(row) * 0.16
-                if pins.contains(where: { abs($0.y - y) < ($0.size == 2 || wide ? 0.28 : 0.14) &&
-                    (wide || $0.size == 2 || abs($0.x - col) < 0.46) }) { continue }
-                pins.append(Pin(id: item.id, x: col, y: y, size: size))
-                active.pins = pins
-                return
+                let pin = Pin(id: item.id, x: col, y: Double(row) * 0.16, size: wide ? 2 : 1)
+                if canPlace(pin, in: canvas) {
+                    active.pins.append(pin)
+                    return true
+                }
             }
         }
-        active.pins.append(Pin(id: item.id, x: 0.25, y: 0.45, size: size))
+        return false
     }
 
     mutating func remove(_ id: String) {
@@ -138,6 +147,14 @@ struct Library: Codable {
 @MainActor final class Desk: ObservableObject {
     @Published var data: Library { didSet { persist() } }
     @Published var problem: String?
+    var canvasSize = CGSize.zero
+
+    func addPin(_ item: Tool) {
+        if !data.addPin(item, in: canvasSize) {
+            problem = "桌面没有足够空位，内容已保留在资料库。"
+        }
+    }
+
     static let directory = URL.applicationSupportDirectory.appending(path: "SL", directoryHint: .isDirectory)
     static let file = directory.appending(path: "Spaces.json")
     static func photo(_ id: String) -> URL { directory.appending(path: id + ".jpg") }

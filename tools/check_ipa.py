@@ -31,7 +31,7 @@ with ZipFile(ipa) as bundle:
     }, "IPA must allow app-pinned TLS only for the Tailscale address range"
     assert struct.unpack("<II",data("SL")[:8]) == (0xfeedfacf,0x100000c)
     binary = data("SL")
-    for marker in (b"SL_CHECK_PATH", b"SL_CHECK_SHEET", b"SL_CHECK_REMOTE_DEMO", b"SL_VALIDATE"):
+    for marker in (b"SL_CHECK_PATH", b"SL_CHECK_SHEET", b"SL_CHECK_WIDGET", b"SL_CHECK_REMOTE_DEMO", b"SL_VALIDATE"):
         assert marker not in binary, f"Release IPA must not contain simulator hook {marker!r}"
     assert not any("/dist/" in name or name.endswith((".tsx",".html","index.css")) for name in names)
     assert base+"embedded.mobileprovision" not in names

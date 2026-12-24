@@ -6,7 +6,20 @@ struct SLApp: App {
     @StateObject private var learning = Learning()
     var body: some Scene {
         WindowGroup {
-            Home()
+            Group {
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["SL_CHECK_WIDGET"] == "yes" {
+                    SLAgentQuickWidgetView(date: .now, snapshot: nil)
+                        .frame(width: 320, height: 140)
+                        .padding()
+                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+                } else {
+                    Home()
+                }
+                #else
+                Home()
+                #endif
+            }
                 .environmentObject(desk)
                 .environmentObject(learning)
                 .preferredColorScheme(desk.data.appearance == 0 ? nil : desk.data.appearance == 1 ? .light : .dark)
@@ -39,8 +52,6 @@ struct Home: View {
     @State private var remoteLinkNonce = 0
     @State private var deferredRemoteLink: (slot: String?, pullClipboard: Bool)?
     @State private var panelEditingTool = false
-    @State private var drag: String?
-    @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
     @ScaledMetric private var headerSize = 36.0
 
@@ -56,6 +67,7 @@ struct Home: View {
                     canvas
                     footer
                 }
+                .ignoresSafeArea(.keyboard)
                 .padding(.horizontal, 21)
                 .padding(.top, 12)
                 .padding(.bottom, 12)
@@ -109,7 +121,7 @@ struct Home: View {
         }) {
             RemoteView(initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard, deepLinkNonce: remoteLinkNonce)
         }
-        .fullScreenCover(item: $study) { tool in
+        .fullScreenCover(item: $study, onDismiss: consumeDeferredRemoteLinkIfIdle) { tool in
             StudyView(start: tool.value)
         }
         .onChange(of: panelEditingTool) { _, isEditing in
@@ -117,7 +129,7 @@ struct Home: View {
         }
         .onOpenURL { url in
             if let parsed = SLRemoteDeepLink.parse(url) {
-                if editor != nil || panelEditingTool {
+                if editor != nil || panelEditingTool || study != nil {
                     deferredRemoteLink = parsed
                 } else {
                     openRemoteDeepLink(parsed)
@@ -243,20 +255,17 @@ struct Home: View {
                 }
                 ForEach(active.pins) { pin in
                     if let item = desk.data.tool(pin.id) {
-                        pinView(item, pin: pin, in: size).zIndex(drag == item.id ? 1 : 0)
+                        pinView(item, pin: pin, in: size)
                     }
                 }
             }.id(active.id).transition(.opacity)
+                .onChange(of: size, initial: true) { _, value in desk.canvasSize = value }
         }
     }
 
     private func pinView(_ item: Tool, pin: Pin, in size: CGSize) -> some View {
-        let w = min(size.width, pin.size == 0 ? 52 : pin.size == 1 ? size.width * 0.46 : size.width * 0.92)
-        let h = min(size.height, pin.size == 2 ? 124.0 : 52.0)
-        let x = min(pin.x * size.width, size.width - w)
-        let y = min(pin.y * size.height, size.height - h)
-        let dragging = drag == pin.id
-        let delta = dragging ? translation : .zero
+        let rect = pin.frame(in: size)
+        let w = rect.width, h = rect.height
         return Group {
             if editing {
                 EditingPinCard(
@@ -264,31 +273,29 @@ struct Home: View {
                     pin: pin,
                     width: w,
                     height: h,
-                    dragging: dragging,
                     reduce: reduce,
-                    onDragChanged: { value in
-                        drag = pin.id
-                        translation = value.translation
-                    },
                     onDragEnded: { value in
                         guard let index = active.pins.firstIndex(where: { $0.id == pin.id }) else { return }
-                        var pins = active.pins
-                        var moved = pins.remove(at: index)
-                        moved.x = max(0, min(size.width - w, x + value.translation.width)) / size.width
-                        moved.y = max(0, min(size.height - h, y + value.translation.height)) / size.height
-                        pins.append(moved)
-                        withAnimation(motion) {
-                            desk.data.active.pins = pins
-                            drag = nil
-                            translation = .zero
-                        }
+                        var moved = pin
+                        moved.x = max(0, min(size.width - w, rect.minX + value.translation.width)) / size.width
+                        moved.y = max(0, min(size.height - h, rect.minY + value.translation.height)) / size.height
+                        guard desk.data.canPlace(moved, in: size) else { return }
+                        desk.data.active.pins[index] = moved
                     },
                     onRemove: {
                         withAnimation(motion) { desk.data.active.pins.removeAll { $0.id == pin.id } }
                     },
                     onResize: {
                         if let i = active.pins.firstIndex(where: { $0.id == pin.id }) {
-                            withAnimation(motion) { desk.data.active.pins[i].size = (pin.size + 1) % 3 }
+                            var next = pin
+                            for _ in 0..<2 {
+                                next.size = (next.size + 1) % 3
+                                if desk.data.canPlace(next, in: size) {
+                                    withAnimation(motion) { desk.data.active.pins[i] = next }
+                                    return
+                                }
+                            }
+                            desk.problem = "没有足够空位，请先移动组件。"
                         }
                     }
                 )
@@ -310,28 +317,30 @@ struct Home: View {
                     }
             }
         }
-        .scaleEffect(dragging && !reduce ? 1.04 : 1)
-        .offset(x: x + delta.width, y: y + delta.height)
+        .offset(x: rect.minX, y: rect.minY)
     }
 
     private var footer: some View {
         SLGlassGroup(spacing: 12) {
             VStack(spacing: 14) {
-                if editing {
-                    Text("拖动摆放，右下角切换大小")
-                        .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
-                        .slGlass(in: Capsule(), style: .home)
-                } else if active.resume, let last = active.recent.first, last != main.id,
-                          let item = desk.data.tool(last), item.kind != .space {
-                    Button { launch(item) } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "arrow.uturn.forward")
-                            Text("继续 · " + item.name).lineLimit(1)
-                            Image(systemName: "chevron.right").font(.caption2.bold())
-                        }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
-                            .slGlass(in: Capsule(), style: .home, interactive: true)
-                    }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("resume")
+                ZStack {
+                    if editing {
+                        Text("拖动摆放，右下角切换大小")
+                            .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
+                            .slGlass(in: Capsule(), style: .home)
+                    } else if active.resume, let last = active.recent.first, last != main.id,
+                              let item = desk.data.tool(last), item.kind != .space {
+                        Button { launch(item) } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "arrow.uturn.forward")
+                                Text("继续 · " + item.name).lineLimit(1)
+                                Image(systemName: "chevron.right").font(.caption2.bold())
+                            }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                        }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("resume")
+                    }
                 }
+                .frame(height: 40)
                 HStack(spacing: 12) {
                     Button {
                         if editing { page = .primary }
@@ -364,7 +373,7 @@ struct Home: View {
         withAnimation(motion) { editing = true }
     }
     private func finishEdit() {
-        withAnimation(motion) { editing = false; drag = nil; translation = .zero }
+        withAnimation(motion) { editing = false }
     }
     private func closePanel() {
         withAnimation(motion) { page = nil }
@@ -375,7 +384,7 @@ struct Home: View {
         consumeDeferredRemoteLinkIfIdle()
     }
     private func consumeDeferredRemoteLinkIfIdle() {
-        guard editor == nil, !panelEditingTool, let link = deferredRemoteLink else { return }
+        guard editor == nil, !panelEditingTool, study == nil, let link = deferredRemoteLink else { return }
         deferredRemoteLink = nil
         openRemoteDeepLink(link)
     }
@@ -385,7 +394,6 @@ struct Home: View {
         remoteLinkNonce &+= 1
         if remote { return }
         page = nil
-        study = nil
         graph = false
         remote = true
     }
@@ -438,9 +446,9 @@ private struct EditingPinCard: View {
     let pin: Pin
     let width: CGFloat
     let height: CGFloat
-    let dragging: Bool
+    @GestureState private var translation = CGSize.zero
+    private var dragging: Bool { translation != .zero }
     let reduce: Bool
-    let onDragChanged: (DragGesture.Value) -> Void
     let onDragEnded: (DragGesture.Value) -> Void
     let onRemove: () -> Void
     let onResize: () -> Void
@@ -468,7 +476,7 @@ private struct EditingPinCard: View {
             .accessibilityIdentifier("move-" + item.id)
             .gesture(
                 DragGesture(minimumDistance: 3, coordinateSpace: .global)
-                    .onChanged(onDragChanged)
+                    .updating($translation) { value, offset, _ in offset = value.translation }
                     .onEnded(onDragEnded)
             )
             .rotationEffect(.degrees((!reduce && !dragging) ? (jiggleOn ? baseAngle : -baseAngle) : 0))
@@ -502,6 +510,9 @@ private struct EditingPinCard: View {
                 .offset(x: 15, y: 14)
                 .accessibilityLabel("调整大小")
             }
+            .scaleEffect(dragging && !reduce ? 1.04 : 1)
+            .offset(translation)
+            .zIndex(dragging ? 1 : 0)
             .onAppear { syncJiggle() }
             .onChange(of: dragging) { _, _ in syncJiggle() }
             .onChange(of: reduce) { _, _ in syncJiggle() }

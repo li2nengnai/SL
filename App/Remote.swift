@@ -230,6 +230,9 @@ private struct RemoteSlotDTO: Decodable {
 }
 
 private struct RemotePacket: Decodable {
+    let capabilities: [String]?
+    let req_id: String?
+    let pasted: Bool?
     let type: String
     let ok: Bool?
     let state: String?
@@ -356,7 +359,8 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private enum PasteSource { case draft, phone, computer }
-    private var pendingPaste: (slot: String, source: PasteSource, text: String, sourceText: String, digest: String, started: Date)?
+    private var identifiesPastes = false
+    private var pendingPaste: (id: String, enter: Bool, slot: String, source: PasteSource, text: String, sourceText: String, digest: String, started: Date)?
     @Published private(set) var transitionBanner: String?
     @Published private(set) var actionFeedback: String?
     @Published private(set) var slotSnapshots: [String: UIImage] = [:]
@@ -372,6 +376,7 @@ final class RemoteClient: NSObject, ObservableObject {
     private var feedbackTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var backgroundExpiryTask: Task<Void, Never>?
+    @Published private(set) var inputPaused = false
     private var isInBackground = false
     private var suspendedInBackground = false
     private var resumePingAt: Date?
@@ -537,7 +542,6 @@ final class RemoteClient: NSObject, ObservableObject {
                 list.append((url, label))
             }
         }
-        // 1) Configured Wi-Fi LAN IP first (0 ECS traffic, lowest latency)
         add(rec.lanEp, "局域网直连")
         // 2) Primary paired endpoint (if RFC1918 LAN, keep ahead of WAN; else after LAN)
         if let primaryURL = URL(string: rec.ep), isValidRemoteEndpoint(primaryURL) {
@@ -577,7 +581,9 @@ final class RemoteClient: NSObject, ObservableObject {
             case .scanning, .connecting, .waiting:
                 cancelToDisconnected()
             case .viewOnly, .hostStatus, .requestingControl, .controllable:
+                inputPaused = true
                 rememberResumeWindow()
+                syncLiveActivity()
                 beginBackgroundKeepAliveTask()
             default:
                 break
@@ -635,7 +641,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func rememberResumeWindow() {
-        let target = selectingSlot ?? pendingInitialSlot ?? lockedSlot
+        let target = pendingInitialSlot ?? selectingSlot ?? lockedSlot
         resumeTargetSlot = target == "full_screen" ? nil : target
         cachedBackgroundFrame = target == lockedSlot ? frameImage : nil
         if let frameImage { slotSnapshots[lockedSlot] = frameImage }
@@ -897,7 +903,6 @@ final class RemoteClient: NSObject, ObservableObject {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
                     let now = Date()
                     self.refreshFps(at: now)
-                    // R2 has no request ID. A late reply must not acknowledge a second paste.
                     if let paste = self.pendingPaste, now.timeIntervalSince(paste.started) > 12 {
                         self.recordTerminalError(domain: "SLProtocol", code: "paste_timeout", reason: "未收到粘贴回执，请先核对电脑上的内容再重试。")
                         return
@@ -941,7 +946,6 @@ final class RemoteClient: NSObject, ObservableObject {
         lastInboundAt = Date()
         if !hasReceivedServerResponse {
             hasReceivedServerResponse = true
-            autoReconnectAttempts = 0
             pendingFallbackEndpoints.removeAll()
             initialBudgetTask?.cancel()
             initialBudgetTask = nil
@@ -1006,9 +1010,13 @@ final class RemoteClient: NSObject, ObservableObject {
             guard hasReceivedServerResponse else { return }
             switch stage {
             case .waiting, .hostStatus, .viewOnly:
+                let resuming = resumePingAt != nil
                 if let probe = resumePingAt, pkt.ts != floor(probe.timeIntervalSince1970 * 1000) { return }
                 markValidProtocolResponse(ws, gen: gen)
                 resumePingAt = nil
+                if resuming, let target = pendingInitialSlot, target != lockedSlot {
+                    selectSlot(target)
+                }
                 cachedBackgroundFrame = nil
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
@@ -1076,6 +1084,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 return
             }
             markValidProtocolResponse(ws, gen: gen)
+            identifiesPastes = pkt.capabilities?.contains("paste_req_id") == true
             expectedSid = sid
             expectedVer = ver
             let host = pkt.host ?? expectedHost
@@ -1150,6 +1159,7 @@ final class RemoteClient: NSObject, ObservableObject {
             }
             if let ce = pkt.control_enabled { controlEnabled = ce }
             updateWindowStatus(pkt)
+            if hasDecodedFirstFrame { syncLiveActivity() }
 
         case "window_selected":
             markValidProtocolResponse(ws, gen: gen)
@@ -1204,11 +1214,19 @@ final class RemoteClient: NSObject, ObservableObject {
 
         case "paste_ack":
             guard let paste = pendingPaste else { return }
-            if let slot = pkt.slot, slot != paste.slot { return }
-            if pkt.ok == true, let digest = pkt.sha256, digest.lowercased() != paste.digest { return }
+            if identifiesPastes || pkt.req_id != nil {
+                guard pkt.req_id == paste.id else { return }
+            }
+            if pkt.ok == true {
+                guard pkt.pasted == true, pkt.slot == paste.slot, pkt.sha256?.lowercased() == paste.digest else { return }
+            }
             pendingPaste = nil
             markValidProtocolResponse(ws, gen: gen)
             if pkt.ok == true {
+                if paste.enter && pkt.auto_enter_applied != true {
+                    showActionFeedback("已粘贴，未回车。已保留草稿，请核对电脑，勿重复粘贴。")
+                    return
+                }
                 switch paste.source {
                 case .draft:
                     if drafts[paste.slot]?.utf8.elementsEqual(paste.sourceText.utf8) == true {
@@ -1381,6 +1399,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
+            autoReconnectAttempts = 0
             if selectingSlot == nil { windowWaitStartedAt = nil }
             pendingInitialSlot = nil
             if pendingPullClipboard {
@@ -1389,7 +1408,7 @@ final class RemoteClient: NSObject, ObservableObject {
             }
             isSilentReconnecting = false
             cachedBackgroundFrame = nil
-            let state = controlEnabled ? "可控操作" : "只读查看中"
+            let state = isInputReady ? "可控操作" : "只读查看中"
             diagnostic.stage = "已连接（\(state)）"
             diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
             UIAccessibility.post(notification: .announcement, argument: diagnostic.stage)
@@ -1459,11 +1478,10 @@ final class RemoteClient: NSObject, ObservableObject {
            (pendingSaveRecord != nil || trustedHost != nil), autoReconnectAttempts < 2 {
             autoReconnectAttempts += 1
             let attempt = autoReconnectAttempts
-            let slotToRestore = lockedSlot
-            cachedBackgroundFrame = frameImage ?? cachedBackgroundFrame
+            rememberResumeWindow()
             isSilentReconnecting = true
             clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
-            pendingInitialSlot = slotToRestore
+            pendingInitialSlot = resumeTargetSlot
             showIslandDroplet("网络波动，自动重连中（\(attempt)/2）")
             autoReconnectTask?.cancel()
             autoReconnectTask = Task { [weak self] in
@@ -1608,11 +1626,8 @@ final class RemoteClient: NSObject, ObservableObject {
         if case .viewOnly = stage {
             if let target, target != lockedSlot {
                 pendingPullClipboard = pullClipboard
-                if selectingSlot == nil, hasDecodedFirstFrame, !isInBackground, resumePingAt == nil {
-                    selectSlot(target, narrow: true)
-                } else {
-                    pendingInitialSlot = target
-                }
+                pendingInitialSlot = target
+                selectSlot(target)
             } else if pullClipboard {
                 if selectingSlot == nil, hasDecodedFirstFrame, !isInBackground, resumePingAt == nil {
                     pullClipboardFromComputer()
@@ -1650,7 +1665,13 @@ final class RemoteClient: NSObject, ObservableObject {
         }
         return true
     }
-    var isInputReady: Bool { isViewReady && controlEnabled }
+    var isInputReady: Bool { isViewReady && controlEnabled && !inputPaused }
+
+    func resumeInput() {
+        guard isViewReady, controlEnabled else { return }
+        inputPaused = false
+        syncLiveActivity()
+    }
 
     private func inputVersion() -> Int? {
         guard isViewReady else {
@@ -1659,6 +1680,10 @@ final class RemoteClient: NSObject, ObservableObject {
         }
         guard controlEnabled else {
             showActionFeedback("当前为只读模式，请在电脑端点击「开启操控」")
+            return nil
+        }
+        guard !inputPaused else {
+            showActionFeedback("当前仅观看，请先点「恢复操控」")
             return nil
         }
         return expectedVer
@@ -1702,15 +1727,19 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        let id = UUID().uuidString
+        let enter = autoEnter && !lockedManualOnly
         if sendJSON([
             "type": "paste_text",
+            "req_id": id,
+            "slot": lockedSlot,
             "ver": ver,
             "text": text,
             "sha256": digest,
             "utf8_bytes": utf8Bytes,
-            "auto_enter": autoEnter && !lockedManualOnly,
+            "auto_enter": enter,
         ]) {
-            pendingPaste = (lockedSlot, source, text, sourceText ?? text, digest, Date())
+            pendingPaste = (id, enter, lockedSlot, source, text, sourceText ?? text, digest, Date())
         }
     }
 
@@ -1774,6 +1803,7 @@ final class RemoteClient: NSObject, ObservableObject {
         resumePingAt = nil
         windowWaitStartedAt = nil
         if !preserveCachedFrame {
+            inputPaused = false
             slots = RemoteAgentSlot.defaults
             cachedBackgroundFrame = nil
             lockedSlot = "full_screen"
@@ -1830,7 +1860,9 @@ final class RemoteClient: NSObject, ObservableObject {
         case "window_offline": return "该 Agent 窗口当前未运行。"
         case "payload_too_large": return "剪贴板原文超过 2 MB 上限（已保护不截断）。"
         case "sha256_mismatch": return "原文 SHA-256 校验不一致，已中止粘贴。"
-        case "ver_mismatch": return "窗口状态已切换，请重试操作。"
+        case "no_locked_window": return "请先选择一个窗口再粘贴。"
+        case "changed": return "电脑输入框已有内容，请核对后手动处理。"
+        case "slot_mismatch", "ver_mismatch": return "窗口状态已切换，请重试操作。"
         case "read_only": return "电脑端当前处于只读模式。"
         default: return "连接未完成（\(code)）。"
         }
@@ -1922,6 +1954,11 @@ extension RemoteClient {
         precondition(client.inputVersion() == nil && !client.isInputReady && client.lastInboundAt == beforeProbe)
         client.handleMessage(.string(#"{"type":"pong","ts":2000}"#), ws: ws, gen: 0)
         precondition(client.inputVersion() == 7 && client.isInputReady)
+        client.handleScenePhaseChange(.background)
+        client.handleScenePhaseChange(.active)
+        precondition(client.inputPaused && client.inputVersion() == nil && !client.isInputReady)
+        client.resumeInput()
+        precondition(client.isInputReady && client.inputVersion() == 7)
         client.suspendSocketForBackground()
         precondition(!client.suspendedInBackground)
         client.task = ws
@@ -1932,13 +1969,31 @@ extension RemoteClient {
         precondition(client.pendingPaste != nil && client.commandDraft == "one")
         client.handleMessage(.string(#"{"type":"paste_ack","ok":false,"reason":"focus_mismatch"}"#), ws: ws, gen: 0)
         precondition(client.pendingPaste == nil && client.commandDraft == "one")
+        client.identifiesPastes = true
+        func receipt(_ id: String, _ digest: String, entered: Bool) -> URLSessionWebSocketTask.Message {
+            .string(#"{"type":"paste_ack","ok":true,"req_id":"\#(id)","slot":"full_screen","pasted":true,"sha256":"\#(digest)","auto_enter_applied":\#(entered)}"#)
+        }
         client.sendDraft()
+        let first = client.pendingPaste!
+        client.handleMessage(receipt(first.id, first.digest, entered: false), ws: ws, gen: 0)
+        precondition(client.pendingPaste == nil && client.commandDraft == "one")
+        client.sendDraft()
+        let retry = client.pendingPaste!
+        client.handleMessage(receipt(first.id, first.digest, entered: true), ws: ws, gen: 0)
+        client.handleMessage(.string(#"{"type":"paste_ack","ok":true}"#), ws: ws, gen: 0)
+        precondition(client.pendingPaste?.id == retry.id && client.commandDraft == "one")
         client.commandDraft = "two"
         client.sendDraft()
-        let pasted = URLSessionWebSocketTask.Message.string(#"{"type":"paste_ack","ok":true}"#)
-        client.handleMessage(pasted, ws: ws, gen: 0)
-        precondition(client.commandDraft == "two")
+        client.handleMessage(receipt(retry.id, retry.digest, entered: true), ws: ws, gen: 0)
+        precondition(client.pendingPaste == nil && client.commandDraft == "two")
         client.sendDraft()
+        let last = client.pendingPaste!
+        let pasted = receipt(last.id, last.digest, entered: true)
+        client.frameImage = base
+        client.selectSlot("gemini")
+        client.rememberResumeWindow()
+        precondition(client.resumeTargetSlot == "gemini" && client.cachedBackgroundFrame == nil)
+        client.selectingSlot = nil
         client.resetFrame()
         client.pendingInitialSlot = "gemini"
         client.selectSlot("gemini")
@@ -1974,6 +2029,7 @@ extension RemoteClient {
         client.lockedSlot = "full_screen"
         client.pullClipboardFromComputer()
         precondition(client.pendingPaste == nil)
+        client.identifiesPastes = false
         let rawClip = "标记A"
         let rawSha = SHA256.hash(data: Data(rawClip.utf8)).map { String(format: "%02x", $0) }.joined()
         client.handleMessage(.string(#"{"type":"clipboard_sync","ok":true,"text":"\#(rawClip)","sha256":"\#(rawSha)"}"#), ws: ws, gen: 0)
@@ -1984,10 +2040,12 @@ extension RemoteClient {
         precondition(client.pendingPaste?.digest == prefixedSha && client.pendingPaste?.text == prefixed)
         client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"sha256":"\#(rawSha)"}"#), ws: ws, gen: 0)
         precondition(client.pendingPaste != nil && client.clipboardPayload != nil)
-        client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"sha256":"\#(prefixedSha)"}"#), ws: ws, gen: 0)
+        client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"slot":"full_screen","pasted":true,"sha256":"\#(prefixedSha)"}"#), ws: ws, gen: 0)
         precondition(client.pendingPaste == nil && client.clipboardPayload == nil)
+        client.hasDecodedFirstFrame = false
         client.applyDeepLink(slot: "dsh", pullClipboard: true)
         precondition(client.selectingSlot == "dsh" && client.pendingPullClipboard)
+        client.hasDecodedFirstFrame = true
         client.handleMessage(.string(#"{"type":"window_selected","slot":"dsh","ok":false,"reason":"window_not_found"}"#), ws: ws, gen: 0)
         precondition(client.selectingSlot == nil && !client.pendingPullClipboard && client.pendingPaste == nil)
         // #10: 5-orb and 6-orb >= 16pt net clearance, screen bounds, deadzone cancel, mirrored endpoints
@@ -2002,7 +2060,7 @@ extension RemoteClient {
                 }
                 for i in 0..<(offs.count - 1) {
                     let chord = hypot(offs[i + 1].width - offs[i].width, offs[i + 1].height - offs[i].height)
-                    precondition(chord - RemoteArcOrbSwitcher.orbDiameter >= 16.0)
+                    precondition(chord - RemoteArcOrbSwitcher.orbDiameter - 1 >= 16.0)
                 }
                 for off in offs {
                     let cx = anchorX + off.width
@@ -2036,6 +2094,13 @@ extension RemoteClient {
         precondition(client.currentFps > 0)
         client.refreshFps(at: now.addingTimeInterval(2.1))
         precondition(client.currentFps == 0)
+        client.hasReceivedServerResponse = false
+        client.autoReconnectAttempts = 2
+        client.markValidProtocolResponse(ws, gen: 0)
+        precondition(client.autoReconnectAttempts == 2)
+        client.hasDecodedFirstFrame = false
+        client.applyDecodedFrame(image: base, fullSize: size, hqStill: false, seq: 10, ws: ws, gen: 0)
+        precondition(client.autoReconnectAttempts == 0)
         client.cancelToDisconnected()
         ws.cancel()
     }
@@ -2308,7 +2373,7 @@ struct RemoteView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     } header: {
-                        Text("局域网 IP（在家 Wi-Fi 优先 · 0 流量）")
+                        Text("局域网地址（需电脑端已监听）")
                     }
                     Section {
                         TextField("例如 香港 ECS 公网 IP 或域名", text: $wanAddressInput)
@@ -2316,7 +2381,7 @@ struct RemoteView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     } header: {
-                        Text("外网中转地址（5G / 外出自动切换）")
+                        Text("外网中转地址（可选）")
                     } footer: {
                         Text("均自动补全 wss://<地址>:47831/ws，并复用当前电脑固定指纹（fp）强校验。")
                     }
@@ -2393,7 +2458,7 @@ struct RemoteView: View {
             accent: viewOnlyAccent,
             title: host != nil ? host!.host : "配对我的电脑",
             subtitle: host != nil
-                ? "\(lastStr)\(routeSummary)\n在家优先局域网直连（0 流量），外出自动切换香港 ECS 外网通道。\(errNote)"
+                ? "\(lastStr)\(routeSummary)\n按配置依次尝试连接。局域网直连需要电脑端监听对应地址。\(errNote)"
                 : "在家时在电脑端开启「配对这台手机」并扫码批准一次，外出即可一键连接。",
             actionTitle: host != nil ? "连接我的电脑" : "配对电脑",
             isPrimaryAction: true,
@@ -2780,6 +2845,11 @@ struct RemoteView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 6) {
+                    if client.inputPaused && client.controlEnabled && client.isViewReady {
+                        Button("恢复操控") { client.resumeInput() }
+                            .frame(minHeight: 44)
+                            .buttonStyle(.borderedProminent)
+                    }
                     if showComposer {
                         RemoteCommandComposerBar(
                             manualOnly: client.lockedManualOnly,

@@ -17,6 +17,7 @@ struct Panel: View {
     @State private var confirmRemove = false
     @State private var reorder = false
     @State private var primaryList = false
+    @State private var allStudyTools = false
     @State private var dragOffset: CGFloat = 0
 
     private var active: Space { desk.data.active }
@@ -126,7 +127,7 @@ struct Panel: View {
             .presentationCornerRadius(32)
             .presentationDragIndicator(.visible)
         }
-        .onChange(of: newItem != nil) { _, active in
+        .onChange(of: newItem != nil || showName) { _, active in
             editingTool = active
         }
         .onDisappear { editingTool = false }
@@ -264,7 +265,7 @@ struct Panel: View {
         ScrollView {
             SLGlassGroup(spacing: 14) {
                 VStack(spacing: 18) {
-                    glassCard(header: active.name) {
+                    glassCard(header: active.name, footer: "长按云海空白处可布置桌面。长按组件可编辑内容或设为主按钮。") {
                         Button(action: edit) {
                             Label("布置桌面", systemImage: "rectangle.3.group")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -309,18 +310,6 @@ struct Panel: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-
-                        if desk.data.spaces.count > 1 {
-                            rowDivider
-                            Button(role: .destructive) { confirmRemove = true } label: {
-                                Text("删除这个空间")
-                                    .foregroundStyle(.red)
-                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
 
                     glassCard(footer: "开启系统的「减弱动态效果」后，云海保持静止。") {
@@ -363,7 +352,7 @@ struct Panel: View {
                         }
                     }
 
-                    glassCard(footer: "在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") {
+                    glassCard {
                         Button { choose(desk.data.tool("/import-export")!) } label: {
                             Label("学习备份", systemImage: "archivebox")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -383,6 +372,18 @@ struct Panel: View {
                         .frame(minHeight: 48)
                         .padding(.horizontal, 16)
                     }
+                    if desk.data.spaces.count > 1 {
+                        glassCard {
+                            Button(role: .destructive) { confirmRemove = true } label: {
+                                Text("删除这个空间")
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
@@ -394,7 +395,8 @@ struct Panel: View {
     }
 
     private var catalog: some View {
-        ScrollView {
+        let matches = results
+        return ScrollView {
             SLGlassGroup(spacing: 14) {
                 VStack(spacing: 18) {
                     HStack(spacing: 8) {
@@ -462,13 +464,13 @@ struct Panel: View {
 
                 if mode == .recent {
                     glassCard(header: active.name) {
-                        if results.isEmpty {
+                        if matches.isEmpty {
                             Text("这里会保留最近打开的内容。")
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                                 .padding(.horizontal, 16)
                         } else {
-                            ForEach(Array(results.enumerated()), id: \.element.id) { idx, item in
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { idx, item in
                                 if idx > 0 { rowDivider }
                                 row(item)
                             }
@@ -498,7 +500,6 @@ struct Panel: View {
                         }
                     }
                 } else {
-                    let matches = results
                     let personal = matches.filter { $0.kind != .study && $0.kind != .space }
                     let studyItems = matches.filter { $0.kind == .study }
                     let spaceItems = matches.filter { $0.kind == .space }
@@ -513,9 +514,20 @@ struct Panel: View {
                     }
                     if !studyItems.isEmpty {
                         glassCard(header: "学习") {
-                            ForEach(Array(studyItems.enumerated()), id: \.element.id) { idx, item in
+                            let visible = query.isEmpty && !allStudyTools ? Array(studyItems.prefix(2)) : studyItems
+                            ForEach(Array(visible.enumerated()), id: \.element.id) { idx, item in
                                 if idx > 0 { rowDivider }
                                 row(item)
+                            }
+                            if query.isEmpty && studyItems.count > 2 {
+                                rowDivider
+                                Button { allStudyTools.toggle() } label: {
+                                    Label(allStudyTools ? "收起学习工具" : "全部学习工具", systemImage: allStudyTools ? "chevron.up" : "chevron.down")
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -551,7 +563,7 @@ struct Panel: View {
                     desk.data.active.primary = item.id
                     close()
                 case .add:
-                    if !pinned { desk.data.addPin(item) }
+                    if !pinned { desk.addPin(item) }
                     close()
                 default:
                     choose(item)
@@ -583,7 +595,7 @@ struct Panel: View {
             } else {
                 Button {
                     if pinned { desk.data.active.pins.removeAll { $0.id == item.id } }
-                    else { desk.data.addPin(item) }
+                    else { desk.addPin(item) }
                 } label: {
                     Image(systemName: pinned ? "checkmark.circle.fill" : "plus.circle")
                         .font(.title3)

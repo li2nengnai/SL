@@ -97,7 +97,12 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        if reduceTransparency {
+        #if DEBUG && targetEnvironment(simulator)
+        let opaque = reduceTransparency || ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] == "reduced"
+        #else
+        let opaque = reduceTransparency
+        #endif
+        if opaque {
             content
                 .background(opaqueFill, in: shape)
                 .overlay(shape.strokeBorder(opaqueStroke, lineWidth: 1))

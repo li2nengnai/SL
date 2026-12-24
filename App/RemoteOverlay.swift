@@ -228,8 +228,8 @@ struct RemoteArcOrbSwitcher: View {
     }
 
     static func fanRadius(for total: Int, containerWidth: CGFloat) -> CGFloat {
-        // Guaranteed >=16pt net clearance (chord >= 60pt for 44pt orbs) without dropping below anchor centerline
-        let base: CGFloat = total <= 5 ? 160 : 190
+        // Guaranteed >=16pt net clearance (chord >= 61pt for a 46pt selection beside a 44pt orb) without dropping below anchor centerline
+        let base: CGFloat = total <= 5 ? 161 : 192
         let anchorInset: CGFloat = 18 + anchorDiameter / 2 // 45pt
         let edgeSafe: CGFloat = 14 + orbDiameter / 2       // 36pt
         let maxReach = max(96, containerWidth - anchorInset - edgeSafe)

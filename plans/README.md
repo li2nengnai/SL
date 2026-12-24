@@ -6,6 +6,10 @@
 
 ---
 
+## 派单前核对（Build 49，05b82e0）
+
+以下 Build 37 为历史快照。运行 51644391435 已验证 14 张模拟器截图、协议自检和 UI 测试。现有原生玻璃面板、单输入框、滑切和定格、活动过期、后台解码与 SLF2 画布均应增量验收。Windows 端已使用 GDI、OpenCV 与双监听。回环和 Tailscale 双绑不覆盖 WLAN。公网 ATS 根因需真机错误证据。签名、App Group、实体机切网和实际呈现帧率仍待验证。六批工单按 WORK-ORDERS.md 末尾矩阵安排。
+
 ## 一、Build 37 现状基线与关键代码实证发现
 
 在起草本轮规划前，已完整核查 iOS 端（`App/`、`Shared/`、`SLWidget/`、`Tests/`、`tools/`、`project.yml`）及本机桌面伴随端（`sl_companion.py`、`control_core.py`、`C:\ProgramData\SLCompanion\frp/`），确认以下 **7 个关键事实与真实缺口**，它们直接决定了下一阶段各批次的优先级：
@@ -31,7 +35,7 @@
 | 05 | [60fps 串流体验](05-60fps-streaming-experience.md) | 现网瓶颈剖析、Stage 1 SLF2 提速、Stage 2 WGC+硬编+VideoToolbox 60fps 管线、温控与打点 | `WO-10` ~ `WO-12` |
 | 06 | [四端联动一期](06-four-end-linkage-phase1.md) | 四主力 Agent 态势聚合、跨槽 SHA-256 原文接力、统一动态流与桌面双向同步 | `WO-13` ~ `WO-14` |
 | 07 | [香港中转异网体验](07-hk-relay-cross-network.md) | ECS 上线清单一览、ATS 与证书合规升级、Happy Eyeballs 竞速拨号、切网热迁与诊断 | `WO-15` ~ `WO-16` |
-| WO | [分批派活工单总表](WORK-ORDERS.md) | Batch 0–7 共 16 张可执行工单（目标 / 范围 / 文件 / 验收 / 并行矩阵 / 风险） | 全部 `WO-01` ~ `WO-16` |
+| WO | [分批派活工单总表](WORK-ORDERS.md) | Batch 0–5 共 16 张可执行工单（目标 / 范围 / 文件 / 验收 / 并行矩阵 / 风险） | 全部 `WO-01` ~ `WO-16` |
 
 ---
 
