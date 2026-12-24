@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import ImageIO
 import CryptoKit
 import Security
 
@@ -739,7 +740,11 @@ final class RemoteClient: NSObject, ObservableObject {
             case .success(let message):
                 Task { @MainActor in
                     guard self.connectionGeneration == gen, self.task === ws else { return }
-                    self.handleMessage(message, ws: ws, gen: gen)
+                    if case .data(let data) = message, data.starts(with: "SLF2".utf8) {
+                        await self.handleBinaryFrame(data, ws: ws, gen: gen)
+                    } else {
+                        self.handleMessage(message, ws: ws, gen: gen)
+                    }
                     if self.connectionGeneration == gen, self.task === ws {
                         self.startReceiveLoop(ws, gen: gen)
                     }
@@ -794,10 +799,6 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
-        if case .data(let bin) = message, bin.count >= 28, bin.prefix(4) == Data("SLF2".utf8) {
-            handleBinaryFrame(bin, ws: ws, gen: gen)
-            return
-        }
         let rawData: Data?
         switch message {
         case .string(let s): rawData = s.data(using: .utf8)
@@ -1053,10 +1054,8 @@ final class RemoteClient: NSObject, ObservableObject {
             guard let seq = pkt.seq, seq > frameSeq else { return }
             guard let b64 = pkt.data, let imgData = Data(base64Encoded: b64),
                   let image = UIImage(data: imgData),
-                  image.size.width > 0, image.size.height > 0 else { return }
-            let fw = CGFloat(pkt.w ?? Int(image.size.width))
-            let fh = CGFloat(pkt.h ?? Int(image.size.height))
-            applyDecodedFrame(image: image, fullSize: CGSize(width: fw, height: fh), rect: nil, isFull: true, hqStill: pkt.hq ?? false, seq: seq, ws: ws, gen: gen)
+                  let decoded = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return }
+            applyDecodedFrame(image: decoded, fullSize: image.size, hqStill: pkt.hq ?? false, seq: seq, ws: ws, gen: gen)
 
         case "stopped":
             guard let reason = pkt.reason, !reason.isEmpty else { return }
@@ -1077,7 +1076,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func handleBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) {
+    private func handleBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) async {
         guard case .viewOnly = stage, data.count >= 28 else { return }
         func u16(_ off: Int) -> Int { (Int(data[off]) << 8) | Int(data[off + 1]) }
         func u32(_ off: Int) -> Int { (Int(data[off]) << 24) | (Int(data[off + 1]) << 16) | (Int(data[off + 2]) << 8) | Int(data[off + 3]) }
@@ -1101,50 +1100,56 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         guard seq > frameSeq else { return }
-        let jpegData = data.subdata(in: (24 + sidLen)..<data.count)
-        guard let image = UIImage(data: jpegData), image.size.width > 0, image.size.height > 0 else { return }
-        let isFull = (flags & 1) != 0
-        let hqStill = (flags & 2) != 0
-        let rect = isFull ? nil : CGRect(x: x, y: y, width: tw, height: th)
-        applyDecodedFrame(
-            image: image,
-            fullSize: CGSize(width: max(1, fullW), height: max(1, fullH)),
-            rect: rect,
-            isFull: isFull,
-            hqStill: hqStill,
-            seq: seq,
-            ws: ws,
-            gen: gen
-        )
+        let fullSize = CGSize(width: fullW, height: fullH)
+        let rect = flags & 1 == 0 ? CGRect(x: x, y: y, width: tw, height: th) : nil
+        let base = frameSize == fullSize ? frameImage : nil
+        // Await one decode before receiving the next delta. Never queue a backlog of decoded screens.
+        let image = await Task.detached(priority: .userInitiated) {
+            Self.renderFrame(data.subdata(in: (24 + sidLen)..<data.count), size: fullSize, rect: rect, base: base)
+        }.value
+        guard connectionGeneration == gen, task === ws else { return }
+        guard let image else {
+            recordTerminalError(domain: "SLDisplay", code: "invalid_frame", reason: "画面尺寸或增量帧无效，请重连。")
+            return
+        }
+        applyDecodedFrame(image: image, fullSize: fullSize, hqStill: flags & 2 != 0, seq: seq, ws: ws, gen: gen)
+    }
+
+    nonisolated private static func renderFrame(_ bytes: Data, size: CGSize, rect: CGRect?, base: UIImage?) -> UIImage? {
+        guard size.width > 0, size.height > 0, size.width <= 8192, size.height <= 8192,
+              size.width * size.height <= 16_777_216 else { return nil }
+        let bounds = CGRect(origin: .zero, size: size)
+        if let rect {
+            guard base != nil, !rect.isEmpty, bounds.contains(rect) else { return nil }
+        }
+        let expected = rect?.size ?? size
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, width == Int(expected.width),
+              let height = info[kCGImagePropertyPixelHeight] as? Int, height == Int(expected.height),
+              let decoded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else { return nil }
+        let image = UIImage(cgImage: decoded)
+        guard let rect, let base else { return image }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            base.draw(in: bounds)
+            image.draw(in: rect)
+        }
     }
 
     private func applyDecodedFrame(
         image: UIImage,
         fullSize: CGSize,
-        rect: CGRect?,
-        isFull: Bool,
         hqStill: Bool,
         seq: Int,
         ws: URLSessionWebSocketTask,
         gen: UInt64
     ) {
         markValidProtocolResponse(ws, gen: gen)
-        if isHighQualityStill && hqStill && isFull && fullSize.width < frameSize.width {
-            frameSeq = seq
-            sendFrameAck(seq: seq, ws: ws)
-            return
-        }
-        if isFull || frameImage == nil || rect == nil {
-            frameImage = image
-        } else if let prev = frameImage, let r = rect {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            let renderer = UIGraphicsImageRenderer(size: fullSize, format: format)
-            frameImage = renderer.image { _ in
-                prev.draw(in: CGRect(origin: .zero, size: fullSize))
-                image.draw(in: r)
-            }
-        }
+        frameImage = image
         frameSize = fullSize
         frameSeq = seq
         isHighQualityStill = hqStill
@@ -1169,16 +1174,13 @@ final class RemoteClient: NSObject, ObservableObject {
             let rttTxt = rttMs.map { "\($0)ms" } ?? "已连接"
             LiveActivityManager.shared.update(hostName: expectedHost, phase: .viewing, connectionState: "只读查看中", taskProgress: 1.0, statusDetail: rttTxt)
         }
-        sendFrameAck(seq: seq, ws: ws)
+        sendFrameAck(seq: seq)
     }
 
-    private func sendFrameAck(seq: Int, ws: URLSessionWebSocketTask) {
-        let ack: [String: Any] = rttMs != nil
-            ? ["type": "frame_ack", "seq": seq, "rtt_ms": rttMs!]
-            : ["type": "frame_ack", "seq": seq]
-        if let d = try? JSONSerialization.data(withJSONObject: ack), let s = String(data: d, encoding: .utf8) {
-            ws.send(.string(s)) { _ in }
-        }
+    private func sendFrameAck(seq: Int) {
+        var ack: [String: Any] = ["type": "frame_ack", "seq": seq]
+        if let rttMs { ack["rtt_ms"] = rttMs }
+        sendJSON(ack)
     }
 
     private func recordTerminalError(domain: String, code: String, reason: String) {
@@ -1521,6 +1523,18 @@ extension RemoteClient {
         precondition(orderedCandidates(for: host).map { $0.url.absoluteString } == [lan, wan, primary])
         host.lanEp = primary
         precondition(orderedCandidates(for: host).map { $0.url.absoluteString } == [primary, wan])
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 8, height: 8)
+        let base = UIGraphicsImageRenderer(size: size, format: format).image { _ in }
+        let tile = CGRect(x: 4, y: 4, width: 4, height: 4)
+        let bytes = UIGraphicsImageRenderer(size: tile.size, format: format).jpegData(withCompressionQuality: 1) { _ in }
+        precondition(renderFrame(bytes, size: tile.size, rect: nil, base: nil)?.size == tile.size)
+        precondition(renderFrame(bytes, size: size, rect: tile, base: base)?.size == size)
+        precondition(renderFrame(bytes, size: size, rect: tile, base: nil) == nil)
+        precondition(renderFrame(bytes, size: size, rect: tile.offsetBy(dx: 1, dy: 0), base: base) == nil)
+        precondition(renderFrame(bytes, size: size, rect: nil, base: nil) == nil)
+        precondition(renderFrame(bytes, size: CGSize(width: 65535, height: 65535), rect: nil, base: nil) == nil)
         let client = RemoteClient()
         let ws = URLSession.shared.webSocketTask(with: URL(string: primary)!)
         client.stage = .connecting(host: "test")
