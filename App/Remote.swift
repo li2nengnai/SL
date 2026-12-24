@@ -285,6 +285,14 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var lockedManualOnly: Bool = false
     @Published private(set) var controlEnabled: Bool = false
     @Published private(set) var clipboardPayload: RemoteClipboardPayload?
+    @Published private var drafts: [String: String] = [:]
+    var commandDraft: String {
+        get { drafts[lockedSlot] ?? "" }
+        set { drafts[lockedSlot] = newValue }
+    }
+
+    private enum PasteSource { case draft, phone, computer }
+    private var pendingPaste: (slot: String, source: PasteSource, text: String, digest: String, started: Date)?
     @Published private(set) var transitionBanner: String?
     @Published private(set) var actionFeedback: String?
     @Published private(set) var slotSnapshots: [String: UIImage] = [:]
@@ -303,7 +311,7 @@ final class RemoteClient: NSObject, ObservableObject {
     private var isInBackground = false
     private var suspendedInBackground = false
     private var resumePingAt: Date?
-    private var selectionStartedAt: Date?
+    private var windowWaitStartedAt: Date?
     private var resumeTargetSlot: String?
     private var selectingSlot: String?
     private var pendingFallbackEndpoints: [(url: URL, label: String)] = []
@@ -359,6 +367,9 @@ final class RemoteClient: NSObject, ObservableObject {
 
     func beginPairScan() {
         clearFrameAndSocket()
+        drafts.removeAll()
+        pendingInitialSlot = nil
+        pendingPullClipboard = false
         pendingFallbackEndpoints.removeAll()
         hasTerminalError = false
         needsRepair = false
@@ -491,11 +502,7 @@ final class RemoteClient: NSObject, ObservableObject {
             case .scanning, .connecting, .waiting:
                 cancelToDisconnected()
             case .viewOnly, .hostStatus, .requestingControl, .controllable:
-                if let img = frameImage {
-                    cachedBackgroundFrame = img
-                    slotSnapshots[lockedSlot] = img
-                }
-                resumeTargetSlot = selectingSlot ?? (lockedSlot != "full_screen" ? lockedSlot : nil)
+                rememberResumeWindow()
                 beginBackgroundKeepAliveTask()
             default:
                 break
@@ -552,13 +559,17 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    private func rememberResumeWindow() {
+        let target = selectingSlot ?? pendingInitialSlot ?? lockedSlot
+        resumeTargetSlot = target == "full_screen" ? nil : target
+        cachedBackgroundFrame = target == lockedSlot ? frameImage : nil
+        if let frameImage { slotSnapshots[lockedSlot] = frameImage }
+    }
+
     private func suspendSocketForBackground() {
         guard isInBackground, !suspendedInBackground, task != nil else { return }
         endBackgroundKeepAliveTask()
-        if let img = frameImage {
-            cachedBackgroundFrame = img
-        }
-        resumeTargetSlot = selectingSlot ?? (lockedSlot != "full_screen" ? lockedSlot : nil)
+        rememberResumeWindow()
         suspendedInBackground = true
         clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
     }
@@ -574,6 +585,7 @@ final class RemoteClient: NSObject, ObservableObject {
             hasTerminalError = false
             diagnostic = RemoteDiagnostic()
             cancelToDisconnected()
+            drafts.removeAll()
             trustedHost = nil
             pendingSaveRecord = nil
             Self.cachedPendingSaveRecord = nil
@@ -767,10 +779,12 @@ final class RemoteClient: NSObject, ObservableObject {
                 switch self.stage {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
                     let now = Date()
-                    if let started = self.selectionStartedAt, now.timeIntervalSince(started) > 12 {
-                        self.recordTerminalError(domain: "SLProtocol", code: "selection_timeout", reason: "电脑未确认目标窗口，请重新连接。")
+                    // R2 has no request ID. A late reply must not acknowledge a second paste.
+                    if let paste = self.pendingPaste, now.timeIntervalSince(paste.started) > 12 {
+                        self.recordTerminalError(domain: "SLProtocol", code: "paste_timeout", reason: "未收到粘贴回执，请先核对电脑上的内容再重试。")
                         return
                     }
+                    if self.failIfWindowTimedOut(at: now) { return }
                     if now.timeIntervalSince(self.resumePingAt ?? self.lastInboundAt) > 12.0 {
                         self.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "与电脑端失去心跳，已安全断开。")
                         return
@@ -793,6 +807,16 @@ final class RemoteClient: NSObject, ObservableObject {
                 ticks += 1
             }
         }
+    }
+
+    private func failIfWindowTimedOut(at now: Date) -> Bool {
+        guard let start = windowWaitStartedAt, now.timeIntervalSince(start) > 12 else { return false }
+        if selectingSlot != nil {
+            recordTerminalError(domain: "SLProtocol", code: "selection_timeout", reason: "电脑未确认目标窗口，请重新连接。")
+        } else {
+            recordTerminalError(domain: "SLDisplay", code: "first_frame_timeout", reason: "未收到目标窗口首帧，请重新连接。")
+        }
+        return true
     }
 
     private func markValidProtocolResponse(_ ws: URLSessionWebSocketTask, gen: UInt64) {
@@ -828,9 +852,8 @@ final class RemoteClient: NSObject, ObservableObject {
             guard hasReceivedServerResponse else { return }
             switch stage {
             case .waiting, .hostStatus, .viewOnly:
+                if let probe = resumePingAt, pkt.ts != floor(probe.timeIntervalSince1970 * 1000) { return }
                 markValidProtocolResponse(ws, gen: gen)
-                if let sentTs = pkt.ts, let probe = resumePingAt,
-                   sentTs < floor(probe.timeIntervalSince1970 * 1000) { return }
                 resumePingAt = nil
                 cachedBackgroundFrame = nil
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
@@ -944,18 +967,14 @@ final class RemoteClient: NSObject, ObservableObject {
                 UIAccessibility.post(notification: .announcement, argument: label)
             } else {
                 diagnostic.stage = "等待首帧"
+                windowWaitStartedAt = Date()
                 controlEnabled = pkt.control_enabled ?? false
                 updateWindow(slot: pkt.locked_slot ?? "full_screen", manualOnly: pkt.manual_only)
                 stage = .viewOnly(host: host, code: code)
                 requestWindowList()
-                if let targetSlot = pendingInitialSlot, !targetSlot.isEmpty {
-                    pendingInitialSlot = nil
+                if let targetSlot = pendingInitialSlot, targetSlot != lockedSlot {
                     resumeTargetSlot = targetSlot
                     selectSlot(targetSlot, narrow: true)
-                }
-                if pendingPullClipboard {
-                    pendingPullClipboard = false
-                    pullClipboard()
                 }
             }
 
@@ -973,43 +992,41 @@ final class RemoteClient: NSObject, ObservableObject {
                     )
                 }
             }
-            updateWindow(slot: pkt.locked_slot ?? lockedSlot, manualOnly: pkt.manual_only)
             if let ce = pkt.control_enabled { controlEnabled = ce }
+            updateWindowStatus(pkt)
 
         case "window_selected":
             markValidProtocolResponse(ws, gen: gen)
-            let requested = selectingSlot
+            guard let newSlot = selectingSlot else {
+                recordTerminalError(domain: "SLProtocol", code: "window_changed", reason: "目标窗口已失效，请重新连接。")
+                return
+            }
+            let confirmedSlot = pkt.slot ?? pkt.locked_slot
+            if let confirmedSlot, confirmedSlot != newSlot { return }
             selectingSlot = nil
-            selectionStartedAt = nil
             if pkt.ok == true {
-                if let ver = pkt.ver, ver > 0, ver != expectedVer {
-                    resetFrame()
-                    expectedVer = ver
+                guard confirmedSlot != nil, let ver = pkt.ver, ver > 0 else {
+                    recordTerminalError(domain: "SLProtocol", code: "invalid_selection", reason: "无法确认目标窗口，请重新连接。")
+                    return
                 }
+                windowWaitStartedAt = Date()
+                expectedVer = ver
                 let prevName = slotDisplayName(lockedSlot)
-                let newSlot = pkt.slot ?? requested ?? lockedSlot
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
                 showIslandDroplet("\(prevName) → \(newName)")
-                LiveActivityManager.shared.update(
-                    hostName: expectedHost,
-                    phase: .viewing,
-                    connectionState: controlEnabled ? "可控操作" : "只读查看中",
-                    agentName: newName,
-                    taskProgress: 1.0,
-                    statusDetail: rttMs.map { "\($0)ms" } ?? "在线",
-                    slotId: newSlot,
-                    onlineCount: slots.filter(\.online).count
-                )
+            } else if !hasDecodedFirstFrame || pkt.slot == nil {
+                recordTerminalError(domain: "SLProtocol", code: "select_failed", reason: Self.mapReason(pkt.reason ?? "select_failed"))
             } else {
+                windowWaitStartedAt = nil
                 showActionFeedback(Self.mapReason(pkt.reason ?? "select_failed"))
             }
 
         case "control_mode":
             markValidProtocolResponse(ws, gen: gen)
             if let ce = pkt.control_enabled { controlEnabled = ce }
-            updateWindow(slot: pkt.locked_slot ?? lockedSlot, manualOnly: pkt.manual_only)
             showActionFeedback(controlEnabled ? "电脑端已开启受控模式" : "电脑端已切回只读模式")
+            updateWindowStatus(pkt)
 
         case "clipboard_sync":
             markValidProtocolResponse(ws, gen: gen)
@@ -1024,10 +1041,25 @@ final class RemoteClient: NSObject, ObservableObject {
             }
 
         case "paste_ack":
+            guard let paste = pendingPaste else { return }
+            if let slot = pkt.slot, slot != paste.slot { return }
+            if pkt.ok == true, let digest = pkt.sha256, digest.lowercased() != paste.digest { return }
+            pendingPaste = nil
             markValidProtocolResponse(ws, gen: gen)
             if pkt.ok == true {
-                clipboardPayload = nil
-                showActionFeedback(lockedManualOnly ? "已原样粘贴到 Gemini（未自动回车）" : "已原样粘贴（SHA-256 校验通过）")
+                switch paste.source {
+                case .draft:
+                    if drafts[paste.slot]?.utf8.elementsEqual(paste.text.utf8) == true {
+                        drafts[paste.slot] = nil
+                    }
+                case .computer:
+                    if clipboardPayload?.text.utf8.elementsEqual(paste.text.utf8) == true {
+                        clipboardPayload = nil
+                    }
+                case .phone:
+                    break
+                }
+                showActionFeedback("已粘贴到 \(slotDisplayName(paste.slot))" + (pkt.auto_enter_applied == true ? "并回车" : ""))
             } else {
                 showActionFeedback(Self.mapReason(pkt.reason ?? "paste_failed"))
             }
@@ -1170,6 +1202,11 @@ final class RemoteClient: NSObject, ObservableObject {
         gen: UInt64
     ) {
         markValidProtocolResponse(ws, gen: gen)
+        // A new socket can stream the desktop before acknowledging the requested window.
+        if let target = pendingInitialSlot, target != lockedSlot || selectingSlot != nil {
+            sendFrameAck(seq: seq)
+            return
+        }
         frameImage = image
         frameSize = fullSize
         frameSeq = seq
@@ -1185,6 +1222,12 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
+            if selectingSlot == nil { windowWaitStartedAt = nil }
+            pendingInitialSlot = nil
+            if pendingPullClipboard {
+                pendingPullClipboard = false
+                pullClipboard()
+            }
             isSilentReconnecting = false
             cachedBackgroundFrame = nil
             let state = controlEnabled ? "可控操作" : "只读查看中"
@@ -1299,6 +1342,16 @@ final class RemoteClient: NSObject, ObservableObject {
         sendJSON(["type": "window_list_req"])
     }
 
+    private func updateWindowStatus(_ packet: RemotePacket) {
+        if let slot = packet.locked_slot, slot != lockedSlot {
+            if selectingSlot == nil {
+                recordTerminalError(domain: "SLProtocol", code: "window_changed", reason: "目标窗口已变化，请重新连接。")
+            }
+            return
+        }
+        updateWindow(slot: lockedSlot, manualOnly: packet.manual_only)
+    }
+
     private func updateWindow(slot: String, manualOnly: Bool?) {
         if slot != lockedSlot {
             resetFrame()
@@ -1309,9 +1362,10 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func selectSlot(_ slot: String, narrow: Bool = true) {
-        guard case .viewOnly = stage, selectingSlot == nil, !isInBackground, resumePingAt == nil else { return }
+        guard case .viewOnly = stage, slot != lockedSlot, selectingSlot == nil,
+              hasDecodedFirstFrame || slot == pendingInitialSlot, !isInBackground, resumePingAt == nil else { return }
         selectingSlot = slot
-        selectionStartedAt = Date()
+        windowWaitStartedAt = Date()
         if let img = frameImage {
             slotSnapshots[lockedSlot] = img
         }
@@ -1340,7 +1394,9 @@ final class RemoteClient: NSObject, ObservableObject {
         sendJSON(body)
     }
 
-    func pullClipboard() {
+    private func pullClipboard() {
+        guard case .viewOnly = stage, hasDecodedFirstFrame, selectingSlot == nil,
+              !isInBackground, resumePingAt == nil else { return }
         sendJSON(["type": "clipboard_pull"])
     }
 
@@ -1358,28 +1414,37 @@ final class RemoteClient: NSObject, ObservableObject {
 
     func pasteCondensedClipboard(autoEnter: Bool = false) {
         guard let clip = clipboardPayload else { return }
-        sendInstruction(clip.text, autoEnter: autoEnter, expectedDigest: clip.sha256)
+        sendInstruction(clip.text, source: .computer, autoEnter: autoEnter, expectedDigest: clip.sha256)
     }
 
-    @discardableResult
-    func sendInstruction(_ text: String, autoEnter: Bool = true, expectedDigest: String? = nil) -> Bool {
-        guard !text.isEmpty, let ver = inputVersion() else { return false }
+    func sendDraft(autoEnter: Bool = true) {
+        sendInstruction(commandDraft, source: .draft, autoEnter: autoEnter)
+    }
+
+    private func sendInstruction(_ text: String, source: PasteSource, autoEnter: Bool, expectedDigest: String? = nil) {
+        guard !text.isEmpty, let ver = inputVersion() else { return }
+        guard pendingPaste == nil else {
+            showActionFeedback("请等待上一条粘贴回执")
+            return
+        }
         guard text.utf8.count <= 2 * 1024 * 1024 else {
             showActionFeedback(Self.mapReason("payload_too_large"))
-            return false
+            return
         }
         let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
         if let expectedDigest, digest != expectedDigest.lowercased() {
             showActionFeedback("本地原文校验失败，已中止粘贴")
-            return false
+            return
         }
-        return sendJSON([
+        if sendJSON([
             "type": "paste_text",
             "ver": ver,
             "text": text,
             "sha256": digest,
             "auto_enter": autoEnter && !lockedManualOnly,
-        ])
+        ]) {
+            pendingPaste = (lockedSlot, source, text, digest, Date())
+        }
     }
 
     func pasteOneTapClipboard() {
@@ -1388,7 +1453,7 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         if let localText = UIPasteboard.general.string, !localText.isEmpty {
-            sendInstruction(localText, autoEnter: false)
+            sendInstruction(localText, source: .phone, autoEnter: false)
             return
         }
         pullClipboard()
@@ -1450,8 +1515,9 @@ final class RemoteClient: NSObject, ObservableObject {
         resetFrame()
         rttMs = nil
         selectingSlot = nil
+        pendingPaste = nil
         resumePingAt = nil
-        selectionStartedAt = nil
+        windowWaitStartedAt = nil
         if !preserveCachedFrame {
             slots = RemoteAgentSlot.defaults
             cachedBackgroundFrame = nil
@@ -1580,24 +1646,56 @@ extension RemoteClient {
         precondition(!client.controlEnabled && !client.hasReceivedServerResponse)
         client.handleMessage(.string(#"{"type":"welcome","trusted":true,"sid":"test","ver":1,"state":"view_only"}"#), ws: ws, gen: 0)
         precondition(client.diagnostic.errorCode == "invalid_welcome")
+        client.hasTerminalError = false
         client.stage = .viewOnly(host: "test", code: "")
         client.expectedVer = 7
         client.controlEnabled = true
         client.hasDecodedFirstFrame = true
         precondition(client.inputVersion() == 7)
         client.hasReceivedServerResponse = true
-        client.resumePingAt = Date()
+        client.resumePingAt = Date(timeIntervalSince1970: 2)
+        let beforeProbe = client.lastInboundAt
         client.handleMessage(.string(#"{"type":"pong","ts":1}"#), ws: ws, gen: 0)
         precondition(client.inputVersion() == nil)
         client.handleMessage(.string(#"{"type":"pong"}"#), ws: ws, gen: 0)
+        precondition(client.inputVersion() == nil)
+        client.handleMessage(.string(#"{"type":"pong","ts":2001}"#), ws: ws, gen: 0)
+        precondition(client.inputVersion() == nil && client.lastInboundAt == beforeProbe)
+        client.handleMessage(.string(#"{"type":"pong","ts":2000}"#), ws: ws, gen: 0)
         precondition(client.inputVersion() == 7)
         client.suspendSocketForBackground()
         precondition(!client.suspendedInBackground)
-        client.selectingSlot = "gemini"
-        precondition(client.inputVersion() == nil)
-        client.selectingSlot = nil
-        client.updateWindow(slot: "gemini", manualOnly: false)
+        client.task = ws
+        client.commandDraft = "one"
+        client.sendDraft()
+        precondition(client.pendingPaste != nil && client.commandDraft == "one")
+        client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"sha256":"wrong"}"#), ws: ws, gen: 0)
+        precondition(client.pendingPaste != nil && client.commandDraft == "one")
+        client.handleMessage(.string(#"{"type":"paste_ack","ok":false,"reason":"focus_mismatch"}"#), ws: ws, gen: 0)
+        precondition(client.pendingPaste == nil && client.commandDraft == "one")
+        client.sendDraft()
+        client.commandDraft = "two"
+        client.sendDraft()
+        let pasted = URLSessionWebSocketTask.Message.string(#"{"type":"paste_ack","ok":true}"#)
+        client.handleMessage(pasted, ws: ws, gen: 0)
+        precondition(client.commandDraft == "two")
+        client.sendDraft()
+        client.resetFrame()
+        client.pendingInitialSlot = "gemini"
+        client.selectSlot("gemini")
+        client.applyDecodedFrame(image: base, fullSize: size, hqStill: false, seq: 1, ws: ws, gen: 0)
+        precondition(client.frameImage == nil && !client.hasDecodedFirstFrame)
+        client.handleMessage(.string(#"{"type":"window_selected","slot":"codex","ok":true,"ver":8}"#), ws: ws, gen: 0)
+        precondition(client.selectingSlot == "gemini" && client.inputVersion() == nil)
+        client.handleMessage(.string(#"{"type":"window_selected","slot":"gemini","ok":true,"ver":9,"manual_only":false}"#), ws: ws, gen: 0)
         precondition(client.lockedManualOnly && !client.hasDecodedFirstFrame && client.inputVersion() == nil)
+        precondition(client.commandDraft.isEmpty)
+        client.commandDraft = "gemini draft"
+        client.handleMessage(pasted, ws: ws, gen: 0)
+        precondition(client.commandDraft == "gemini draft" && client.drafts["full_screen"] == nil)
+        client.handleMessage(.string(#"{"type":"pong"}"#), ws: ws, gen: 0)
+        precondition(client.failIfWindowTimedOut(at: Date().addingTimeInterval(13)))
+        precondition(client.diagnostic.errorCode == "first_frame_timeout" && client.task == nil)
         client.updateWindow(slot: "codex", manualOnly: false)
         precondition(!client.lockedManualOnly)
         client.slotSnapshots["codex"] = base
@@ -1691,7 +1789,6 @@ struct RemoteView: View {
     @State private var swipeDragX: CGFloat = 0
     @State private var swipeNeighborSlot: String?
     @State private var showComposer = false
-    @State private var commandDraft = ""
     @State private var lastScrollDragY: CGFloat = 0
     @State private var showDualAddressSheet = false
     @State private var lanAddressInput = ""
@@ -2272,10 +2369,8 @@ struct RemoteView: View {
                         RemoteCommandComposerBar(
                             targetName: client.slotDisplayName(client.lockedSlot),
                             manualOnly: client.lockedManualOnly,
-                            draft: $commandDraft,
-                            onSendText: { txt, autoEnter in
-                                client.sendInstruction(txt, autoEnter: autoEnter)
-                            },
+                            draft: $client.commandDraft,
+                            onSendText: client.sendDraft(autoEnter:),
                             onSafeKey: { key in
                                 client.sendPointer(action: "key", key: key)
                             },
@@ -2327,7 +2422,7 @@ struct RemoteView: View {
                                     client.lockedManualOnly
                                         ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
                                         : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…",
-                                    text: $commandDraft,
+                                    text: $client.commandDraft,
                                     axis: .vertical
                                 )
                                 .lineLimit(1...3)
@@ -2335,27 +2430,21 @@ struct RemoteView: View {
                                 .foregroundStyle(.white)
                                 .tint(.white)
                                 .submitLabel(client.lockedManualOnly ? .done : .send)
-                                .onSubmit {
-                                    let txt = commandDraft
-                                    guard !txt.isEmpty else { return }
-                                    if client.sendInstruction(txt) { commandDraft = "" }
-                                }
+                                .onSubmit { client.sendDraft() }
                                 .padding(.leading, 12)
                                 .padding(.vertical, 10)
 
                                 Button {
-                                    let txt = commandDraft
-                                    guard !txt.isEmpty else { return }
-                                    if client.sendInstruction(txt) { commandDraft = "" }
+                                    client.sendDraft()
                                 } label: {
                                     Image(systemName: client.lockedManualOnly ? "arrow.down.doc.fill" : "arrow.up")
                                         .font(.caption.weight(.bold))
-                                        .foregroundStyle(commandDraft.isEmpty ? .white.opacity(0.45) : .black)
+                                        .foregroundStyle(client.commandDraft.isEmpty ? .white.opacity(0.45) : .black)
                                         .frame(width: 34, height: 34)
-                                        .background(commandDraft.isEmpty ? Color.white.opacity(0.14) : Color.white, in: Circle())
+                                        .background(client.commandDraft.isEmpty ? Color.white.opacity(0.14) : Color.white, in: Circle())
                                 }
                                 .buttonStyle(SoftPress(fade: false))
-                                .disabled(commandDraft.isEmpty)
+                                .disabled(client.commandDraft.isEmpty)
                                 .padding(.trailing, 5)
                                 .padding(.bottom, 5)
                                 .accessibilityLabel(client.lockedManualOnly ? "原样粘贴到输入框（不自动回车）" : "发送并回车")

@@ -373,7 +373,7 @@ struct RemoteCommandComposerBar: View {
     let targetName: String
     var manualOnly: Bool = false
     @Binding var draft: String
-    let onSendText: (String, Bool) -> Bool
+    let onSendText: (Bool) -> Void
     let onSafeKey: (String) -> Void
     let onScroll: (Int) -> Void
     let onClose: () -> Void
@@ -439,9 +439,7 @@ struct RemoteCommandComposerBar: View {
                         .slGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), style: .clear)
 
                     Button {
-                        let text = draft
-                        guard !text.isEmpty else { return }
-                        if onSendText(text, false) { draft = "" }
+                        onSendText(false)
                     } label: {
                         Text("粘贴")
                             .font(.caption.weight(.semibold))
@@ -455,9 +453,7 @@ struct RemoteCommandComposerBar: View {
                     .opacity(draft.isEmpty ? 0.45 : 1)
 
                     Button {
-                        let text = draft
-                        guard !text.isEmpty else { return }
-                        if onSendText(text, !manualOnly) { draft = "" }
+                        onSendText(!manualOnly)
                     } label: {
                         Image(systemName: manualOnly ? "arrow.down.doc.fill" : "arrow.up")
                             .font(.subheadline.weight(.bold))
