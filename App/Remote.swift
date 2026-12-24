@@ -292,7 +292,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private enum PasteSource { case draft, phone, computer }
-    private var pendingPaste: (slot: String, source: PasteSource, text: String, digest: String, started: Date)?
+    private var pendingPaste: (slot: String, source: PasteSource, text: String, sourceText: String, digest: String, started: Date)?
     @Published private(set) var transitionBanner: String?
     @Published private(set) var actionFeedback: String?
     @Published private(set) var slotSnapshots: [String: UIImage] = [:]
@@ -1015,10 +1015,15 @@ final class RemoteClient: NSObject, ObservableObject {
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
                 showIslandDroplet("\(prevName) → \(newName)")
+                if let queued = pendingInitialSlot, queued != lockedSlot {
+                    selectSlot(queued, narrow: true)
+                }
             } else if !hasDecodedFirstFrame || pkt.slot == nil {
                 recordTerminalError(domain: "SLProtocol", code: "select_failed", reason: Self.mapReason(pkt.reason ?? "select_failed"))
             } else {
                 windowWaitStartedAt = nil
+                pendingPullClipboard = false
+                if pendingInitialSlot == newSlot { pendingInitialSlot = nil }
                 showActionFeedback(Self.mapReason(pkt.reason ?? "select_failed"))
             }
 
@@ -1035,7 +1040,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 let chars = pkt.char_count ?? text.count
                 let preview = pkt.preview ?? String(text.prefix(48))
                 clipboardPayload = RemoteClipboardPayload(text: text, sha256: sha, utf8Bytes: bytes, charCount: chars, preview: preview)
-                showActionFeedback("已拉取原文 \(chars) 字（SHA-256 就绪）")
+                showActionFeedback("已取回电脑剪贴板 \(chars) 字（SHA-256 就绪）")
             } else if let reason = pkt.reason {
                 showActionFeedback(Self.mapReason(reason))
             }
@@ -1049,11 +1054,11 @@ final class RemoteClient: NSObject, ObservableObject {
             if pkt.ok == true {
                 switch paste.source {
                 case .draft:
-                    if drafts[paste.slot]?.utf8.elementsEqual(paste.text.utf8) == true {
+                    if drafts[paste.slot]?.utf8.elementsEqual(paste.sourceText.utf8) == true {
                         drafts[paste.slot] = nil
                     }
                 case .computer:
-                    if clipboardPayload?.text.utf8.elementsEqual(paste.text.utf8) == true {
+                    if clipboardPayload?.text.utf8.elementsEqual(paste.sourceText.utf8) == true {
                         clipboardPayload = nil
                     }
                 case .phone:
@@ -1226,7 +1231,7 @@ final class RemoteClient: NSObject, ObservableObject {
             pendingInitialSlot = nil
             if pendingPullClipboard {
                 pendingPullClipboard = false
-                pullClipboard()
+                pullClipboardFromComputer()
             }
             isSilentReconnecting = false
             cachedBackgroundFrame = nil
@@ -1394,10 +1399,44 @@ final class RemoteClient: NSObject, ObservableObject {
         sendJSON(body)
     }
 
-    private func pullClipboard() {
+    func applyDeepLink(slot: String?, pullClipboard: Bool) {
+        let clean = slot?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let target = (clean?.isEmpty == false) ? clean : nil
+        if case .viewOnly = stage {
+            if let target, target != lockedSlot {
+                pendingPullClipboard = pullClipboard
+                if selectingSlot == nil, hasDecodedFirstFrame, !isInBackground, resumePingAt == nil {
+                    selectSlot(target, narrow: true)
+                } else {
+                    pendingInitialSlot = target
+                }
+            } else if pullClipboard {
+                if selectingSlot == nil, hasDecodedFirstFrame, !isInBackground, resumePingAt == nil {
+                    pullClipboardFromComputer()
+                } else {
+                    pendingPullClipboard = true
+                }
+            }
+            return
+        }
+        pendingInitialSlot = target
+        pendingPullClipboard = pullClipboard
+        if target != nil, pendingSaveRecord == nil, trustedHost != nil, case .disconnected = stage {
+            connectTrustedHost()
+        }
+    }
+
+    func pullClipboardFromComputer() {
         guard case .viewOnly = stage, hasDecodedFirstFrame, selectingSlot == nil,
-              !isInBackground, resumePingAt == nil else { return }
+              !isInBackground, resumePingAt == nil else {
+            showActionFeedback("请等待目标窗口画面就绪")
+            return
+        }
         sendJSON(["type": "clipboard_pull"])
+    }
+
+    func clearComputerClipboard() {
+        clipboardPayload = nil
     }
 
     private func inputVersion() -> Int? {
@@ -1412,51 +1451,54 @@ final class RemoteClient: NSObject, ObservableObject {
         return expectedVer
     }
 
-    func pasteCondensedClipboard(autoEnter: Bool = false) {
-        guard let clip = clipboardPayload else { return }
-        sendInstruction(clip.text, source: .computer, autoEnter: autoEnter, expectedDigest: clip.sha256)
+    func pasteComputerClipboard(prefix: String = "", autoEnter: Bool = false) {
+        guard let clip = clipboardPayload else {
+            showActionFeedback("尚未取回电脑剪贴板")
+            return
+        }
+        let clipDigest = SHA256.hash(data: Data(clip.text.utf8)).map { String(format: "%02x", $0) }.joined()
+        guard clipDigest == clip.sha256.lowercased() else {
+            showActionFeedback("电脑剪贴板校验失败，已中止粘贴")
+            return
+        }
+        let finalText = prefix.isEmpty ? clip.text : (prefix + clip.text)
+        sendInstruction(finalText, source: .computer, autoEnter: autoEnter, sourceText: clip.text)
+    }
+
+    func pastePhoneClipboard(autoEnter: Bool = false) {
+        guard let localText = UIPasteboard.general.string, !localText.isEmpty else {
+            showActionFeedback("手机剪贴板为空")
+            return
+        }
+        sendInstruction(localText, source: .phone, autoEnter: autoEnter)
     }
 
     func sendDraft(autoEnter: Bool = true) {
         sendInstruction(commandDraft, source: .draft, autoEnter: autoEnter)
     }
 
-    private func sendInstruction(_ text: String, source: PasteSource, autoEnter: Bool, expectedDigest: String? = nil) {
+    private func sendInstruction(_ text: String, source: PasteSource, autoEnter: Bool, sourceText: String? = nil) {
         guard !text.isEmpty, let ver = inputVersion() else { return }
         guard pendingPaste == nil else {
             showActionFeedback("请等待上一条粘贴回执")
             return
         }
-        guard text.utf8.count <= 2 * 1024 * 1024 else {
+        let utf8Bytes = text.utf8.count
+        guard utf8Bytes <= 2 * 1024 * 1024 else {
             showActionFeedback(Self.mapReason("payload_too_large"))
             return
         }
         let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-        if let expectedDigest, digest != expectedDigest.lowercased() {
-            showActionFeedback("本地原文校验失败，已中止粘贴")
-            return
-        }
         if sendJSON([
             "type": "paste_text",
             "ver": ver,
             "text": text,
             "sha256": digest,
+            "utf8_bytes": utf8Bytes,
             "auto_enter": autoEnter && !lockedManualOnly,
         ]) {
-            pendingPaste = (lockedSlot, source, text, digest, Date())
+            pendingPaste = (lockedSlot, source, text, sourceText ?? text, digest, Date())
         }
-    }
-
-    func pasteOneTapClipboard() {
-        if clipboardPayload != nil {
-            pasteCondensedClipboard(autoEnter: false)
-            return
-        }
-        if let localText = UIPasteboard.general.string, !localText.isEmpty {
-            sendInstruction(localText, source: .phone, autoEnter: false)
-            return
-        }
-        pullClipboard()
     }
 
     @discardableResult
@@ -1706,6 +1748,32 @@ extension RemoteClient {
         client.pendingInitialSlot = "gemini"
         client.cancelToDisconnected()
         precondition(client.pendingInitialSlot == nil && !client.pendingPullClipboard && !client.controlEnabled)
+        // #07: Already-open remote deep link, separated pull vs paste, prefix SHA-256 recomputation
+        client.stage = .viewOnly(host: "test", code: "")
+        client.task = ws
+        client.expectedVer = 11
+        client.controlEnabled = true
+        client.hasDecodedFirstFrame = true
+        client.lockedSlot = "full_screen"
+        client.pullClipboardFromComputer()
+        precondition(client.pendingPaste == nil)
+        let rawClip = "标记A"
+        let rawSha = SHA256.hash(data: Data(rawClip.utf8)).map { String(format: "%02x", $0) }.joined()
+        client.handleMessage(.string(#"{"type":"clipboard_sync","ok":true,"text":"\#(rawClip)","sha256":"\#(rawSha)"}"#), ws: ws, gen: 0)
+        precondition(client.clipboardPayload?.text == rawClip)
+        let prefixed = "前置：" + rawClip
+        let prefixedSha = SHA256.hash(data: Data(prefixed.utf8)).map { String(format: "%02x", $0) }.joined()
+        client.pasteComputerClipboard(prefix: "前置：", autoEnter: false)
+        precondition(client.pendingPaste?.digest == prefixedSha && client.pendingPaste?.text == prefixed)
+        client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"sha256":"\#(rawSha)"}"#), ws: ws, gen: 0)
+        precondition(client.pendingPaste != nil && client.clipboardPayload != nil)
+        client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"sha256":"\#(prefixedSha)"}"#), ws: ws, gen: 0)
+        precondition(client.pendingPaste == nil && client.clipboardPayload == nil)
+        client.applyDeepLink(slot: "dsh", pullClipboard: true)
+        precondition(client.selectingSlot == "dsh" && client.pendingPullClipboard)
+        client.handleMessage(.string(#"{"type":"window_selected","slot":"dsh","ok":false,"reason":"window_not_found"}"#), ws: ws, gen: 0)
+        precondition(client.selectingSlot == nil && !client.pendingPullClipboard && client.pendingPaste == nil)
+        client.cancelToDisconnected()
         ws.cancel()
     }
 }
@@ -1766,10 +1834,12 @@ private extension Data {
 struct RemoteView: View {
     let initialSlot: String?
     let autoPullClipboard: Bool
+    let deepLinkNonce: Int
 
-    init(initialSlot: String? = nil, autoPullClipboard: Bool = false) {
+    init(initialSlot: String? = nil, autoPullClipboard: Bool = false, deepLinkNonce: Int = 0) {
         self.initialSlot = initialSlot
         self.autoPullClipboard = autoPullClipboard
+        self.deepLinkNonce = deepLinkNonce
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -1898,11 +1968,10 @@ struct RemoteView: View {
             client.handleScenePhaseChange(phase)
         }
         .onAppear {
-            client.pendingInitialSlot = initialSlot
-            client.pendingPullClipboard = autoPullClipboard
-            if initialSlot != nil, client.pendingSaveRecord == nil, client.trustedHost != nil, case .disconnected = client.stage {
-                client.connectTrustedHost()
-            }
+            client.applyDeepLink(slot: initialSlot, pullClipboard: autoPullClipboard)
+        }
+        .onChange(of: deepLinkNonce) { _, _ in
+            client.applyDeepLink(slot: initialSlot, pullClipboard: autoPullClipboard)
         }
         .onDisappear { client.cancelToDisconnected() }
         .alert("忘记这台电脑？", isPresented: $confirmForget) {
@@ -2389,31 +2458,51 @@ struct RemoteView: View {
                     // Minimal native Liquid Glass input capsule + left One-Tap Clipboard droplet
                     SLGlassGroup(spacing: 8) {
                         HStack(alignment: .bottom, spacing: 8) {
-                            // Left droplet: One-tap clipboard paste (iPhone clipboard -> PC paste_text, or queued PC payload)
+                            // Left control: explicit separated Pull (from PC) vs Paste (PC or Phone clipboard)
                             if let clip = client.clipboardPayload {
                                 Button {
-                                    client.pasteCondensedClipboard(autoEnter: false)
+                                    client.pasteComputerClipboard(autoEnter: false)
                                 } label: {
                                     HStack(spacing: 4) {
                                         Image(systemName: "doc.on.clipboard.fill").font(.caption.weight(.semibold))
-                                        Text("\(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
+                                        Text("电脑 \(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
                                     }
                                     .foregroundStyle(.black)
                                     .padding(.horizontal, 11).frame(minWidth: 44, minHeight: 44)
                                     .background(Color.white, in: Capsule())
                                 }
                                 .buttonStyle(SoftPress(fade: false))
-                                .accessibilityLabel("一键原样粘贴剪贴板原文")
+                                .contextMenu {
+                                    Button("粘贴电脑剪贴板", systemImage: "doc.on.clipboard.fill") {
+                                        client.pasteComputerClipboard(autoEnter: false)
+                                    }
+                                    Button("重新从电脑取回", systemImage: "arrow.down.doc") {
+                                        client.pullClipboardFromComputer()
+                                    }
+                                    Button("粘贴手机剪贴板", systemImage: "iphone.and.arrow.forward") {
+                                        client.pastePhoneClipboard(autoEnter: false)
+                                    }
+                                    Button("清除缓存", systemImage: "trash", role: .destructive) {
+                                        client.clearComputerClipboard()
+                                    }
+                                }
+                                .accessibilityLabel("粘贴电脑剪贴板（\(clip.charCount)字）")
                             } else {
-                                Button { client.pasteOneTapClipboard() } label: {
+                                Menu {
+                                    Button("从电脑取回剪贴板", systemImage: "arrow.down.doc") {
+                                        client.pullClipboardFromComputer()
+                                    }
+                                    Button("粘贴手机剪贴板", systemImage: "doc.on.clipboard") {
+                                        client.pastePhoneClipboard(autoEnter: false)
+                                    }
+                                } label: {
                                     Image(systemName: "doc.on.clipboard")
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(.white)
                                         .frame(width: 44, height: 44)
                                         .slGlass(in: Circle(), style: .home, interactive: true)
                                 }
-                                .buttonStyle(SoftPress(fade: false))
-                                .accessibilityLabel("一键粘贴剪贴板")
+                                .accessibilityLabel("剪贴板取回与粘贴")
                             }
 
                             // Center native iOS local-rendered Liquid Glass input capsule

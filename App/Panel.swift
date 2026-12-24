@@ -7,6 +7,7 @@ struct Panel: View {
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
+    @Binding var editingTool: Bool
     @State private var query = ""
     @State private var newItem: Tool?
     @State private var rename = ""
@@ -60,6 +61,10 @@ struct Panel: View {
                 }
             }.presentationDragIndicator(.visible)
         }
+        .onChange(of: newItem != nil) { _, active in
+            editingTool = active
+        }
+        .onDisappear { editingTool = false }
         .alert(create ? "新建空间" : "空间名称", isPresented: $showName) {
             TextField("名称", text: $rename)
             Button("取消", role:.cancel) {}

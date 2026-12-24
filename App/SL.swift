@@ -35,6 +35,9 @@ struct Home: View {
     @State private var remote = false
     @State private var remoteTargetSlot: String?
     @State private var remotePullClipboard = false
+    @State private var remoteLinkNonce = 0
+    @State private var deferredRemoteLink: (slot: String?, pullClipboard: Bool)?
+    @State private var panelEditingTool = false
     @State private var drag: String?
     @State private var translation = CGSize.zero
     @State private var layoutBeforeEdit: Space?
@@ -66,13 +69,13 @@ struct Home: View {
             }, edit: {
                 page = nil
                 beginEdit()
-            })
+            }, editingTool: $panelEditingTool)
             .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.fraction(0.84), .large])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(32)
             .presentationBackground { PanelSheetBackground() }
         }
-        .sheet(item: $editor) { item in
+        .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $graph) { GraphLab() }
@@ -80,20 +83,21 @@ struct Home: View {
             remoteTargetSlot = nil
             remotePullClipboard = false
         }) {
-            RemoteView(initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard)
+            RemoteView(initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard, deepLinkNonce: remoteLinkNonce)
         }
         .fullScreenCover(item: $study) { tool in
             StudyView(start: tool.value)
         }
+        .onChange(of: panelEditingTool) { _, isEditing in
+            if !isEditing { consumeDeferredRemoteLinkIfIdle() }
+        }
         .onOpenURL { url in
             if let parsed = SLRemoteDeepLink.parse(url) {
-                page = nil
-                editor = nil
-                study = nil
-                graph = false
-                remoteTargetSlot = parsed.slot
-                remotePullClipboard = parsed.pullClipboard
-                remote = true
+                if editor != nil || panelEditingTool {
+                    deferredRemoteLink = parsed
+                } else {
+                    openRemoteDeepLink(parsed)
+                }
             }
         }
         .onAppear {
@@ -329,7 +333,23 @@ struct Home: View {
         withAnimation(motion) { editing = false; drag = nil; translation = .zero }
     }
     private func afterPanel() {
-        if let item = pending { pending = nil; launch(item) }
+        if let item = pending { pending = nil; launch(item); return }
+        consumeDeferredRemoteLinkIfIdle()
+    }
+    private func consumeDeferredRemoteLinkIfIdle() {
+        guard editor == nil, !panelEditingTool, let link = deferredRemoteLink else { return }
+        deferredRemoteLink = nil
+        openRemoteDeepLink(link)
+    }
+    private func openRemoteDeepLink(_ parsed: (slot: String?, pullClipboard: Bool)) {
+        remoteTargetSlot = parsed.slot
+        remotePullClipboard = parsed.pullClipboard
+        remoteLinkNonce &+= 1
+        if remote { return }
+        page = nil
+        study = nil
+        graph = false
+        remote = true
     }
     private func launch(_ item: Tool) {
         switch item.kind {
