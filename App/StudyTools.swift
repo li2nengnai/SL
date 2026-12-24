@@ -136,6 +136,7 @@ struct Schools: View {
         List {
             Section {
                 Toggle("仅看收藏",isOn:$targets)
+                    .tint(Color(uiColor: .systemGreen))
             } footer: {
                 Text("内置院校、学费与分数线为参考样本。报考请以当年官方公告为准。")
             }

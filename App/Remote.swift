@@ -1969,6 +1969,7 @@ extension RemoteClient {
                 for off in offs {
                     let cx = anchorX + off.width
                     precondition(cx - RemoteArcOrbSwitcher.orbDiameter / 2 >= 14 && cx + RemoteArcOrbSwitcher.orbDiameter / 2 <= 393 - 14)
+                    precondition(off.height <= 1.0)
                 }
                 precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: CGSize(width: 10, height: -10), entries: entries, containerWidth: 393, mirrored: mirrored) == nil)
                 precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: offs.first!, entries: entries, containerWidth: 393, mirrored: mirrored) == entries.first?.slot)
@@ -2517,14 +2518,16 @@ struct RemoteView: View {
 
     private func workbenchView(host: String) -> some View {
         GeometryReader { proxy in
-            let container = proxy.size
+            let outerWidth = proxy.size.width
             let imgSize = client.frameSize == .zero ? ((client.frameImage ?? client.cachedBackgroundFrame)?.size ?? CGSize(width: 1280, height: 720)) : client.frameSize
-            let swipeProgress = min(1.0, abs(swipeDragX) / max(120, container.width * 0.45))
+            let swipeProgress = min(1.0, abs(swipeDragX) / max(120, outerWidth * 0.45))
             let canvasScale: CGFloat = reduceMotion ? 1.0 : (1.0 - 0.06 * swipeProgress)
             let canvasCorner: CGFloat = reduceMotion ? 0 : (36.0 * swipeProgress)
 
-            ZStack {
-                stageBg.ignoresSafeArea()
+            GeometryReader { canvasProxy in
+                let container = canvasProxy.size
+                ZStack {
+                    stageBg.ignoresSafeArea()
 
                 // Adjacent Agent cached snapshot sliding in during horizontal bottom-bar swipe
                 if let neighbor = swipeNeighborSlot, abs(swipeDragX) > 4 {
@@ -2674,11 +2677,13 @@ struct RemoteView: View {
                             }
                         }
                         .padding(.trailing, 18)
-                        .padding(.bottom, 74)
+                        .padding(.bottom, 16)
                     }
                 }
+                }
+                .frame(width: container.width, height: container.height).clipped()
             }
-            .frame(width: container.width, height: container.height).clipped()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top) {
                 HStack(spacing: 8) {
                     let workbenchWaitAccent = Color(red: 0.769, green: 0.643, blue: 0.424)
@@ -2902,7 +2907,7 @@ struct RemoteView: View {
                                         let neighbor = swipeNeighborSlot
                                         let dx = val.translation.width
                                         let predX = val.predictedEndTranslation.width
-                                        let commit = neighbor != nil && (abs(dx) >= container.width * 0.28 || abs(predX) >= container.width * 0.42)
+                                        let commit = neighbor != nil && (abs(dx) >= outerWidth * 0.28 || abs(predX) >= outerWidth * 0.42)
                                         withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.9)) {
                                             swipeDragX = 0
                                             swipeNeighborSlot = nil
@@ -2917,7 +2922,9 @@ struct RemoteView: View {
                     }
                 }
             }
-        }.preferredColorScheme(.dark)
+        }
+        .background(stageBg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
     }
 }
 

@@ -230,6 +230,7 @@ struct Panel: View {
                         rowDivider
 
                         Toggle("显示上次打开的内容", isOn: $desk.data.active.resume)
+                            .tint(Color(uiColor: .systemGreen))
                             .frame(minHeight: 48)
                             .padding(.horizontal, 16)
 
@@ -274,6 +275,7 @@ struct Panel: View {
                         rowDivider
 
                         Toggle("云海涌动", isOn: $desk.data.motion)
+                            .tint(Color(uiColor: .systemGreen))
                             .frame(minHeight: 48)
                             .padding(.horizontal, 16)
 
@@ -328,6 +330,35 @@ struct Panel: View {
         ScrollView {
             SLGlassGroup(spacing: 14) {
                 VStack(spacing: 18) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary.opacity(0.68))
+                        TextField(
+                            "",
+                            text: $query,
+                            prompt: Text("搜索工具、笔记、空间")
+                                .foregroundStyle(.primary.opacity(0.58))
+                        )
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(.primary)
+                        if !query.isEmpty {
+                            Button { query = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary.opacity(0.55))
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清除搜索")
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .slGlass(in: Capsule(), style: .sheetCard, interactive: true)
+
                     if mode == .library || mode == .add {
                         glassCard(interactive: true) {
                         Menu {
@@ -440,7 +471,6 @@ struct Panel: View {
         }
         .scrollContentBackground(.hidden)
         .slSoftScrollEdgeEffect()
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
     }
 
     private func row(_ item: Tool) -> some View {

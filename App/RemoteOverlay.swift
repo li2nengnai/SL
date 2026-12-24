@@ -195,8 +195,8 @@ struct ArcTrackShape: InsettableShape {
 /// Primary one-hand switcher A: fixed-anchor liquid orb opening into a native Liquid Glass arc track
 /// with flush-fitted obsidian slots, a full-bleed white selection puck, and spring physics.
 struct RemoteArcOrbSwitcher: View {
-    static let orbDiameter: CGFloat = 48
-    static let trackWidth: CGFloat = 52
+    static let orbDiameter: CGFloat = 44
+    static let trackWidth: CGFloat = 56
     static let anchorDiameter: CGFloat = 54
     static let deadzoneRadius: CGFloat = 34
 
@@ -222,16 +222,16 @@ struct RemoteArcOrbSwitcher: View {
     }
 
     static func arcAngles(for total: Int, mirrored: Bool = false) -> (startDeg: Double, endDeg: Double) {
-        let start = total <= 5 ? 188.0 : 195.0
-        let end = 90.0
+        let start = total <= 5 ? 178.0 : 180.0
+        let end = total <= 5 ? 90.0 : 88.0
         return mirrored ? (180.0 - start, 180.0 - end) : (start, end)
     }
 
     static func fanRadius(for total: Int, containerWidth: CGFloat) -> CGFloat {
-        // Guaranteed >=16pt net clearance (chord >= 64pt for 48pt orbs) within fixed-anchor horizontal reach
-        let base: CGFloat = total <= 5 ? 156 : 180
+        // Guaranteed >=16pt net clearance (chord >= 60pt for 44pt orbs) without dropping below anchor centerline
+        let base: CGFloat = total <= 5 ? 160 : 190
         let anchorInset: CGFloat = 18 + anchorDiameter / 2 // 45pt
-        let edgeSafe: CGFloat = 14 + orbDiameter / 2       // 38pt
+        let edgeSafe: CGFloat = 14 + orbDiameter / 2       // 36pt
         let maxReach = max(96, containerWidth - anchorInset - edgeSafe)
         return min(base, maxReach)
     }
@@ -368,7 +368,7 @@ struct RemoteArcOrbSwitcher: View {
                             .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .scaleEffect(selected ? 1.04 : 1.0, anchor: .center)
+                        .scaleEffect(selected ? 1.03 : 1.0, anchor: .center)
                         .animation(selectionAnimation, value: selected)
                         .offset(off)
                         .zIndex(selected ? 1.5 : 1.0)
