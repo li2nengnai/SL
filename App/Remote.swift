@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AVFoundation
 import ImageIO
 import CryptoKit
@@ -267,6 +268,144 @@ private struct RemotePacket: Decodable {
     let auto_enter_applied: Bool?
 }
 
+/// Isolated telemetry observable so high-frequency FPS/RTT updates only redraw the tiny HUD label.
+@MainActor
+final class RemoteTelemetry: ObservableObject {
+    @Published var rttMs: Int?
+    @Published var currentFps: Double = 0
+}
+
+private enum QueuedRemoteFramePayload: Sendable {
+    case binary(data: Data, payloadStart: Int, fullSize: CGSize, rect: CGRect?, hqStill: Bool)
+    case legacyJSON(b64: String, hqStill: Bool)
+}
+
+private struct QueuedRemoteFrame: Sendable {
+    let ver: Int
+    let seq: Int
+    let payload: QueuedRemoteFramePayload
+
+    var isFullFrame: Bool {
+        switch payload {
+        case .binary(_, _, _, let rect, _): return rect == nil
+        case .legacyJSON: return true
+        }
+    }
+}
+
+/// Bounded decode queue: full frames supersede stale queued frames while delta tiles stay strictly ordered.
+private struct RemoteFrameDecodeQueue {
+    private(set) var items: [QueuedRemoteFrame] = []
+    private(set) var highestQueuedSeq: Int = 0
+    private(set) var droppedCount: Int = 0
+
+    var isEmpty: Bool { items.isEmpty }
+
+    @discardableResult
+    mutating func enqueue(_ item: QueuedRemoteFrame, minSeq: Int) -> Bool {
+        let floorSeq = max(minSeq, highestQueuedSeq)
+        guard item.seq > floorSeq else { return false }
+        if item.isFullFrame, !items.isEmpty {
+            droppedCount += items.count
+            items.removeAll(keepingCapacity: true)
+        }
+        items.append(item)
+        highestQueuedSeq = item.seq
+        return true
+    }
+
+    mutating func popNext() -> QueuedRemoteFrame? {
+        guard !items.isEmpty else { return nil }
+        return items.removeFirst()
+    }
+
+    mutating func removeAll() {
+        items.removeAll(keepingCapacity: false)
+        highestQueuedSeq = 0
+    }
+}
+
+/// Reusable offscreen CGContext for SLF2 tile compositing; avoids reallocating & redrawing the full canvas per tile.
+private final class RemoteTileCompositor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var context: CGContext?
+    private var canvasWidth: Int = 0
+    private var canvasHeight: Int = 0
+    private var lastOutputToken: UInt64 = 0
+    private var nextToken: UInt64 = 1
+
+    func markFullFrame() {
+        lock.lock()
+        lastOutputToken = 0
+        lock.unlock()
+    }
+
+    func reset() {
+        lock.lock()
+        context = nil
+        canvasWidth = 0
+        canvasHeight = 0
+        lastOutputToken = 0
+        lock.unlock()
+    }
+
+    func composite(
+        tile: CGImage,
+        rect: CGRect,
+        fullSize: CGSize,
+        base: UIImage,
+        baseToken: UInt64
+    ) -> (image: UIImage, token: UInt64, reusedCanvas: Bool)? {
+        let width = Int(fullSize.width)
+        let height = Int(fullSize.height)
+        guard width > 0, height > 0, let baseCG = base.cgImage else { return nil }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let canReuseExistingPixels: Bool
+        if context != nil, canvasWidth == width, canvasHeight == height {
+            canReuseExistingPixels = (baseToken != 0 && baseToken == lastOutputToken)
+        } else {
+            let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            guard let created = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: bitmapInfo
+            ) else { return nil }
+            created.interpolationQuality = .high
+            context = created
+            canvasWidth = width
+            canvasHeight = height
+            canReuseExistingPixels = false
+        }
+
+        guard let ctx = context else { return nil }
+        if !canReuseExistingPixels {
+            ctx.draw(baseCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        // SLF2 rect uses top-left origin; CoreGraphics bitmap context uses bottom-left origin.
+        let cgRect = CGRect(
+            x: rect.origin.x,
+            y: CGFloat(height) - rect.origin.y - rect.size.height,
+            width: rect.size.width,
+            height: rect.size.height
+        )
+        ctx.draw(tile, in: cgRect)
+        guard let composed = ctx.makeImage() else { return nil }
+
+        let token = nextToken
+        nextToken &+= 1
+        if nextToken == 0 { nextToken = 1 }
+        lastOutputToken = token
+        return (UIImage(cgImage: composed), token, canReuseExistingPixels)
+    }
+}
+
 /// Zero-diff GPU-backed CALayer surface for 30-60fps remote frames (avoids per-frame SwiftUI view-tree diff).
 @MainActor
 final class RemoteFrameSurface {
@@ -294,6 +433,21 @@ final class RemoteFrameSurface {
         CATransaction.setDisableActions(true)
         layer.contents = image?.cgImage
         CATransaction.commit()
+    }
+}
+
+private struct RemoteTelemetryLabel: View {
+    @ObservedObject var telemetry: RemoteTelemetry
+    let isHighQualityStill: Bool
+
+    var body: some View {
+        let rttTxt = telemetry.rttMs.map { "\($0)ms" } ?? "—"
+        let fpsTxt = String(format: "%.0ffps", max(0, telemetry.currentFps))
+        let hqTxt = isHighQualityStill ? "·高清" : ""
+        Text("\(rttTxt)·\(fpsTxt)\(hqTxt)")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706))
+            .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -332,18 +486,34 @@ final class RemoteClient: NSObject, ObservableObject {
     private static var cachedPendingSaveRecord: TrustedHostRecord?
 
     let frameSurface = RemoteFrameSurface()
+    let telemetry = RemoteTelemetry()
     @Published private(set) var stage: RemoteStage = .disconnected
     @Published private(set) var trustedHost: TrustedHostRecord?
     @Published private(set) var keychainError: String?
     @Published private(set) var pendingSaveRecord: TrustedHostRecord?
     @Published private(set) var diagnostic = RemoteDiagnostic()
     private(set) var frameImage: UIImage?
+    private var frameCompositorToken: UInt64 = 0
     @Published private(set) var frameSize: CGSize = .zero
     private(set) var frameSeq: Int = 0
     @Published private(set) var hasDecodedFirstFrame = false
     @Published private(set) var needsRepair = false
-    @Published private(set) var rttMs: Int?
-    @Published private(set) var currentFps: Double = 0
+    private(set) var rttMs: Int? {
+        get { telemetry.rttMs }
+        set {
+            if telemetry.rttMs != newValue {
+                telemetry.rttMs = newValue
+            }
+        }
+    }
+    private(set) var currentFps: Double {
+        get { telemetry.currentFps }
+        set {
+            if telemetry.currentFps != newValue {
+                telemetry.currentFps = newValue
+            }
+        }
+    }
     @Published private(set) var isHighQualityStill = false
     private var lastFpsPublishAt: Date = .distantPast
     private var lastDecodeMs: Double = 0
@@ -405,6 +575,11 @@ final class RemoteClient: NSObject, ObservableObject {
     private var isPairingFlow = false
     private var heartbeatTask: Task<Void, Never>?
     private var initialBudgetTask: Task<Void, Never>?
+    private var receiveTask: Task<Void, Never>?
+    private var frameDecodeTask: Task<Void, Never>?
+    private var frameDecodeGeneration: UInt64 = 0
+    private var pendingFrames = RemoteFrameDecodeQueue()
+    private let tileCompositor = RemoteTileCompositor()
     private var autoReconnectAttempts = 0
     private var autoReconnectTask: Task<Void, Never>?
 
@@ -864,28 +1039,25 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func startReceiveLoop(_ ws: URLSessionWebSocketTask, gen: UInt64) {
-        ws.receive { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .failure(let err):
-                Task { @MainActor in
-                    guard self.connectionGeneration == gen, self.task === ws else { return }
+        receiveTask?.cancel()
+        receiveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let message: URLSessionWebSocketTask.Message
+                do {
+                    message = try await ws.receive()
+                } catch {
+                    guard let self, self.connectionGeneration == gen, self.task === ws else { return }
                     if case .ended = self.stage { return }
                     if case .disconnected = self.stage { return }
-                    let ns = err as NSError
+                    let ns = error as NSError
                     self.recordTerminalError(domain: ns.domain, code: "\(ns.code)", reason: "连接已中断（\(ns.domain):\(ns.code)）。")
+                    return
                 }
-            case .success(let message):
-                Task { @MainActor in
-                    guard self.connectionGeneration == gen, self.task === ws else { return }
-                    if case .data(let data) = message, data.starts(with: "SLF2".utf8) {
-                        await self.handleBinaryFrame(data, ws: ws, gen: gen)
-                    } else {
-                        await self.handleTextOrFrameMessage(message, ws: ws, gen: gen)
-                    }
-                    if self.connectionGeneration == gen, self.task === ws {
-                        self.startReceiveLoop(ws, gen: gen)
-                    }
+                guard let self, self.connectionGeneration == gen, self.task === ws else { return }
+                if case .data(let data) = message, data.starts(with: "SLF2".utf8) {
+                    self.enqueueBinaryFrame(data, ws: ws, gen: gen)
+                } else {
+                    self.handleTextOrFrameMessage(message, ws: ws, gen: gen)
                 }
             }
         }
@@ -953,7 +1125,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func handleTextOrFrameMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) async {
+    private func handleTextOrFrameMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
         let rawData: Data?
         switch message {
         case .string(let s): rawData = s.data(using: .utf8)
@@ -969,16 +1141,11 @@ final class RemoteClient: NSObject, ObservableObject {
                 recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
                 return
             }
-            guard let seq = pkt.seq, seq > frameSeq, let b64 = pkt.data else { return }
-            let hq = pkt.hq ?? false
-            let decoded: (UIImage, CGSize)? = await Task.detached(priority: .userInitiated) {
-                guard let imgData = Data(base64Encoded: b64),
-                      let image = UIImage(data: imgData),
-                      let rendered = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return nil }
-                return (rendered, image.size)
-            }.value
-            guard connectionGeneration == gen, task === ws, expectedVer == ver, let (rendered, fullSize) = decoded else { return }
-            applyDecodedFrame(image: rendered, fullSize: fullSize, hqStill: hq, seq: seq, ws: ws, gen: gen)
+            guard let seq = pkt.seq, let b64 = pkt.data else { return }
+            let item = QueuedRemoteFrame(ver: ver, seq: seq, payload: .legacyJSON(b64: b64, hqStill: pkt.hq ?? false))
+            if pendingFrames.enqueue(item, minSeq: frameSeq) {
+                startFrameDecodeLoopIfNeeded(ws: ws, gen: gen)
+            }
             return
         }
         handleDecodedPacket(pkt, ws: ws, gen: gen)
@@ -1177,6 +1344,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 windowWaitStartedAt = Date()
                 expectedVer = ver
+                invalidatePendingFrames()
                 let prevName = slotDisplayName(lockedSlot)
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
@@ -1293,7 +1461,14 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func handleBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) async {
+    private func invalidatePendingFrames() {
+        frameDecodeGeneration &+= 1
+        frameDecodeTask?.cancel()
+        frameDecodeTask = nil
+        pendingFrames.removeAll()
+    }
+
+    private func enqueueBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) {
         guard case .viewOnly = stage, data.count >= 28 else { return }
         func u16(_ off: Int) -> Int { (Int(data[off]) << 8) | Int(data[off + 1]) }
         func u32(_ off: Int) -> Int { (Int(data[off]) << 24) | (Int(data[off + 1]) << 16) | (Int(data[off + 2]) << 8) | Int(data[off + 3]) }
@@ -1316,30 +1491,109 @@ final class RemoteClient: NSObject, ObservableObject {
             recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
             return
         }
-        guard seq > frameSeq else { return }
         let fullSize = CGSize(width: fullW, height: fullH)
         let rect = flags & 1 == 0 ? CGRect(x: x, y: y, width: tw, height: th) : nil
-        let base = frameImage
-        let upgradeStill = lockedSlot == "full_screen" && isHighQualityStill && flags & 2 != 0
         let payloadStart = 24 + sidLen
-        // Await one decode before receiving the next delta. Never queue a backlog of decoded screens.
-        let decodeResult: (UIImage?, Double) = await Task.detached(priority: .userInitiated) {
-            let t0 = CFAbsoluteTimeGetCurrent()
-            let slice = data[payloadStart..<data.count]
-            let img = Self.renderFrame(slice, size: fullSize, rect: rect, base: base, upgradeStill: upgradeStill)
-            let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-            return (img, dtMs)
-        }.value
-        guard connectionGeneration == gen, task === ws, expectedVer == ver else { return }
-        guard let image = decodeResult.0 else {
-            recordTerminalError(domain: "SLDisplay", code: "invalid_frame", reason: "画面尺寸或增量帧无效，请重连。")
-            return
+        let item = QueuedRemoteFrame(
+            ver: ver,
+            seq: seq,
+            payload: .binary(data: data, payloadStart: payloadStart, fullSize: fullSize, rect: rect, hqStill: flags & 2 != 0)
+        )
+        if pendingFrames.enqueue(item, minSeq: frameSeq) {
+            startFrameDecodeLoopIfNeeded(ws: ws, gen: gen)
         }
-        lastDecodeMs = decodeResult.1
-        applyDecodedFrame(image: image, fullSize: fullSize, hqStill: flags & 2 != 0, seq: seq, ws: ws, gen: gen)
+    }
+
+    private func startFrameDecodeLoopIfNeeded(ws: URLSessionWebSocketTask, gen: UInt64) {
+        guard frameDecodeTask == nil, !pendingFrames.isEmpty else { return }
+        let decodeGen = frameDecodeGeneration
+        let compositor = tileCompositor
+        frameDecodeTask = Task { [weak self] in
+            defer {
+                if let self, self.frameDecodeGeneration == decodeGen {
+                    self.frameDecodeTask = nil
+                    if self.connectionGeneration == gen, self.task === ws, !self.pendingFrames.isEmpty {
+                        self.startFrameDecodeLoopIfNeeded(ws: ws, gen: gen)
+                    }
+                }
+            }
+            while !Task.isCancelled {
+                guard let self,
+                      self.connectionGeneration == gen,
+                      self.task === ws,
+                      self.frameDecodeGeneration == decodeGen else { return }
+                guard let item = self.pendingFrames.popNext() else { return }
+                guard self.expectedVer == item.ver, item.seq > self.frameSeq else { continue }
+                let base = self.frameImage
+                let baseToken = self.frameCompositorToken
+                let lockedSlot = self.lockedSlot
+                let currentHQStill = self.isHighQualityStill
+
+                let decoded: (image: UIImage, fullSize: CGSize, hqStill: Bool, token: UInt64, decodeMs: Double)? = await Task.detached(priority: .userInitiated) {
+                    let t0 = CFAbsoluteTimeGetCurrent()
+                    switch item.payload {
+                    case .binary(let data, let payloadStart, let fullSize, let rect, let hqStill):
+                        let upgradeStill = lockedSlot == "full_screen" && currentHQStill && hqStill
+                        let slice = data[payloadStart..<data.count]
+                        guard let result = Self.renderFrameWithCompositor(
+                            slice,
+                            size: fullSize,
+                            rect: rect,
+                            base: base,
+                            upgradeStill: upgradeStill,
+                            compositor: compositor,
+                            baseToken: baseToken
+                        ) else { return nil }
+                        let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+                        return (result.image, fullSize, hqStill, result.token, dtMs)
+                    case .legacyJSON(let b64, let hqStill):
+                        guard let imgData = Data(base64Encoded: b64),
+                              let image = UIImage(data: imgData),
+                              let rendered = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return nil }
+                        compositor.markFullFrame()
+                        let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+                        return (rendered, image.size, hqStill, 0, dtMs)
+                    }
+                }.value
+
+                guard self.connectionGeneration == gen,
+                      self.task === ws,
+                      self.frameDecodeGeneration == decodeGen,
+                      self.expectedVer == item.ver else { return }
+                guard let decoded else {
+                    if case .binary = item.payload {
+                        self.recordTerminalError(domain: "SLDisplay", code: "invalid_frame", reason: "画面尺寸或增量帧无效，请重连。")
+                        return
+                    }
+                    continue
+                }
+                self.lastDecodeMs = decoded.decodeMs
+                self.applyDecodedFrame(
+                    image: decoded.image,
+                    fullSize: decoded.fullSize,
+                    hqStill: decoded.hqStill,
+                    seq: item.seq,
+                    ws: ws,
+                    gen: gen,
+                    compositorToken: decoded.token
+                )
+            }
+        }
     }
 
     nonisolated private static func renderFrame(_ bytes: Data, size: CGSize, rect: CGRect?, base: UIImage?, upgradeStill: Bool = false) -> UIImage? {
+        renderFrameWithCompositor(bytes, size: size, rect: rect, base: base, upgradeStill: upgradeStill, compositor: nil, baseToken: 0)?.image
+    }
+
+    nonisolated private static func renderFrameWithCompositor(
+        _ bytes: Data,
+        size: CGSize,
+        rect: CGRect?,
+        base: UIImage?,
+        upgradeStill: Bool = false,
+        compositor: RemoteTileCompositor?,
+        baseToken: UInt64
+    ) -> (image: UIImage, token: UInt64, reusedCanvas: Bool)? {
         guard size.width > 0, size.height > 0, size.width <= 8192, size.height <= 8192,
               size.width * size.height <= 16_777_216 else { return nil }
         let bounds = CGRect(origin: .zero, size: size)
@@ -1361,15 +1615,12 @@ final class RemoteClient: NSObject, ObservableObject {
               let height = info[kCGImagePropertyPixelHeight] as? Int, height == Int(expected.height),
               let decoded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         else { return nil }
-        let image = UIImage(cgImage: decoded)
-        guard let rect, let base else { return image }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            base.draw(in: bounds)
-            image.draw(in: rect)
+        guard let rect, let base else {
+            compositor?.markFullFrame()
+            return (UIImage(cgImage: decoded), 0, false)
         }
+        let activeCompositor = compositor ?? RemoteTileCompositor()
+        return activeCompositor.composite(tile: decoded, rect: rect, fullSize: size, base: base, baseToken: baseToken)
     }
 
     private func applyDecodedFrame(
@@ -1378,7 +1629,8 @@ final class RemoteClient: NSObject, ObservableObject {
         hqStill: Bool,
         seq: Int,
         ws: URLSessionWebSocketTask,
-        gen: UInt64
+        gen: UInt64,
+        compositorToken: UInt64 = 0
     ) {
         markValidProtocolResponse(ws, gen: gen)
         // A new socket can stream the desktop before acknowledging the requested window.
@@ -1387,6 +1639,7 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         frameImage = image
+        frameCompositorToken = compositorToken
         frameSurface.setImage(image)
         frameSeq = seq
         sendFrameAck(seq: seq)
@@ -1792,6 +2045,8 @@ final class RemoteClient: NSObject, ObservableObject {
         initialBudgetTask = nil
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        receiveTask?.cancel()
+        receiveTask = nil
         bannerTask?.cancel()
         bannerTask = nil
         feedbackTask?.cancel()
@@ -1824,7 +2079,10 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func resetFrame() {
+        invalidatePendingFrames()
+        tileCompositor.reset()
         frameImage = nil
+        frameCompositorToken = 0
         frameSurface.setImage(nil)
         frameSize = .zero
         frameSeq = 0
@@ -2130,6 +2388,73 @@ extension RemoteClient {
         precondition(client.pendingInitialSlot == "dsh")
         client.pendingSaveRecord = nil
         client.cancelToDisconnected()
+        // P1-2: decode queue drops superseded full frames, preserves ordered tiles, and rejects stale seqs
+        var decodeQueue = RemoteFrameDecodeQueue()
+        let fullPayload = QueuedRemoteFramePayload.binary(data: Data(), payloadStart: 0, fullSize: size, rect: nil, hqStill: false)
+        let tilePayload = QueuedRemoteFramePayload.binary(data: Data(), payloadStart: 0, fullSize: size, rect: tile, hqStill: true)
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 1, payload: fullPayload), minSeq: 0))
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 2, payload: fullPayload), minSeq: 0))
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 3, payload: fullPayload), minSeq: 0))
+        precondition(decodeQueue.items.map(\.seq) == [3] && decodeQueue.droppedCount == 2)
+        precondition(!decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 2, payload: fullPayload), minSeq: 0))
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 4, payload: tilePayload), minSeq: 0))
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 5, payload: tilePayload), minSeq: 0))
+        precondition(decodeQueue.items.map(\.seq) == [3, 4, 5])
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 6, payload: fullPayload), minSeq: 0))
+        precondition(decodeQueue.items.map(\.seq) == [6] && decodeQueue.droppedCount == 5)
+        precondition(decodeQueue.popNext()?.seq == 6 && decodeQueue.items.isEmpty)
+        decodeQueue.removeAll()
+        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 2, seq: 1, payload: fullPayload), minSeq: 0))
+
+        // P1-2: RemoteTelemetry isolates FPS/RTT publications from RemoteClient.objectWillChange
+        var clientPubCount = 0
+        var telemetryPubCount = 0
+        let c1 = client.objectWillChange.sink { _ in clientPubCount += 1 }
+        let c2 = client.telemetry.objectWillChange.sink { _ in telemetryPubCount += 1 }
+        client.rttMs = 28
+        client.currentFps = 30
+        client.frameTimestamps = [now.addingTimeInterval(-0.2), now]
+        client.refreshFps(at: now.addingTimeInterval(0.3))
+        precondition(clientPubCount == 0 && telemetryPubCount >= 2)
+        c1.cancel()
+        c2.cancel()
+
+        // P1-2: RemoteTileCompositor reuses CGContext across sequential tiles and maps top-left SLF2 rects accurately
+        func solidJPEG(_ color: UIColor, size s: CGSize) -> Data {
+            UIGraphicsImageRenderer(size: s, format: format).jpegData(withCompressionQuality: 1) { ctx in
+                color.setFill()
+                ctx.fill(CGRect(origin: .zero, size: s))
+            }
+        }
+        func sampleRGB(_ img: UIImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            guard let cg = img.cgImage else { return (0, 0, 0) }
+            var px: [UInt8] = [0, 0, 0, 0]
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
+            return (px[0], px[1], px[2])
+        }
+        let redBase = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.red.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+        let blueTileBytes = solidJPEG(.blue, size: tile.size)
+        let greenTileBytes = solidJPEG(.green, size: tile.size)
+        let compositor = RemoteTileCompositor()
+        let firstComp = renderFrameWithCompositor(blueTileBytes, size: size, rect: CGRect(x: 4, y: 4, width: 4, height: 4), base: redBase, compositor: compositor, baseToken: 0)!
+        precondition(!firstComp.reusedCanvas && firstComp.token != 0)
+        let pTL1 = sampleRGB(firstComp.image, x: 1, y: 1)
+        let pBR1 = sampleRGB(firstComp.image, x: 6, y: 6)
+        precondition(pTL1.r > 200 && pTL1.b < 40 && pBR1.b > 200 && pBR1.r < 40)
+        let secondComp = renderFrameWithCompositor(greenTileBytes, size: size, rect: CGRect(x: 0, y: 0, width: 4, height: 4), base: firstComp.image, compositor: compositor, baseToken: firstComp.token)!
+        precondition(secondComp.reusedCanvas && secondComp.token != firstComp.token)
+        let pTL2 = sampleRGB(secondComp.image, x: 1, y: 1)
+        let pBL2 = sampleRGB(secondComp.image, x: 1, y: 6)
+        let pBR2 = sampleRGB(secondComp.image, x: 6, y: 6)
+        precondition(pTL2.g > 200 && pTL2.r < 40 && pBL2.r > 200 && pBR2.b > 200)
+        let afterFull = renderFrameWithCompositor(blueTileBytes, size: size, rect: CGRect(x: 4, y: 4, width: 4, height: 4), base: redBase, compositor: compositor, baseToken: 0)!
+        precondition(!afterFull.reusedCanvas)
+
         ws.cancel()
     }
 
@@ -2850,13 +3175,7 @@ struct RemoteView: View {
                         .font(.caption.weight(.semibold)).foregroundStyle(.white)
                         .lineLimit(1).truncationMode(.tail).layoutPriority(0)
                     if client.hasDecodedFirstFrame {
-                        let rttTxt = client.rttMs.map { "\($0)ms" } ?? "—"
-                        let fpsTxt = String(format: "%.0ffps", max(0, client.currentFps))
-                        let hqTxt = client.isHighQualityStill ? "·高清" : ""
-                        Text("\(rttTxt)·\(fpsTxt)\(hqTxt)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706))
-                            .fixedSize(horizontal: true, vertical: false)
+                        RemoteTelemetryLabel(telemetry: client.telemetry, isHighQualityStill: client.isHighQualityStill)
                     }
                     Spacer(minLength: 4)
                     Button { client.disconnect() } label: {
