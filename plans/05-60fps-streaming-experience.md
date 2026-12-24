@@ -29,12 +29,10 @@
 1. **Windows 端提速**：
    - 抓屏层抽象 `FrameCapturer`：优先使用 **DXGI Desktop Duplication / Windows Graphics Capture（如 `dxcam` 或 WinRT WGC）**，失败时静默回退 `ImageGrab`；仅抓取目标窗口客户区 `crop_box`，杜绝每次抓全屏再裁切；
    - 编码关闭 `optimize=True`，优先使用 `PyTurboJPEG`（`libjpeg-turbo` SIMD 编码，耗时降至 2–5 ms）；
-   - 流控放开固定间隔：`direct_interval` 降至 `0.033s`（30fps 上限），`motion_interval` 降至 `0.05s`（20fps），当画面哈希未变时进入低频探测（100ms）零发包省电；
-   - 根据 `measured_rtt_ms` 动态放大 `max_inflight_frames = clamp(ceil(rtt_ms / 33) + 2, 2, 8)`，防止 60–120ms 异网下因等待 ACK 降帧。
-2. **iOS 端解耦主线程与渲染加速**：
-   - 解码移至后台专用 `DispatchQueue(label: "sl.remote.decode", qos: .userInteractive)`，在后台完成 `CGImage` 预解码（`preparingForDisplay()`）或像素缓冲合成，仅在最后切换主线程引用；
-   - 画布渲染容器由 SwiftUI `Image(uiImage:)` 替换为轻量 `UIViewRepresentable` + `CALayer`（直接赋 `layer.contents = cgImage` 且 `CATransaction.setDisableActions(true)`），彻底避免 30fps 触发整棵 `workbenchView` SwiftUI body 重算；
-   - 移除 `applyDecodedFrame` 里的同步 ActivityKit 刷新。
+   - 流控放开固定间隔：**按帧抓拍起始时刻（frame-start pacing）**计周期，而非抓编完成后再固定 `sleep`（否则 12ms 抓编 + 33ms 休眠上限仅 ~22.2fps）：`direct_interval = 0.033s`（30fps 上限）、`motion_interval = 0.05s`（20fps），画面哈希未变时进入低频探测（100ms）零发包省电；
+   - `max_inflight_frames = clamp(ceil(rtt_ms / 33) + 2, 2, 8)` **仅表示传输/ACK 在途窗口上限，不得作为 iOS 端同时持有的已解码位图缓存数**（4K 单张 RGBA 约 31.6 MiB；iOS 端维持单帧当前画布 + 串行后台解码，零积压）。
+2. **iOS 端解耦主线程与渲染加速**（注：SLF2 与兼容 JSON 帧串行后台解码、静止 FPS 自动回落 0、移除逐帧 ActivityKit 写入已在主线落地）：
+   - 下一步将画布渲染容器由 SwiftUI `Image(uiImage:)` 替换为轻量 `UIViewRepresentable` + `CALayer`（直接赋 `layer.contents = cgImage` 且 `CATransaction.setDisableActions(true)`），减少局部增量重绘与 SwiftUI body 重算；保留无底图拒绝与高清预览升原生分辨率校验。
 
 ### Stage 2 · SLF3 硬件编解码 60fps 管线（核心突破）
 
@@ -57,10 +55,11 @@ flowchart LR
    - `Codec` (1B): `1 = H.264 Annex-B`, `2 = HEVC Annex-B`, `3 = HQ Still JPEG/WebP`
    - `Flags` (1B): `bit0 = Keyframe (IDR)`, `bit1 = SPS/PPS Config`, `bit2 = HQ Still Overlay`, `bit3 = Window Narrow Crop`
    - `Ver` (2B) + `Seq` (4B) + `FullW` (2B) + `FullH` (2B) + `CaptureTsMs` (8B, 用于端到端延迟测量) + `Reserved` (7B) + `SidLen` (1B)
-2. **Windows 编码参数（严格低延迟配置）**：
-   - 编码器探测优先级：`h264_nvenc` → `h264_qsv` → `h264_amf` → `libx264 (ultrafast + zerolatency)`；
+2. **Windows 编码参数与降级优先级（严格低延迟配置）**：
+   - 编码器探测优先级：`h264_nvenc` → `h264_qsv` → `h264_amf` → **回退 SLF2**（无可用硬件编码器时优先回退 SLF2，避免默认启用高 CPU 软编 `libx264` 拖垮宿主机；仅在显式配置项开启时允许 `libx264 ultrafast + zerolatency`）；
    - 关键参数：`bf = 0`（严禁 B 帧）、`rc = cbr/vbr_hq`、GOP 无限长（仅在首帧、切槽 `select_window`、分辨率变化、或客户端发送 `request_idr` 时立刻插入 IDR 关键帧）；
    - **文字锐度保障（SL 特色）**：H.264 4:2:0 在彩色小字（如 IDE 红绿 diff、终端字体）边缘易发虚。沿用并升级 SL 的 **「动静混合双层」**——画面滚动/输出时走 60fps 硬编 H.264 流，停顿 `700ms` 后自动补发 1 帧 4:4:4 高清静止帧（`Flags.HQStill`）叠在最上层，一旦画面再动立即瞬切回视频层！兼顾丝滑与极致清晰。
+   - **统一度量口径（审查 #15 修订）**：跨机 `CaptureTsMs` 不能单独计算端到端时延；统一分项统计本机单调时钟的抓取耗时、编码耗时、客户端 `RTT/2`、解码至上屏耗时，以及实际呈现帧率、静止态回落、丢帧率与峰值内存占用。
 3. **iOS 端硬解渲染（`App/RemoteVideoLayer.swift`，新增独立文件）**：
    - 使用 `CMVideoFormatDescriptionCreateFromH264ParameterSets` 解析 SPS/PPS；
    - 通过 `AVSampleBufferDisplayLayer` 直接喂 `CMSampleBuffer`（附带 `kCMSampleAttachmentKey_DisplayImmediately = true`），由硬件直接解码显示，0 额外内存拷贝；

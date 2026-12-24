@@ -12,13 +12,11 @@
 
 ## 一、上线前的两大真实阻塞点（必须优先解决）
 
-### 阻塞 1 · iOS ATS 策略与 `tools/check_ipa.py` 断言冲突
+### 阻塞 1 · 真机 ATS 根因定位与 `tools/check_ipa.py` 断言对齐（审查 #14 修订）
 
 检查 `project.yml`（L23–L28）与 `tools/check_ipa.py`（L26–L31）：
-- 当前 `NSAppTransportSecurity` 仅配置了 `100.64.0.0/10`（Tailscale 段）的例外，且 `tools/check_ipa.py` **硬断言 ATS 必须精确等于该字典**。
-- 当 iPhone 通过 `wss://<HK_ECS_IP_OR_DOMAIN>:47831/ws` 连接自签名叶证书（由 `PinningDelegate` 做 SHA-256 强校验）时：
-  - 若走公网 IPv4 且未在 ATS 允许相应域名/策略，iOS ATS 的 TLS 严格校验证书链与域名规则会直接拦截或使特定 iOS 版本握手失败；
-  - 同时 `App/Remote.swift` 已放行公网 IPv4 与自定义域名（`isValidRemoteEndpoint` L1447–L1468），两端策略尚未闭环。
+- 当前 `NSAppTransportSecurity` 仅配置了 `100.64.0.0/10`（Tailscale 段）的例外，且 `tools/check_ipa.py` 仅能证明打包配置，**本身不是公网握手失败的根因证据**。
+- **变更前置要求**：在修改 `project.yml` 的 ATS 例外前，必须先用真机直连目标中转地址取得真实失败阶段、`NSError` 错误域（domain）与错误码（code），再决定采用最小域例外还是合法 CA 证书方案。
 
 **推荐最小权限解决方案（二选一，首选方案 A）**：
 - **方案 A（推荐 · 域名 + 最小域 ATS / 合法证书双保险）**：
@@ -43,15 +41,15 @@
 
 **现状痛点**：出门用 5G 时，每次重连都要先傻等 `lanEp` 1200ms 超时，再加上香港 ECS TCP/TLS/挑战签名耗时，总建连动辄 2.0–2.5 秒；且 `statusCardView` 文案仍写着过时的“6 秒建连预算”。
 
-**竞速策略**：
+**竞速策略（审查 #14 修订：探测与会话认证严格分离）**：
 1. **网络预判（`NWPathMonitor`）**：
    - 若当前仅蜂窝网络（`path.usesInterfaceType(.cellular)` 且无 `.wifi`）：**直接跳过 RFC1918 局域网 `lanEp`**，0ms 延迟直接拨 `wanEp`（香港 ECS），节省 1.2s 无效等待！
    - 若当前在 Wi-Fi 下：
-     - `t = 0ms`：立即拨 `lanEp`（以及上次成功线路优先）；
-     - `t = 350ms`：若 `lanEp` 尚未完成 WebSocket 握手响应，并发起第二路探测拨 `wanEp`（香港 ECS）；
-     - **先通者胜出**：谁先收到合法 `challenge` / `welcome` 响应，立即保留该连接并取消另一路 `URLSessionWebSocketTask`；
-     - 在家中 Wi-Fi 正常时 `< 80ms` 完成局域网连接，完全不触发 ECS；在公司/咖啡厅 Wi-Fi（异网 Wi-Fi）时仅多花 350ms 即无缝转入香港中转！
-2. **文案与进度对齐**：更新 `statusCardView` 实时显示正在尝试的线路名称（如 `正在探测局域网…` → `已切香港中转，安全握手中…`）与准确耗时。
+     - `t = 0ms`：立即拨 `lanEp`；
+     - `t = 350ms`：若 `lanEp` 尚未完成传输层 + 叶证书 Pinning 校验，并发起第二路探测拨 `wanEp`（香港 ECS）；
+     - **单一胜者进入业务会话**：将并发探测（TLS + 叶证书指纹验证 / 收到合法 `challenge`）与后续会话认证（`auth_proof` → `welcome` → 目标首帧）分开；**严格只允许唯一胜出路径发送 `auth_proof` 并进入业务会话**，立即取消并关闭落败探测连接，避免双会话并发争抢。
+     - **零中转流量口径**：仅当 `lanEp` 在 `350ms` 定时器触发前胜出且未发出 HK 探测包时，才计为 `0 B` 中转流量；若 350ms 后已发出 HK 探测，即使最终 LAN 胜出也不得宣称零中转流量。
+2. **隔离验收与文案对齐**：分别单独隔离 LAN、HK、备用路径验证实际胜者、首个目标窗口画面与失败率；更新 `statusCardView` 实时显示线路名称与准确耗时。
 
 ### 2.2 Wi-Fi ↔ 5G 切网无感热迁（Zero Black-Flash Roaming）
 

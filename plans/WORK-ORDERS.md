@@ -17,7 +17,7 @@
 | **Batch 2B** | 单输入胶囊去重 & R3 回执 & 非空保护 | `WO-06`, `WO-07` | 建议在 `WO-04` 后 | 涉及 `Remote.swift`，与 `WO-05`/`WO-16` 串行 |
 | **Batch 3A** | 灵动岛状态机修复 & 通知常驻双轨 | `WO-08`, `WO-09` | 无硬依赖 | `WO-08` 改 `SLWidget`/`Shared`/`LiveActivityManager`（小改 `Remote.swift`） |
 | **Batch 3B** | 60fps 串流 Stage 1（20–30fps 极速过渡） | `WO-10` | 建议在 `WO-16` 后 | 桌面端可先独立推进 |
-| **Batch 4** | 四端联动一期（态势看板 & 跨槽接力） | `WO-13`, `WO-14` | 依赖 `WO-05`, `WO-06`, `WO-08` | `WO-13`（桌面端）与 `WO-14`（iOS 端）按契约并行 |
+| **Batch 4** | 四端联动一期（态势看板 & 跨槽接力） | `WO-13`, `WO-14` | `WO-14` 依赖 `WO-05`, `WO-06`, `WO-08`, `WO-13` | `WO-13` 先定契约并落伴随端，再接 `WO-14` 联调（不得忽略 `WO-13` 依赖） |
 | **Batch 5** | 60fps 硬件管线 Stage 2–3（WGC + 硬编 + VideoToolbox） | `WO-11`, `WO-12` | 依赖 `WO-10` | 先 `WO-11` 后 `WO-12` |
 
 > **工程前置建议（解耦 `App/Remote.swift` 热点）**：当前 `App/Remote.swift` 共 2,304 行，承载了网络协议、状态机、视图和扫码器。建议在开始 Batch 2 之前由首批改动者做一次零行为变更的机械拆分（`RemoteClient.swift` / `RemoteView.swift` / `RemoteNetworking.swift`），可使后续并行效率提升 3 倍。
@@ -95,7 +95,8 @@
   - `App/SL.swift`
   - `App/Remote.swift`
   - `tools/sim.sh`
-  - `tools/check_screens.py`（新增）
+  - `tools/check_ipa.py`（复验 Release 二进制不含模拟器钩子；已在主线补齐）
+  - `tools/check_screens.py`（新增；已在主线补齐，覆盖实心壳/实心卡双反例）
   - `.github/workflows/iphone.yml`（如需将 `check_screens.py` 接入 simulator job）
 - **验收标准**：
   1. CI `Check iPhone experience` 产出完整 18+ 张截图至 `SL-checks` Artifact。
@@ -111,8 +112,8 @@
 - **前置依赖**：`WO-15`
 - **目标**：消除 5G 出门空等 1.2s LAN 超时的痛点，实现 Wi-Fi ↔ 5G 零黑屏热切与双地址一键测速诊断。
 - **范围**：
-  - 做：在 `App/Remote.swift` 引入 `Network.NWPathMonitor`；蜂窝网络直连 `wanEp` 跳过 RFC1918 LAN；Wi-Fi 下 0ms 拨 LAN + 350ms 并发拨 `wanEp`，先收到合法协议回包者胜出并关闭另一路；监听网络路径变化触发静默热切（保留 `cachedBackgroundFrame` 与 `resumeTargetSlot`）；顶栏胶囊固定展示 `LAN` / `HK` / `TS` 线路徽标；更新过时的“6 秒建连预算”文案；在双地址页新增「一键探测双线连通性与指纹」按钮。
-  - 不做：不改变叶证书 SHA-256 Pinning 校验逻辑；不修改配对二维码协议。
+  - 做：在 `App/Remote.swift` 引入 `Network.NWPathMonitor`；蜂窝网络直连 `wanEp` 跳过 RFC1918 LAN；Wi-Fi 下 0ms 拨 LAN + 350ms 并发探测 `wanEp`，**探测与会话认证分离，仅唯一胜出路径发送 `auth_proof` 进入业务会话**并关闭另一路；监听网络路径变化触发静默热切（保留 `cachedBackgroundFrame` 与 `resumeTargetSlot`）；顶栏胶囊固定展示 `LAN` / `HK` / `TS` 线路徽标；更新过时的“6 秒建连预算”文案；在双地址页新增「一键探测双线连通性与指纹」按钮。
+  - 不做：不改变叶证书 SHA-256 Pinning 校验逻辑；不修改配对二维码协议；350ms 后若已发出 HK 探测，即使 LAN 最终胜出也不计为零中转流量。
 - **涉及文件**：
   - `App/Remote.swift`
   - `App/RemoteNetworkProbe.swift`（新增，承载 `NWPathMonitor` 与双线探测辅助）
@@ -158,49 +159,48 @@
 
 ## Batch 2B · 输入胶囊与 R3
 
-### WO-06 · 重构单输入胶囊、接入 `req_id` 发送回执与非空清框保护
+### WO-06 · 接入 `req_id` 发送回执与 5 秒交互重试（审查 #06 修订，扣除已完成单输入/保稿）
 - **优先级**：P1
 - **对应规范**：[03-input-capsule-and-r3.md](03-input-capsule-and-r3.md)
 - **前置依赖**：`WO-04`（避免并发修改 `RemoteOverlay.swift`）
-- **目标**：消除双 `TextField` 重复显示，解决 Open Issue `#0024` 非空残留污染与失败丢稿痛点。
+- **目标**：在已落地的单输入胶囊与按槽保稿基础上，接入 `req_id` 精确回执匹配与 5s 交互提示重试。
 - **范围**：
-  - 做：删除 `RemoteCommandComposerBar` 内冗余的 `TextField`，保留为纯快捷工具带（滚屏 + 安全键 + 「清空框」按钮）；扩展 `paste_text` / `paste_ack` 协议支持可选 `req_id`、`clear_before_paste`、`elapsed_ms`（桌面端兼容旧客户端不带该字段）；iPhone 端实现发送状态机（收到 `ok: true` 才清空草稿，失败/超时保留原文并提供重试按钮）与按槽位草稿暂存 `draftBySlot`；长按发送键支持「仅粘贴不回车」与「清空目标框再粘贴」。
-  - 不做：本期不做手机传图（留作 R3-C 独立工单）。
+  - 做：扩展 `paste_text` / `paste_ack` 协议支持可选 `req_id` 与 `elapsed_ms`（桌面端兼容旧客户端不带该字段）；iPhone 端按 `req_id` 绑定在途回执并在 5s 未回执时给出明确提示与核对引导（保持 12s 断连兜底与失败保稿）。
+  - 不做：**严禁在缺少目标编辑控件识别与执行前二次焦点复查时实现 `Ctrl+A + Backspace` 自动清框**；本期不做手机传图（留作 R3-C 独立工单）。
 - **涉及文件**：
   - `App/Remote.swift`
   - `App/RemoteOverlay.swift`
   - `E:\SL-Desktop-Preview\companion\control_core.py`
   - `E:\SL-Desktop-Preview\companion\sl_companion.py`
-  - `E:\SL-Desktop-Preview\companion\test_companion_097.py`（补充 `req_id` 与 `clear_before_paste` 单测）
+  - `E:\SL-Desktop-Preview\companion\test_companion_097.py`（补充 `req_id` 单测）
 - **验收标准**：
-  1. 展开快捷工具带时屏幕仅存在 1 个输入胶囊，高度紧凑。
-  2. 电脑端单测验证 `paste_text_verified(..., clear_before_paste=True)` 正确执行全选清除后再粘贴且 SHA-256 校验通过。
-  3. 模拟电脑端返回 `focus_mismatch` 或 `read_only` 时，手机端保留已输入草稿不丢失并显示明确失败提示与重试按钮。
+  1. 桌面端单测验证 `paste_text` 携带 `req_id` 时原样回传 `req_id` 与 `sha256` 校验结果。
+  2. 模拟电脑端返回 `focus_mismatch` 或 `read_only` 时，手机端保留已输入草稿不丢失并显示明确失败提示与重试按钮。
 
-### WO-07 · R3 常用指令模板、Gemini 会话级软护栏开关与键盘视口联动
+### WO-07 · R3 常用指令模板（保持 Gemini `manual_only` 手动提交）
 - **优先级**：P2
 - **对应规范**：[03-input-capsule-and-r3.md](03-input-capsule-and-r3.md)
 - **前置依赖**：`WO-06`
-- **目标**：补齐单手高频发指令效率与 Gemini 软护栏可控性，优化键盘弹出时的视口布局。
+- **目标**：补齐单手高频发指令效率，同时坚守 Gemini `manual_only` 防误回车边界（键盘避让已在主线落地）。
 - **范围**：
-  - 做：在快捷工具带增加可编辑的本地高频短语模板条（默认预置 6 条：继续 / 先给方案 / 跑测试 / 总结差异 / 仅解释不动代码 / 检查边界，持久化至 `UserDefaults`）；为 Gemini 槽位提供会话级「允许回车」软开关（默认关闭保护，断连自动复原）；监听 `UIResponder.keyboardWillChangeFrameNotification` 通知工作台隐藏弧形球并优雅避让底部区域。
-  - 不做：不接入第三方语音 SDK（直接沿用系统输入法听写）。
+  - 做：在快捷工具带增加可编辑的本地高频短语模板条（默认预置 6 条：继续 / 先给方案 / 跑测试 / 总结差异 / 仅解释不动代码 / 检查边界，持久化至 `UserDefaults`）。
+  - 不做：不接入第三方语音 SDK；**不解锁 Gemini 自动回车**（维持 `manual_only = true`，需要用户肉眼核对后手动提交）。
 - **涉及文件**：
   - `App/RemoteOverlay.swift`
   - `App/Remote.swift`
 - **验收标准**：
-  1. 点击模板短语可一键填入胶囊或直接发送；新增/删除模板重启 App 后持久化保留。
-  2. Gemini 槽位默认拦截自动回车，手动打开会话开关后可发送并回车，断开重连后自动恢复默认防误回车保护。
+  1. 点击模板短语可一键填入胶囊或对非护栏槽位发送；新增/删除模板重启 App 后持久化保留。
+  2. Gemini 槽位点击模板仅填入/原样粘贴，绝不自动发送回车。
 
 ---
 
 ## Batch 3A · 灵动岛与通知常驻
 
-### WO-08 · 灵动岛状态机修复、节流、`staleDate` 与展开态多直达按钮
+### WO-08 · 灵动岛展开态多直达按钮与 RTT 节流（扣除已完成逐帧修复/过期/分槽状态）
 - **优先级**：P1
 - **对应规范**：[04-live-activity-and-persistent-notify.md](04-live-activity-and-persistent-notify.md)
 - **前置依赖**：无
-- **目标**：彻底修复每 10 帧覆盖状态为“只读查看中”的 Bug，补齐 9 态状态机、省电挂起态、线路徽标与展开态快捷直达。
+- **目标**：在已落地的当前槽/完工槽分离、控制权同步、`staleDate` 与小组件离线过期判定基础上，补齐 `>= 3.0s` RTT 更新节流与展开态多按钮直达。
 - **范围**：
   - 做：在 `Shared/SLActivityAttributes.swift` 扩展 `SLRemoteActivityPhase`（新增 `reconnecting` / `controlling` / `agentDone` / `suspended`）与 `routeTag` / `doneSlotId` / `updatedAt` 字段；在 `App/LiveActivityManager.swift` 加入状态去重与 `>= 3.0s` RTT 更新节流，并正确设置 `staleDate`；清理 `App/Remote.swift` 中 `applyDecodedFrame` 的硬编码刷新，改为统一快照上报；在 `suspendSocketForBackground` 切入 `.suspended`；升级 `SLWidget/SLWidgetBundle.swift` 紧凑态与展开态 3 按钮直达。
   - 不做：不强制启用会破坏个人免费自签的推送 Entitlement。
@@ -236,11 +236,11 @@
 
 ## Batch 3B · 60fps 串流 Stage 1
 
-### WO-10 · SLF2 极速提帧（Windows WGC/TurboJPEG + iOS 后台解码与 CALayer 上屏）
+### WO-10 · SLF2 极速提帧（Windows WGC/TurboJPEG + iOS CALayer 上屏；扣除已完成后台串行解码）
 - **优先级**：P1
 - **对应规范**：[05-60fps-streaming-experience.md](05-60fps-streaming-experience.md)
 - **前置依赖**：建议在 `WO-16` 之后
-- **目标**：在完全兼容现有 SLF2 协议的前提下，将实际帧率从 4–6 fps 提升至 20–30 fps，消除 iOS 主线程解码卡顿。
+- **目标**：在已落地的 SLF2/JSON 串行后台解码与静止 FPS 回落基础上，引入 Windows WGC/TurboJPEG（按帧起始时刻控频）与 iOS `CALayer` 直出，实测提升至 20–30 fps。
 - **范围**：
   - 做：Windows 端抽象 `FrameCapturer`（优先 DXGI/WGC 仅抓锁定窗口区，失败回退 `ImageGrab`），编码关闭 `optimize=True` 并优先使用 `PyTurboJPEG`，放开 `direct_interval = 0.033s` / `motion_interval = 0.05s` 与按 RTT 动态调整 `max_inflight_frames (2..8)`；iOS 端新增 `App/RemoteCanvasLayer.swift`（后台专用解码队列 + `UIViewRepresentable` `CALayer.contents` 直出，绕开 SwiftUI `Image` 全树重算）。
   - 不做：本单不改协议魔数（仍发 `SLF2`），确保新旧版本平滑过渡。
@@ -286,6 +286,7 @@
   - `App/RemoteAgentHubSheet.swift`（新增）
   - `App/Remote.swift`
   - `App/RemoteOverlay.swift`
+  - `App/Panel.swift`（最近页展示脱敏会话动态流）
 - **验收标准**：
   1. 真机端到端走通「从 Gemini 拉取原文 → 接力给反重力 → SHA-256 校验通过粘贴」，原文换行与特殊字符零损耗。
   2. 触发「恢复全部桌面窗口」后，电脑端所有曾被缩窄的窗口复原至记录尺寸。
@@ -331,12 +332,13 @@
 
 ---
 
-## 并行派活防撞矩阵（供调度员直接参考）
+## 并行派活防撞矩阵（审查 #16 修订：按实际写入文件独占排程）
 
-| 并发通道 | 可同时派出的工单组合 | 文件隔离说明 |
+| 并发波次 | 可同时派出的工单组合 | 写入文件隔离与依赖说明 |
 | --- | --- | --- |
-| **第一波并行** | `WO-15`（配置/校验） + `WO-01`（Glass 令牌） | 零文件交集，完全安全并行 |
-| **第二波并行** | `WO-03`（截图/门禁） + `WO-04`（`RemoteOverlay` 弧形球） + `WO-10` 桌面端部分（`capture_fast.py`） | 分别落盘于 `tools/`、`RemoteOverlay.swift` 与桌面仓库，零冲突 |
-| **第三波串行（`Remote.swift` 独占）** | 按顺序依次合入：`WO-16` → `WO-05` → `WO-06` → `WO-08` | 避免 4 个人同时冲突修改 2300 行 `App/Remote.swift` |
-| **第四波并行** | `WO-07`（模板/键盘） + `WO-09`（Notifier/Webhook） + `WO-13`（桌面端四端巡检） | iOS 新增文件与桌面端各自独立 |
-| **第五波并行** | `WO-14`（iOS 四端抽屉） + `WO-11` 桌面端部分（`video_encoder.py`） | 跨端按协议并行开发，最后联调合流 |
+| **第一波并行** | `WO-15`（`project.yml` / `check_ipa.py` / `check_hk_relay.ps1`） + `WO-01`（`Glass.swift` 及样式令牌） | 零文件交集；`WO-15` 须先完成真机失败错误码采集 |
+| **第二波串行/隔离** | `WO-02`（弹层壳）→ `WO-03`（`sim.sh` / `check_screens.py` / Debug 钩子）；同时可并行 `WO-10` 桌面端（`capture_fast.py`） | `WO-02`/`WO-03` 均触碰 `SL.swift` / `Remote.swift`，按序串行，不与 `WO-04` 争抢 `Remote.swift` |
+| **第三波串行（`Remote.swift` 独占）** | 按顺序依次合入：`WO-16` → `WO-04` → `WO-05` → `WO-06` → `WO-07` → `WO-08` → `WO-10` iOS 端（`RemoteCanvasLayer.swift` + `Remote.swift`） | 所有写入 `App/Remote.swift` 的工单严格独占时段，杜绝合并冲突 |
+| **第四波（伴随端串行、跨端隔离）** | 先 `WO-09`（`RemoteNotifier.swift` + `SL.swift` + `Remote.swift` + `sl_companion.py`）→ 再 `WO-13`（`control_core.py` + `sl_companion.py` + `companion_ui.py`） | 避免 `WO-09` 与 `WO-13` 同时修改 `sl_companion.py` |
+| **第五波（依赖闭环后并行）** | `WO-14`（依赖 `WO-13` 完成后合入：`RemoteAgentHubSheet.swift` + `Remote.swift` + `RemoteOverlay.swift` + `Panel.swift`） + `WO-11` 桌面端（`video_encoder.py`） | 顶栏**轻点槽位名**归 `WO-14` 态势抽屉，**长按顶栏**归 `WO-12` 延迟诊断 |
+| **第六波串行（60fps 硬解与诊断）** | `WO-11` iOS 端（`RemoteVideoLayer.swift` + `Remote.swift`）→ `WO-12`（码控、温控与顶栏长按诊断浮层） | 补齐完整依赖链，覆盖全部 16 张工单（`WO-01`~`WO-16`） |
