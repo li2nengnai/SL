@@ -3,6 +3,7 @@ import SwiftUI
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -78,7 +79,7 @@ struct Panel: View {
     }
 
     @ViewBuilder
-    private func sectionCard<Content: View>(
+    private func glassCard<Content: View>(
         header: String? = nil,
         footer: String? = nil,
         @ViewBuilder content: () -> Content
@@ -88,19 +89,19 @@ struct Panel: View {
             if let header, !header.isEmpty {
                 Text(header)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.68))
                     .padding(.horizontal, 14)
             }
             VStack(spacing: 0) {
                 content()
             }
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
             .clipShape(shape)
+            .slGlass(in: shape, style: .home)
             .contentShape(shape)
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.68))
                     .padding(.horizontal, 14)
             }
         }
@@ -108,14 +109,15 @@ struct Panel: View {
 
     private var rowDivider: some View {
         Divider()
-            .overlay(Color(uiColor: .separator).opacity(0.45))
+            .overlay(scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07))
             .padding(.leading, 16)
     }
 
     private var spaces: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                sectionCard(footer: "也可以在云海上左右轻扫切换空间。") {
+            SLGlassGroup(spacing: 14) {
+                VStack(spacing: 18) {
+                    glassCard(footer: "也可以在云海上左右轻扫切换空间。") {
                         ForEach(Array(desk.data.spaces.enumerated()), id: \.element.id) { idx, space in
                             if idx > 0 { rowDivider }
                             HStack(spacing: 10) {
@@ -165,7 +167,7 @@ struct Panel: View {
                         }
                     }
 
-                    sectionCard {
+                    glassCard {
                         Button { create = true; rename = ""; showName = true } label: {
                             Label("新建空间", systemImage: "plus")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -178,14 +180,16 @@ struct Panel: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+            }
         }
         .scrollContentBackground(.hidden)
     }
 
     private var options: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                sectionCard(header: active.name) {
+            SLGlassGroup(spacing: 14) {
+                VStack(spacing: 18) {
+                    glassCard(header: active.name) {
                         Button(action: edit) {
                             Label("布置桌面", systemImage: "rectangle.3.group")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -243,7 +247,7 @@ struct Panel: View {
                         }
                     }
 
-                    sectionCard(footer: "开启系统的「减弱动态效果」后，云海保持静止。") {
+                    glassCard(footer: "开启系统的「减弱动态效果」后，云海保持静止。") {
                         HStack {
                             Text("外观")
                             Spacer()
@@ -282,7 +286,7 @@ struct Panel: View {
                         }
                     }
 
-                    sectionCard(footer: "在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") {
+                    glassCard(footer: "在云海空白处长按可自由摆放。长按组件可以编辑内容或将它设为主按钮。") {
                         Button { choose(desk.data.tool("/import-export")!) } label: {
                             Label("学习备份", systemImage: "archivebox")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -305,15 +309,17 @@ struct Panel: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+            }
         }
         .scrollContentBackground(.hidden)
     }
 
     private var catalog: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                if mode == .library || mode == .add {
-                    sectionCard {
+            SLGlassGroup(spacing: 14) {
+                VStack(spacing: 18) {
+                    if mode == .library || mode == .add {
+                        glassCard {
                         Menu {
                             Button("随手记",systemImage:"note.text") { newItem = Tool(name:"",icon:"note.text",kind:.memo) }
                             Button("网页或项目",systemImage:"link") { newItem = Tool(name:"",icon:"link",kind:.link) }
@@ -347,7 +353,7 @@ struct Panel: View {
                 }
 
                 if mode == .recent {
-                    sectionCard(header: active.name) {
+                    glassCard(header: active.name) {
                         if results.isEmpty {
                             Text("这里会保留最近打开的内容。")
                                 .foregroundStyle(.secondary)
@@ -361,7 +367,7 @@ struct Panel: View {
                         }
                     }
 
-                    sectionCard {
+                    glassCard {
                         if let history = desk.data.tool("/history") {
                             Button { choose(history) } label: {
                                 Text("查看学习记录")
@@ -390,7 +396,7 @@ struct Panel: View {
                     let spaceItems = matches.filter { $0.kind == .space }
 
                     if !personal.isEmpty {
-                        sectionCard(header: "个人") {
+                        glassCard(header: "个人") {
                             ForEach(Array(personal.enumerated()), id: \.element.id) { idx, item in
                                 if idx > 0 { rowDivider }
                                 row(item)
@@ -398,7 +404,7 @@ struct Panel: View {
                         }
                     }
                     if !studyItems.isEmpty {
-                        sectionCard(header: "学习") {
+                        glassCard(header: "学习") {
                             ForEach(Array(studyItems.enumerated()), id: \.element.id) { idx, item in
                                 if idx > 0 { rowDivider }
                                 row(item)
@@ -406,7 +412,7 @@ struct Panel: View {
                         }
                     }
                     if mode != .primary && !spaceItems.isEmpty {
-                        sectionCard(header: "空间") {
+                        glassCard(header: "空间") {
                             ForEach(Array(spaceItems.enumerated()), id: \.element.id) { idx, item in
                                 if idx > 0 { rowDivider }
                                 row(item)
@@ -420,6 +426,7 @@ struct Panel: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+            }
         }
         .scrollContentBackground(.hidden)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索工具、笔记、空间")
@@ -488,15 +495,31 @@ struct Panel: View {
 }
 
 struct PanelSheetBackground: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         if reduceTransparency {
             Rectangle()
-                .fill(Color(uiColor: .systemGroupedBackground))
+                .fill(scheme == .dark ? Color(red: 0.086, green: 0.118, blue: 0.157) : Color(red: 0.969, green: 0.961, blue: 0.945))
         } else {
-            Rectangle()
-                .fill(.regularMaterial)
+            let rim = LinearGradient(
+                colors: scheme == .dark
+                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.32), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.10), .clear]
+                    : [.white.opacity(0.75), .white.opacity(0.22), .clear],
+                startPoint: .top, endPoint: .bottom
+            )
+            ZStack {
+                Color.clear
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 32,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: 32,
+                    style: .continuous
+                )
+                .strokeBorder(rim, lineWidth: 0.75)
+            }
         }
     }
 }
