@@ -318,6 +318,7 @@ final class RemoteClient: NSObject, ObservableObject {
     private var lastInboundAt = Date()
     private var connectStartedAt = Date()
     private var hasReceivedServerResponse = false
+    private var sentProof = false
     private var hasTerminalError = false
     private var isPairingFlow = false
     private var heartbeatTask: Task<Void, Never>?
@@ -353,6 +354,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     func beginPairScan() {
         clearFrameAndSocket()
+        pendingFallbackEndpoints.removeAll()
         hasTerminalError = false
         needsRepair = false
         diagnostic = RemoteDiagnostic()
@@ -360,7 +362,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func connectTrustedHost(silentResume: Bool = false) {
-        guard let rec = trustedHost,
+        guard let rec = pendingSaveRecord ?? trustedHost,
               let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32 else {
             isSilentReconnecting = false
             cachedBackgroundFrame = nil
@@ -423,28 +425,14 @@ final class RemoteClient: NSObject, ObservableObject {
     static func normalizeEndpointInput(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let candidate: String
-        if trimmed.lowercased().hasPrefix("wss://") {
-            if let u = URL(string: trimmed), u.path.isEmpty || u.path == "/" {
-                let host = u.host ?? ""
-                let port = u.port ?? 47831
-                candidate = "wss://\(host):\(port)/ws"
-            } else {
-                candidate = trimmed
-            }
-        } else {
-            let cleanHost = trimmed
-                .replacingOccurrences(of: "https://", with: "")
-                .replacingOccurrences(of: "http://", with: "")
-                .replacingOccurrences(of: "/ws", with: "")
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if cleanHost.contains(":") {
-                candidate = "wss://\(cleanHost)/ws"
-            } else {
-                candidate = "wss://\(cleanHost):47831/ws"
-            }
-        }
-        guard let url = URL(string: candidate), isValidRemoteEndpoint(url) else { return nil }
+        let rawURL = trimmed.contains("://") ? trimmed : "wss://" + trimmed
+        guard var parts = URLComponents(string: rawURL),
+              let scheme = parts.scheme?.lowercased(), ["wss", "https", "http"].contains(scheme),
+              ["", "/", "/ws"].contains(parts.percentEncodedPath) else { return nil }
+        parts.scheme = "wss"
+        parts.port = parts.port ?? 47831
+        parts.path = "/ws"
+        guard let url = parts.url, isValidRemoteEndpoint(url) else { return nil }
         return url.absoluteString
     }
 
@@ -511,13 +499,17 @@ final class RemoteClient: NSObject, ObservableObject {
             let wasBackground = isInBackground
             isInBackground = false
             endBackgroundKeepAliveTask()
-            guard wasBackground || suspendedInBackground else { return }
+            guard wasBackground || suspendedInBackground else {
+                cachedBackgroundFrame = nil
+                return
+            }
             if suspendedInBackground {
                 suspendedInBackground = false
-                guard trustedHost != nil, !needsRepair else { return }
+                guard pendingSaveRecord != nil || trustedHost != nil, !needsRepair else { return }
                 pendingInitialSlot = resumeTargetSlot
                 connectTrustedHost(silentResume: true)
             } else if case .viewOnly = stage, let ws = task, ws.state == .running {
+                cachedBackgroundFrame = nil
                 lastInboundAt = Date()
                 let ping: [String: Any] = ["type": "ping", "ts": Int(Date().timeIntervalSince1970 * 1000)]
                 if let d = try? JSONSerialization.data(withJSONObject: ping), let s = String(data: d, encoding: .utf8) {
@@ -525,7 +517,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
             } else if case .hostStatus = stage, let ws = task, ws.state == .running {
                 lastInboundAt = Date()
-            } else if cachedBackgroundFrame != nil, trustedHost != nil, !needsRepair {
+            } else if task != nil, pendingSaveRecord != nil || trustedHost != nil, !needsRepair {
                 pendingInitialSlot = resumeTargetSlot
                 connectTrustedHost(silentResume: true)
             }
@@ -561,8 +553,8 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func suspendSocketForBackground() {
+        guard isInBackground, !suspendedInBackground, task != nil else { return }
         endBackgroundKeepAliveTask()
-        guard !suspendedInBackground else { return }
         if let img = frameImage {
             cachedBackgroundFrame = img
         }
@@ -581,6 +573,7 @@ final class RemoteClient: NSObject, ObservableObject {
             cancelToDisconnected()
             trustedHost = nil
             pendingSaveRecord = nil
+            Self.cachedPendingSaveRecord = nil
             keychainError = nil
             needsRepair = false
         case .failure:
@@ -634,6 +627,7 @@ final class RemoteClient: NSObject, ObservableObject {
         connectStartedAt = Date()
         lastInboundAt = connectStartedAt
         hasReceivedServerResponse = false
+        sentProof = false
         hasTerminalError = false
         diagnostic = RemoteDiagnostic(
             target: "\(url.host ?? ""):\(url.port ?? 47831)",
@@ -713,7 +707,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
 
         // Fast 1.2s LAN probe when a WAN/ECS fallback is queued; full 10s budget on the final candidate
-        let hasFallback = !pendingFallbackEndpoints.isEmpty
+        let hasFallback = Self.isPrivateLANHost(url.host ?? "") && !pendingFallbackEndpoints.isEmpty
         initialBudgetTask = Task { [weak self] in
             if hasFallback {
                 try? await Task.sleep(for: .milliseconds(1200))
@@ -814,12 +808,20 @@ final class RemoteClient: NSObject, ObservableObject {
         guard let rawData, let pkt = try? JSONDecoder().decode(RemotePacket.self, from: rawData) else { return }
 
         switch pkt.type {
+        case "challenge", "pair_pending", "welcome", "error", "stopped", "pong":
+            break
+        default:
+            guard case .viewOnly = stage else { return }
+            if let sid = pkt.sid, sid != expectedSid { return }
+        }
+
+        switch pkt.type {
         case "pong":
             guard hasReceivedServerResponse else { return }
             switch stage {
             case .waiting, .hostStatus, .viewOnly:
                 markValidProtocolResponse(ws, gen: gen)
-                if let sentTs = pkt.ts, sentTs > 0 {
+                if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
                     rttMs = max(1, Int(nowMs - sentTs))
                 }
@@ -837,7 +839,7 @@ final class RemoteClient: NSObject, ObservableObject {
             LiveActivityManager.shared.update(hostName: host, phase: .waiting, connectionState: "等待电脑批准", taskProgress: 0.5, statusDetail: "请在电脑确认")
 
         case "challenge":
-            guard !isPairingFlow, case .connecting = stage,
+            guard !isPairingFlow, !sentProof, case .connecting = stage,
                   let serverNonce = pkt.nonce, !serverNonce.isEmpty else { return }
             markValidProtocolResponse(ws, gen: gen)
             guard pkt.host_fp == expectedFpHex else {
@@ -858,9 +860,8 @@ final class RemoteClient: NSObject, ObservableObject {
             }
             diagnostic.stage = "设备签名验证中"
             let proof: [String: Any] = ["type": "auth_proof", "sig": sig]
-            if let d = try? JSONSerialization.data(withJSONObject: proof), let s = String(data: d, encoding: .utf8) {
-                ws.send(.string(s)) { _ in }
-            }
+            sentProof = true
+            sendJSON(proof)
 
         case "welcome":
             let pktState = pkt.state ?? ""
@@ -871,6 +872,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 } else {
                     switch stage {
                     case .connecting, .hostStatus:
+                        guard sentProof else { return false }
                         return pktState == "view_only" || pktState == "status_only"
                     default:
                         return false
@@ -892,13 +894,14 @@ final class RemoteClient: NSObject, ObservableObject {
             hasDecodedFirstFrame = false
 
             let nowTs = Date().timeIntervalSince1970
+            let previous = isPairingFlow ? nil : (pendingSaveRecord ?? trustedHost)
             let rec = TrustedHostRecord(
                 host: host,
-                ep: isPairingFlow ? pendingRecordEndpoint : (trustedHost?.ep ?? pendingRecordEndpoint),
-                lanEp: trustedHost?.lanEp,
-                wanEp: trustedHost?.wanEp,
+                ep: previous?.ep ?? pendingRecordEndpoint,
+                lanEp: previous?.lanEp,
+                wanEp: previous?.wanEp,
                 fp: expectedFpHex,
-                pairedAt: trustedHost?.pairedAt ?? nowTs,
+                pairedAt: previous?.pairedAt ?? nowTs,
                 lastConnected: nowTs
             )
             if case .failure = RemoteKeychain.saveHost(rec) {
@@ -1056,13 +1059,14 @@ final class RemoteClient: NSObject, ObservableObject {
 
         case "stopped":
             guard let reason = pkt.reason, !reason.isEmpty else { return }
+            if reason == "revoked" { needsRepair = true }
             markValidProtocolResponse(ws, gen: gen)
             sendStopAndClose(nextStage: .ended(reason: Self.mapReason(reason)), announce: "已断开连接")
 
         case "error":
             guard let code = pkt.reason, !code.isEmpty else { return }
             markValidProtocolResponse(ws, gen: gen)
-            if code == "revoked_or_unknown" || code == "auth_failed" {
+            if ["revoked", "revoked_or_unknown", "auth_failed", "replay_rejected"].contains(code) {
                 needsRepair = true
             }
             recordTerminalError(domain: "SLHost", code: code, reason: Self.mapReason(code))
@@ -1177,7 +1181,8 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func recordTerminalError(domain: String, code: String, reason: String) {
-        if !hasReceivedServerResponse, !isPairingFlow, !needsRepair, !pendingFallbackEndpoints.isEmpty, let fpBytes = activeFpBytes {
+        if (domain == NSURLErrorDomain || domain == "SLTimeout" || domain == NSPOSIXErrorDomain),
+           !hasReceivedServerResponse, !isPairingFlow, !needsRepair, !pendingFallbackEndpoints.isEmpty, let fpBytes = activeFpBytes {
             let next = pendingFallbackEndpoints.removeFirst()
             activeRouteLabel = next.label
             startConnection(
@@ -1191,11 +1196,12 @@ final class RemoteClient: NSObject, ObservableObject {
             )
             return
         }
-        if isInBackground && trustedHost != nil && !needsRepair {
+        if isInBackground && (pendingSaveRecord != nil || trustedHost != nil) && !needsRepair && domain != "SLHost" {
             suspendSocketForBackground()
             return
         }
         if hasTerminalError { return }
+        endBackgroundKeepAliveTask()
         hasTerminalError = true
         pendingFallbackEndpoints.removeAll()
         isSilentReconnecting = false
@@ -1221,6 +1227,8 @@ final class RemoteClient: NSObject, ObservableObject {
         suspendedInBackground = false
         isSilentReconnecting = false
         resumeTargetSlot = nil
+        pendingInitialSlot = nil
+        pendingPullClipboard = false
         if let ws = task {
             ws.send(.string("{\"type\":\"stop\"}")) { _ in }
         }
@@ -1348,7 +1356,14 @@ final class RemoteClient: NSObject, ObservableObject {
         guard let ws = task,
               let d = try? JSONSerialization.data(withJSONObject: obj),
               let s = String(data: d, encoding: .utf8) else { return }
-        ws.send(.string(s)) { _ in }
+        ws.send(.string(s)) { [weak self] error in
+            guard let error else { return }
+            Task { @MainActor in
+                guard let self, self.task === ws else { return }
+                let ns = error as NSError
+                self.recordTerminalError(domain: ns.domain, code: "\(ns.code)", reason: "发送失败，连接已断开。")
+            }
+        }
     }
 
     private func showIslandDroplet(_ text: String) {
@@ -1395,6 +1410,7 @@ final class RemoteClient: NSObject, ObservableObject {
         currentFps = 0
         isHighQualityStill = false
         if !preserveCachedFrame {
+            slots = RemoteAgentSlot.defaults
             cachedBackgroundFrame = nil
             lockedSlot = "full_screen"
             lockedManualOnly = false
@@ -1446,15 +1462,16 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private static func isValidRemoteEndpoint(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "wss",
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path(percentEncoded: true) == "/ws",
               url.port == 47831,
-              url.path == "/ws",
               let host = url.host, !host.isEmpty else { return false }
         let segs = host.split(separator: ".", omittingEmptySubsequences: false)
         if segs.count == 4, segs.allSatisfy({ !$0.isEmpty && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }) {
             var octets: [Int] = []
             octets.reserveCapacity(4)
             for seg in segs {
-                guard let val = Int(seg), (0...255).contains(val) else { return false }
+                guard let val = Int(seg), String(val) == seg, (0...255).contains(val) else { return false }
                 octets.append(val)
             }
             // Allow Tailscale 100.64/10, RFC1918 LAN, or public IPv4 (for FRP); reject 0.x, loopback 127.x, multicast >=224.
@@ -1464,14 +1481,52 @@ final class RemoteClient: NSObject, ObservableObject {
         // Allow valid ASCII DNS hostname for FRP / custom domain (must contain a dot, pinned by leaf SHA-256).
         let lower = host.lowercased()
         guard lower.contains("."), lower.count <= 253, !lower.hasPrefix("."), !lower.hasSuffix(".") else { return false }
-        return lower.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+        let labels = lower.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.last?.contains(where: { $0.isLetter }) == true else { return false }
+        return labels.allSatisfy { label in
+            (1...63).contains(label.count) && label.first != "-" && label.last != "-" &&
+            label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
     }
 }
 
-private final class PinningDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+#if DEBUG && targetEnvironment(simulator)
+extension RemoteClient {
+    static func checkRemoteProtocol() {
+        let lan = "wss://192.168.1.10:47831/ws"
+        let wan = "wss://edge.example.com:47831/ws"
+        let primary = "wss://100.64.1.2:47831/ws"
+        precondition(normalizeEndpointInput(" 192.168.1.10 ") == lan)
+        precondition(normalizeEndpointInput("wss://edge.example.com/ws") == wan)
+        for bad in ["127.0.0.1", "127.1", "0.0.0.0", "224.1.2.3", "bad..example", "user@edge.example.com",
+                    "wss://edge.example.com:443/ws", wan + "?token=x", wan + "#fragment", wan + "/ws"] {
+            precondition(normalizeEndpointInput(bad) == nil, bad)
+        }
+        var host = TrustedHostRecord(host: "test", ep: primary, lanEp: lan, wanEp: wan, fp: "", pairedAt: 1)
+        precondition(orderedCandidates(for: host).map { $0.url.absoluteString } == [lan, wan, primary])
+        host.lanEp = primary
+        precondition(orderedCandidates(for: host).map { $0.url.absoluteString } == [primary, wan])
+        let client = RemoteClient()
+        let ws = URLSession.shared.webSocketTask(with: URL(string: primary)!)
+        client.stage = .connecting(host: "test")
+        client.handleMessage(.string(#"{"type":"control_mode","control_enabled":true}"#), ws: ws, gen: 0)
+        precondition(!client.controlEnabled && !client.hasReceivedServerResponse)
+        client.handleMessage(.string(#"{"type":"welcome","trusted":true,"sid":"test","ver":1,"state":"view_only"}"#), ws: ws, gen: 0)
+        precondition(client.diagnostic.errorCode == "invalid_welcome")
+        ws.cancel()
+    }
+}
+#endif
+
+private final class PinningDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let expectedFingerprint: Data
 
     init(expectedFingerprint: Data) { self.expectedFingerprint = expectedFingerprint }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
@@ -1575,7 +1630,7 @@ struct RemoteView: View {
                         icon: "lock.shield",
                         accent: viewOnlyAccent,
                         title: "正在连接「\(host)」…",
-                        subtitle: "正在验证电脑身份与设备签名（6 秒建连预算）。",
+                        subtitle: "正在验证电脑身份与设备签名。",
                         actionTitle: "取消连接",
                         isPrimaryAction: false
                     ) { client.cancelToDisconnected() }
@@ -1650,7 +1705,7 @@ struct RemoteView: View {
         .onAppear {
             client.pendingInitialSlot = initialSlot
             client.pendingPullClipboard = autoPullClipboard
-            if initialSlot != nil, client.trustedHost != nil, case .disconnected = client.stage {
+            if initialSlot != nil, client.pendingSaveRecord == nil, client.trustedHost != nil, case .disconnected = client.stage {
                 client.connectTrustedHost()
             }
         }

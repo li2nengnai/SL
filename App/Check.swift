@@ -3,6 +3,7 @@ import SwiftUI
 
 extension Learning {
     func checkOfflineStudy() throws {
+        RemoteClient.checkRemoteProtocol()
         let original = progress
         let sample = seed.questions.first { $0.type == "single" }!
         let correct = grade(sample,Response(choices:[sample.solution]))!
@@ -50,7 +51,7 @@ extension Learning {
         precondition(decoded.active.pins.first?.id == "/practice" && decoded.active.recent == ["/practice"])
         home.remove(desk.id)
         precondition(home.active.id == "personal")
-        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery and layout OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
+        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery, layout and remote protocol OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }
 }
 #endif
