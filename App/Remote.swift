@@ -1115,10 +1115,11 @@ final class RemoteClient: NSObject, ObservableObject {
         guard seq > frameSeq else { return }
         let fullSize = CGSize(width: fullW, height: fullH)
         let rect = flags & 1 == 0 ? CGRect(x: x, y: y, width: tw, height: th) : nil
-        let base = frameSize == fullSize ? frameImage : nil
+        let base = frameImage
+        let upgradeStill = lockedSlot == "full_screen" && isHighQualityStill && flags & 2 != 0
         // Await one decode before receiving the next delta. Never queue a backlog of decoded screens.
         let image = await Task.detached(priority: .userInitiated) {
-            Self.renderFrame(data.subdata(in: (24 + sidLen)..<data.count), size: fullSize, rect: rect, base: base)
+            Self.renderFrame(data.subdata(in: (24 + sidLen)..<data.count), size: fullSize, rect: rect, base: base, upgradeStill: upgradeStill)
         }.value
         guard connectionGeneration == gen, task === ws else { return }
         guard let image else {
@@ -1128,12 +1129,19 @@ final class RemoteClient: NSObject, ObservableObject {
         applyDecodedFrame(image: image, fullSize: fullSize, hqStill: flags & 2 != 0, seq: seq, ws: ws, gen: gen)
     }
 
-    nonisolated private static func renderFrame(_ bytes: Data, size: CGSize, rect: CGRect?, base: UIImage?) -> UIImage? {
+    nonisolated private static func renderFrame(_ bytes: Data, size: CGSize, rect: CGRect?, base: UIImage?, upgradeStill: Bool = false) -> UIImage? {
         guard size.width > 0, size.height > 0, size.width <= 8192, size.height <= 8192,
               size.width * size.height <= 16_777_216 else { return nil }
         let bounds = CGRect(origin: .zero, size: size)
         if let rect {
-            guard base != nil, !rect.isEmpty, bounds.contains(rect) else { return nil }
+            guard let base, !rect.isEmpty, bounds.contains(rect) else { return nil }
+            if base.size != size {
+                // SLF2 follows a downscaled still with native tiles. The shorter edge rounds to a whole pixel.
+                let scale = max(base.size.width, base.size.height) / max(size.width, size.height)
+                guard upgradeStill, scale < 1,
+                      abs(size.width * scale - base.size.width) <= 0.5,
+                      abs(size.height * scale - base.size.height) <= 0.5 else { return nil }
+            }
         }
         let expected = rect?.size ?? size
         guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
@@ -1557,6 +1565,10 @@ extension RemoteClient {
         let bytes = UIGraphicsImageRenderer(size: tile.size, format: format).jpegData(withCompressionQuality: 1) { _ in }
         precondition(renderFrame(bytes, size: tile.size, rect: nil, base: nil)?.size == tile.size)
         precondition(renderFrame(bytes, size: size, rect: tile, base: base)?.size == size)
+        let preview = UIGraphicsImageRenderer(size: tile.size, format: format).image { _ in }
+        precondition(renderFrame(bytes, size: size, rect: tile, base: preview, upgradeStill: true)?.size == size)
+        precondition(renderFrame(bytes, size: size, rect: tile, base: preview) == nil)
+        precondition(renderFrame(bytes, size: CGSize(width: 12, height: 8), rect: tile, base: preview, upgradeStill: true) == nil)
         precondition(renderFrame(bytes, size: size, rect: tile, base: nil) == nil)
         precondition(renderFrame(bytes, size: size, rect: tile.offsetBy(dx: 1, dy: 0), base: base) == nil)
         precondition(renderFrame(bytes, size: size, rect: nil, base: nil) == nil)
