@@ -314,6 +314,7 @@ final class RemoteClient: NSObject, ObservableObject {
     private var windowWaitStartedAt: Date?
     private var resumeTargetSlot: String?
     private var selectingSlot: String?
+    private var lastCompletedSlot: (slot: String, name: String)?
     private var pendingFallbackEndpoints: [(url: URL, label: String)] = []
     private var activeFpBytes: Data?
 
@@ -571,7 +572,49 @@ final class RemoteClient: NSObject, ObservableObject {
         endBackgroundKeepAliveTask()
         rememberResumeWindow()
         suspendedInBackground = true
+        syncLiveActivity(suspended: true)
         clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
+    }
+
+    private func syncLiveActivity(suspended: Bool = false) {
+        let host = expectedHost.isEmpty ? (trustedHost?.host ?? "") : expectedHost
+        guard !host.isEmpty else { return }
+        let activeName = slotDisplayName(lockedSlot)
+        let online = slots.filter(\.online).count
+        if suspended {
+            LiveActivityManager.shared.update(
+                hostName: host,
+                phase: .suspended,
+                connectionState: "后台待机 · 轻点重连",
+                agentName: activeName,
+                taskProgress: 1.0,
+                statusDetail: "已挂起",
+                slotId: lockedSlot,
+                onlineCount: online,
+                completedSlotId: lastCompletedSlot?.slot,
+                completedAgentName: lastCompletedSlot?.name,
+                isConnected: false,
+                staleAfter: 900
+            )
+            return
+        }
+        guard case .viewOnly = stage else { return }
+        let phase: SLRemoteActivityPhase = isInputReady ? .controlling : .viewing
+        let state = isInputReady ? "可控操作" : "只读查看中"
+        LiveActivityManager.shared.update(
+            hostName: host,
+            phase: phase,
+            connectionState: state,
+            agentName: activeName,
+            taskProgress: 1.0,
+            statusDetail: rttMs.map { "\($0)ms" } ?? "已连接",
+            slotId: lockedSlot,
+            onlineCount: online,
+            completedSlotId: lastCompletedSlot?.slot,
+            completedAgentName: lastCompletedSlot?.name,
+            isConnected: true,
+            staleAfter: 180
+        )
     }
 
     func releaseCachedFrames() {
@@ -653,7 +696,7 @@ final class RemoteClient: NSObject, ObservableObject {
             errorCode: "—"
         )
         stage = .connecting(host: host)
-        LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中", taskProgress: 0.25, statusDetail: "安全握手中")
+        LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中", taskProgress: 0.25, statusDetail: "安全握手中", isConnected: false, staleAfter: 60)
 
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
@@ -871,7 +914,7 @@ final class RemoteClient: NSObject, ObservableObject {
             let code = pkt.code ?? activeCode
             diagnostic.stage = "等待电脑批准"
             stage = .waiting(host: host, code: code)
-            LiveActivityManager.shared.update(hostName: host, phase: .waiting, connectionState: "等待电脑批准", taskProgress: 0.5, statusDetail: "请在电脑确认")
+            LiveActivityManager.shared.update(hostName: host, phase: .waiting, connectionState: "等待电脑批准", taskProgress: 0.5, statusDetail: "请在电脑确认", isConnected: false, staleAfter: 120)
 
         case "challenge":
             guard !isPairingFlow, !sentProof, case .connecting = stage,
@@ -963,7 +1006,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
                 stage = .hostStatus(host: host, desktopState: dstate)
                 let phase: SLRemoteActivityPhase = dstate == "awaiting_login" ? .awaitingLogin : .locked
-                LiveActivityManager.shared.update(hostName: host, phase: phase, connectionState: label, taskProgress: 1.0, statusDetail: "零抓帧")
+                LiveActivityManager.shared.update(hostName: host, phase: phase, connectionState: label, taskProgress: 1.0, statusDetail: "零抓帧", isConnected: true, staleAfter: 300)
                 UIAccessibility.post(notification: .announcement, argument: label)
             } else {
                 diagnostic.stage = "等待首帧"
@@ -1034,6 +1077,7 @@ final class RemoteClient: NSObject, ObservableObject {
             if let ce = pkt.control_enabled { controlEnabled = ce }
             showActionFeedback(controlEnabled ? "电脑端已开启受控模式" : "电脑端已切回只读模式")
             updateWindowStatus(pkt)
+            if hasDecodedFirstFrame { syncLiveActivity() }
 
         case "clipboard_sync":
             markValidProtocolResponse(ws, gen: gen)
@@ -1081,17 +1125,9 @@ final class RemoteClient: NSObject, ObservableObject {
             markValidProtocolResponse(ws, gen: gen)
             if let doneSlot = pkt.slot {
                 let doneName = slotDisplayName(doneSlot)
+                lastCompletedSlot = (doneSlot, doneName)
                 showIslandDroplet("\(doneName) 已完工")
-                LiveActivityManager.shared.update(
-                    hostName: expectedHost,
-                    phase: .viewing,
-                    connectionState: "\(doneName) 已完工",
-                    agentName: doneName,
-                    taskProgress: 1.0,
-                    statusDetail: "等待查看",
-                    slotId: doneSlot,
-                    onlineCount: slots.filter(\.online).count
-                )
+                syncLiveActivity()
                 requestWindowList()
             }
 
@@ -1241,12 +1277,7 @@ final class RemoteClient: NSObject, ObservableObject {
             diagnostic.stage = "已连接（\(state)）"
             diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
             UIAccessibility.post(notification: .announcement, argument: diagnostic.stage)
-            LiveActivityManager.shared.update(
-                hostName: expectedHost, phase: .viewing, connectionState: state,
-                agentName: slotDisplayName(lockedSlot), taskProgress: 1.0,
-                statusDetail: rttMs.map { "\($0)ms" } ?? "已连接",
-                slotId: lockedSlot, onlineCount: slots.filter(\.online).count
-            )
+            syncLiveActivity()
         }
         sendFrameAck(seq: seq)
     }
@@ -1298,7 +1329,7 @@ final class RemoteClient: NSObject, ObservableObject {
         clearFrameAndSocket(endLiveActivity: !canRetrySameHost)
         if canRetrySameHost {
             let host = expectedHost.isEmpty ? (trustedHost?.host ?? "Windows 电脑") : expectedHost
-            LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接")
+            LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接", isConnected: false, staleAfter: 300)
         }
         stage = .failed(reason: reason)
         UIAccessibility.post(notification: .announcement, argument: reason)
@@ -1364,6 +1395,9 @@ final class RemoteClient: NSObject, ObservableObject {
             resetFrame()
             lockedSlot = slot
             lockedManualOnly = false
+        }
+        if lastCompletedSlot?.slot == slot {
+            lastCompletedSlot = nil
         }
         lockedManualOnly = slot == "gemini" || (manualOnly ?? slots.first { $0.slot == slot }?.manualOnly ?? lockedManualOnly)
     }
@@ -1577,6 +1611,7 @@ final class RemoteClient: NSObject, ObservableObject {
             cachedBackgroundFrame = nil
             lockedSlot = "full_screen"
             lockedManualOnly = false
+            lastCompletedSlot = nil
             slotSnapshots.removeAll()
         }
         controlEnabled = false
@@ -1808,6 +1843,22 @@ extension RemoteClient {
                 precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: offs.last!, entries: entries, containerWidth: 393, mirrored: mirrored) == entries.last?.slot)
             }
         }
+        // #13: Separate current slot vs completed slot and widget snapshot freshness
+        client.stage = .viewOnly(host: "test", code: "")
+        client.expectedHost = "test"
+        client.lockedSlot = "antigravity"
+        client.hasDecodedFirstFrame = true
+        client.handleMessage(.string(#"{"type":"agent_idle_done","slot":"dsh"}"#), ws: ws, gen: 0)
+        precondition(client.lockedSlot == "antigravity" && client.lastCompletedSlot?.slot == "dsh")
+        let now = Date()
+        let freshSnap = SLWidgetSnapshot(hostName: "test", activeAgent: "反重力", activeSlot: "antigravity", statusDetail: "12ms", onlineCount: 2, updatedAt: now.timeIntervalSince1970, phase: .controlling, isConnected: true, completedSlot: "dsh", completedAgent: "DSH", expiresAt: now.addingTimeInterval(120).timeIntervalSince1970)
+        precondition(freshSnap.isLive(at: now))
+        precondition(!freshSnap.isLive(at: now.addingTimeInterval(125)))
+        let offlineSnap = SLWidgetSnapshot(hostName: "test", activeAgent: "反重力", activeSlot: "antigravity", statusDetail: "已挂起", onlineCount: 2, updatedAt: now.timeIntervalSince1970, phase: .suspended, isConnected: false, expiresAt: now.timeIntervalSince1970)
+        precondition(!offlineSnap.isLive(at: now))
+        let legacyJSON = #"{"hostName":"old","activeAgent":"反重力","activeSlot":"antigravity","statusDetail":"18ms","onlineCount":1,"updatedAt":1000}"#
+        let decodedLegacy = try? JSONDecoder().decode(SLWidgetSnapshot.self, from: Data(legacyJSON.utf8))
+        precondition(decodedLegacy?.hostName == "old" && decodedLegacy?.isLive(at: now) == false)
         client.cancelToDisconnected()
         ws.cancel()
     }

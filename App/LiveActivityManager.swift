@@ -17,8 +17,14 @@ final class LiveActivityManager {
         taskProgress: Double,
         statusDetail: String,
         slotId: String = "full_screen",
-        onlineCount: Int = 0
+        onlineCount: Int = 0,
+        completedSlotId: String? = nil,
+        completedAgentName: String? = nil,
+        isConnected: Bool = true,
+        staleAfter: TimeInterval = 180
     ) {
+        let now = Date()
+        let staleDate = now.addingTimeInterval(max(30, staleAfter))
         SLWidgetSnapshot.save(
             SLWidgetSnapshot(
                 hostName: hostName,
@@ -26,7 +32,12 @@ final class LiveActivityManager {
                 activeSlot: slotId,
                 statusDetail: statusDetail,
                 onlineCount: onlineCount,
-                updatedAt: Date().timeIntervalSince1970
+                updatedAt: now.timeIntervalSince1970,
+                phase: phase,
+                isConnected: isConnected,
+                completedSlot: completedSlotId,
+                completedAgent: completedAgentName,
+                expiresAt: isConnected ? staleDate.timeIntervalSince1970 : now.timeIntervalSince1970
             )
         )
         WidgetCenter.shared.reloadTimelines(ofKind: "SLAgentQuickWidget")
@@ -38,7 +49,9 @@ final class LiveActivityManager {
             taskProgress: taskProgress,
             statusDetail: statusDetail,
             slotId: slotId,
-            onlineCount: onlineCount
+            onlineCount: onlineCount,
+            completedSlotId: completedSlotId,
+            completedAgentName: completedAgentName
         )
         if let existing = currentActivity, existing.attributes.hostName != hostName {
             currentActivity = nil
@@ -57,7 +70,7 @@ final class LiveActivityManager {
         }
         if let existing = currentActivity, existing.attributes.hostName == hostName {
             Task {
-                await existing.update(ActivityContent(state: state, staleDate: nil))
+                await existing.update(ActivityContent(state: state, staleDate: staleDate))
             }
             return
         }
@@ -65,7 +78,7 @@ final class LiveActivityManager {
         do {
             currentActivity = try Activity.request(
                 attributes: attrs,
-                content: ActivityContent(state: state, staleDate: nil),
+                content: ActivityContent(state: state, staleDate: staleDate),
                 pushType: nil
             )
         } catch {
@@ -74,6 +87,8 @@ final class LiveActivityManager {
     }
 
     func endAll() {
+        SLWidgetSnapshot.clear()
+        WidgetCenter.shared.reloadTimelines(ofKind: "SLAgentQuickWidget")
         let active = currentActivity
         currentActivity = nil
         if let active {

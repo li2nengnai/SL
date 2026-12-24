@@ -7,6 +7,9 @@ enum SLRemoteActivityPhase: String, Codable, Hashable {
     case locked
     case awaitingLogin
     case viewing
+    case controlling
+    case suspended
+    case agentDone
 
     var shortLabel: String {
         switch self {
@@ -15,6 +18,9 @@ enum SLRemoteActivityPhase: String, Codable, Hashable {
         case .locked: return "已锁定"
         case .awaitingLogin: return "待登录"
         case .viewing: return "只看"
+        case .controlling: return "可控"
+        case .suspended: return "待机"
+        case .agentDone: return "已完工"
         }
     }
 
@@ -25,12 +31,18 @@ enum SLRemoteActivityPhase: String, Codable, Hashable {
         case .locked: return "已锁"
         case .awaitingLogin: return "待登"
         case .viewing: return "只看"
+        case .controlling: return "可控"
+        case .suspended: return "待机"
+        case .agentDone: return "完工"
         }
     }
 
     var symbolName: String {
         switch self {
         case .viewing: return "eye.fill"
+        case .controlling: return "cursorarrow.click"
+        case .agentDone: return "checkmark.circle.fill"
+        case .suspended: return "moon.zzz.fill"
         case .locked, .awaitingLogin: return "lock.fill"
         case .connecting, .waiting: return "desktopcomputer"
         }
@@ -46,6 +58,8 @@ struct SLActivityAttributes: ActivityAttributes {
         var statusDetail: String
         var slotId: String = "full_screen"
         var onlineCount: Int = 0
+        var completedSlotId: String? = nil
+        var completedAgentName: String? = nil
     }
 
     var hostName: String
@@ -88,6 +102,64 @@ struct SLWidgetSnapshot: Codable, Equatable {
     var statusDetail: String
     var onlineCount: Int
     var updatedAt: TimeInterval
+    var phase: SLRemoteActivityPhase = .viewing
+    var isConnected: Bool = true
+    var completedSlot: String? = nil
+    var completedAgent: String? = nil
+    var expiresAt: TimeInterval? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case hostName, activeAgent, activeSlot, statusDetail, onlineCount, updatedAt
+        case phase, isConnected, completedSlot, completedAgent, expiresAt
+    }
+
+    init(
+        hostName: String,
+        activeAgent: String,
+        activeSlot: String,
+        statusDetail: String,
+        onlineCount: Int,
+        updatedAt: TimeInterval,
+        phase: SLRemoteActivityPhase = .viewing,
+        isConnected: Bool = true,
+        completedSlot: String? = nil,
+        completedAgent: String? = nil,
+        expiresAt: TimeInterval? = nil
+    ) {
+        self.hostName = hostName
+        self.activeAgent = activeAgent
+        self.activeSlot = activeSlot
+        self.statusDetail = statusDetail
+        self.onlineCount = onlineCount
+        self.updatedAt = updatedAt
+        self.phase = phase
+        self.isConnected = isConnected
+        self.completedSlot = completedSlot
+        self.completedAgent = completedAgent
+        self.expiresAt = expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostName = try c.decode(String.self, forKey: .hostName)
+        activeAgent = try c.decode(String.self, forKey: .activeAgent)
+        activeSlot = try c.decode(String.self, forKey: .activeSlot)
+        statusDetail = try c.decode(String.self, forKey: .statusDetail)
+        onlineCount = try c.decode(Int.self, forKey: .onlineCount)
+        updatedAt = try c.decode(TimeInterval.self, forKey: .updatedAt)
+        phase = try c.decodeIfPresent(SLRemoteActivityPhase.self, forKey: .phase) ?? .viewing
+        isConnected = try c.decodeIfPresent(Bool.self, forKey: .isConnected) ?? true
+        completedSlot = try c.decodeIfPresent(String.self, forKey: .completedSlot)
+        completedAgent = try c.decodeIfPresent(String.self, forKey: .completedAgent)
+        expiresAt = try c.decodeIfPresent(TimeInterval.self, forKey: .expiresAt)
+    }
+
+    func isLive(at now: Date = .now, maxAge: TimeInterval = 180) -> Bool {
+        guard isConnected else { return false }
+        let ts = now.timeIntervalSince1970
+        if let exp = expiresAt, ts > exp { return false }
+        return ts >= updatedAt - 5 && (ts - updatedAt) <= maxAge
+    }
 
     private static let suiteName = "group.com.li2nengnai.sl"
     private static let key = "sl_remote_widget_snapshot_v1"
@@ -96,6 +168,10 @@ struct SLWidgetSnapshot: Codable, Equatable {
         guard let defaults = UserDefaults(suiteName: suiteName),
               let data = try? JSONEncoder().encode(snapshot) else { return }
         defaults.set(data, forKey: key)
+    }
+
+    static func clear() {
+        UserDefaults(suiteName: suiteName)?.removeObject(forKey: key)
     }
 
     static func load() -> SLWidgetSnapshot? {
