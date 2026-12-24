@@ -400,6 +400,8 @@ final class RemoteClient: NSObject, ObservableObject {
     private var isPairingFlow = false
     private var heartbeatTask: Task<Void, Never>?
     private var initialBudgetTask: Task<Void, Never>?
+    private var autoReconnectAttempts = 0
+    private var autoReconnectTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -431,6 +433,9 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func beginPairScan() {
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
+        autoReconnectAttempts = 0
         clearFrameAndSocket()
         drafts.removeAll()
         pendingInitialSlot = nil
@@ -458,6 +463,11 @@ final class RemoteClient: NSObject, ObservableObject {
             needsRepair = true
             recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑地址无效，请检查双地址设置或重新配对。")
             return
+        }
+        if !silentResume {
+            autoReconnectTask?.cancel()
+            autoReconnectTask = nil
+            autoReconnectAttempts = 0
         }
         isPairingFlow = false
         needsRepair = false
@@ -931,6 +941,7 @@ final class RemoteClient: NSObject, ObservableObject {
         lastInboundAt = Date()
         if !hasReceivedServerResponse {
             hasReceivedServerResponse = true
+            autoReconnectAttempts = 0
             pendingFallbackEndpoints.removeAll()
             initialBudgetTask?.cancel()
             initialBudgetTask = nil
@@ -1444,7 +1455,28 @@ final class RemoteClient: NSObject, ObservableObject {
             suspendSocketForBackground()
             return
         }
+        if hasReceivedServerResponse, !isInBackground, transportFailure, !isPairingFlow, !needsRepair,
+           (pendingSaveRecord != nil || trustedHost != nil), autoReconnectAttempts < 2 {
+            autoReconnectAttempts += 1
+            let attempt = autoReconnectAttempts
+            let slotToRestore = lockedSlot
+            cachedBackgroundFrame = frameImage ?? cachedBackgroundFrame
+            isSilentReconnecting = true
+            clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
+            pendingInitialSlot = slotToRestore
+            showIslandDroplet("网络波动，自动重连中（\(attempt)/2）")
+            autoReconnectTask?.cancel()
+            autoReconnectTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600 * attempt))
+                guard !Task.isCancelled else { return }
+                guard let self, !self.isInBackground else { return }
+                self.connectTrustedHost(silentResume: true)
+            }
+            return
+        }
         if hasTerminalError { return }
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
         endBackgroundKeepAliveTask()
         hasTerminalError = true
         pendingFallbackEndpoints.removeAll()
@@ -1454,17 +1486,23 @@ final class RemoteClient: NSObject, ObservableObject {
         diagnostic.errorDomain = domain
         diagnostic.errorCode = code
         diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
+        let finalReason = (domain == NSURLErrorDomain && code == "-1005")
+            ? "连接中途断开（-1005），自动重连未恢复，请点重试或确认电脑伴随服务在线。"
+            : reason
         let canRetrySameHost = trustedHost != nil && !needsRepair
         clearFrameAndSocket(endLiveActivity: !canRetrySameHost)
         if canRetrySameHost {
             let host = expectedHost.isEmpty ? (trustedHost?.host ?? "Windows 电脑") : expectedHost
             LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接", isConnected: false, staleAfter: 300)
         }
-        stage = .failed(reason: reason)
-        UIAccessibility.post(notification: .announcement, argument: reason)
+        stage = .failed(reason: finalReason)
+        UIAccessibility.post(notification: .announcement, argument: finalReason)
     }
 
     private func sendStopAndClose(nextStage: RemoteStage, announce: String?) {
+        autoReconnectTask?.cancel()
+        autoReconnectTask = nil
+        autoReconnectAttempts = 0
         endBackgroundKeepAliveTask()
         pendingFallbackEndpoints.removeAll()
         isInBackground = false
