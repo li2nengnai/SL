@@ -116,57 +116,34 @@ struct Home: View {
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    header
-                    canvas
-                    footer
-                }
-                .ignoresSafeArea(.keyboard)
-                .padding(.horizontal, 21)
-                .padding(.top, 12)
-                .padding(.bottom, 12)
-                .scaleEffect(page != nil && !reduce ? 0.96 : 1)
-                .opacity(page != nil ? 0.42 : 1)
-                .blur(radius: page != nil && !reduce ? 1.5 : 0)
-                .allowsHitTesting(page == nil)
-                .accessibilityHidden(page != nil)
-                .animation(motion, value: page != nil)
-
-                if let selected = page {
-                    Color.black
-                        .opacity(scheme == .dark ? 0.30 : 0.18)
-                        .ignoresSafeArea()
-                        .onTapGesture { closePanel() }
-                        .transition(.opacity)
-                        .zIndex(10)
-
-                    let ratio: CGFloat = (selected == .spaces || selected == .recent) ? 0.62 : 0.85
-                    Panel(start: selected, choose: { item in
-                        pending = item
-                        closePanel()
-                    }, edit: {
-                        closePanel()
-                        beginEdit()
-                    }, close: closePanel, editingTool: $panelEditingTool)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: geo.size.height * ratio, alignment: .top)
-                    .ignoresSafeArea(edges: .bottom)
-                    .accessibilityAddTraits(.isModal)
-                    .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(11)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(motion, value: page)
+        VStack(spacing: 0) {
+            header
+            canvas
+            footer
         }
+        .ignoresSafeArea(.keyboard)
+        .padding(.horizontal, 21)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             Sky(active: homeActive,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
+        .sheet(item: $page, onDismiss: afterPanel) { selected in
+            Panel(start: selected, choose: { item in
+                pending = item
+                closePanel()
+            }, edit: {
+                closePanel()
+                beginEdit()
+            }, close: closePanel, editingTool: $panelEditingTool)
+            .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(32)
+        }
         .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
         }
@@ -496,8 +473,7 @@ struct Home: View {
         withAnimation(motion) { editing = false }
     }
     private func closePanel() {
-        withAnimation(motion) { page = nil }
-        afterPanel()
+        page = nil
     }
     private func afterPanel() {
         if let item = pending { pending = nil; launch(item); return }
