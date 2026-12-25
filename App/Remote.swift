@@ -1344,7 +1344,10 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 windowWaitStartedAt = Date()
                 expectedVer = ver
-                invalidatePendingFrames()
+                // The companion keeps its ACK window across display versions.
+                if let discardedSeq = invalidatePendingFrames() {
+                    sendFrameAck(seq: discardedSeq)
+                }
                 let prevName = slotDisplayName(lockedSlot)
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
@@ -1461,11 +1464,14 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func invalidatePendingFrames() {
+    @discardableResult
+    private func invalidatePendingFrames() -> Int? {
+        let receivedSeq = pendingFrames.highestQueuedSeq
         frameDecodeGeneration &+= 1
         frameDecodeTask?.cancel()
         frameDecodeTask = nil
         pendingFrames.removeAll()
+        return receivedSeq > frameSeq ? receivedSeq : nil
     }
 
     private func enqueueBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) {
@@ -2403,6 +2409,10 @@ extension RemoteClient {
         precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 6, payload: fullPayload), minSeq: 0))
         precondition(decodeQueue.items.map(\.seq) == [6] && decodeQueue.droppedCount == 5)
         precondition(decodeQueue.popNext()?.seq == 6 && decodeQueue.items.isEmpty)
+        // A popped frame may still be decoding when window_selected arrives.
+        client.pendingFrames = decodeQueue
+        precondition(client.invalidatePendingFrames() == 6)
+        precondition(client.invalidatePendingFrames() == nil)
         decodeQueue.removeAll()
         precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 2, seq: 1, payload: fullPayload), minSeq: 0))
 
