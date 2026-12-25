@@ -6,6 +6,15 @@ enum SLGlassStyle {
     case sheetCard
     case remote
     case clear
+
+    static var usesNativeLiquidGlass: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            return true
+        }
+        #endif
+        return false
+    }
 }
 
 struct SLGlassGroup<Content: View>: View {

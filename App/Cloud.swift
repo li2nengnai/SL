@@ -32,10 +32,16 @@ private struct Film: UIViewRepresentable {
     var speed: Double
     func makeUIView(context: Context) -> CloudView { CloudView() }
     func updateUIView(_ view: CloudView, context: Context) {
-        let target = playing ? Float(speed) : 0
-        if view.player.rate != target { view.player.rate = target }
+        if playing {
+            let target = Float(speed)
+            if view.player.rate != target { view.player.rate = target }
+        } else if view.player.rate != 0 {
+            view.player.pause()
+        }
     }
     static func dismantleUIView(_ view: CloudView, coordinator: ()) {
+        view.ready?.invalidate()
+        view.ready = nil
         view.player.pause()
         view.looper?.disableLooping()
     }

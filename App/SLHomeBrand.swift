@@ -37,64 +37,77 @@ struct SLTopFloatingIsland: View {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
                         }
                         .padding(.leading, 16)
-                        .padding(.trailing, 12)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .padding(.trailing, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(SoftPress(fade: false))
+                    .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                     .accessibilityIdentifier("spaces")
                     .accessibilityHint("切换或新建空间")
 
-                    Spacer(minLength: 4)
-
-                    Rectangle()
-                        .fill(dividerColor)
-                        .frame(width: 0.5, height: 18)
-                        .accessibilityHidden(true)
-
-                    HStack(spacing: 4) {
+                    HStack(spacing: 0) {
                         Button(action: onMake) {
                             Text("创作")
                                 .font(.footnote.weight(isMakeActive ? .semibold : .medium))
                                 .foregroundStyle(isMakeActive ? .primary : .secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 11)
-                                .frame(height: 30)
+                                .padding(.vertical, 4)
+                                .frame(minHeight: 30)
                                 .background(pillFill(active: isMakeActive), in: Capsule())
+                                .padding(.leading, 8)
+                                .padding(.trailing, 2)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                         .accessibilityIdentifier("quick-make")
 
                         Button(action: onRemote) {
                             Text("远程")
                                 .font(.footnote.weight(.medium))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 11)
-                                .frame(height: 30)
+                                .padding(.vertical, 4)
+                                .frame(minHeight: 30)
                                 .background(pillFill(active: false), in: Capsule())
+                                .padding(.leading, 2)
+                                .padding(.trailing, 7)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                         .accessibilityIdentifier("quick-remote")
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 7)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(dividerColor)
+                            .frame(width: 0.5, height: 18)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .slGlass(in: Capsule(), style: .home, interactive: true)
+                .contentShape(Capsule())
 
                 Button(action: onOptions) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 17, weight: .medium))
                         .frame(width: 44, height: 44)
                         .slGlass(in: Circle(), style: .home, interactive: true)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(SoftPress(fade: false))
+                .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+                .contentShape(.contextMenuPreview, Circle())
                 .accessibilityLabel("空间设置")
                 .accessibilityIdentifier("options")
                 .contextMenu {
@@ -103,19 +116,46 @@ struct SLTopFloatingIsland: View {
                 }
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
 struct SLHorizonBrandView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("sl.homeMotto") private var homeMotto = "云端常明"
+    @ScaledMetric(relativeTo: .title2) private var scaledCapSize: CGFloat = 23
+    @ScaledMetric(relativeTo: .caption) private var scaledMottoSize: CGFloat = 12
     @State private var breathing = false
     @State private var sweepProgress: CGFloat = 0
 
-    private let rulerWidth: CGFloat = 226
+    var active: Bool = true
+    var maxWidth: CGFloat = 226
+
+    private let baseRulerWidth: CGFloat = 226
     private let rulerHeight: CGFloat = 0.75
     private let sweepBandWidth: CGFloat = 56
+
+    private var capSize: CGFloat {
+        min(max(scaledCapSize, 20), 28)
+    }
+
+    private var bodySize: CGFloat {
+        capSize * (14.0 / 23.0)
+    }
+
+    private var mottoSize: CGFloat {
+        min(max(scaledMottoSize, 11), 15)
+    }
+
+    private var rulerWidth: CGFloat {
+        max(0, min(baseRulerWidth, maxWidth))
+    }
+
+    private var shouldAnimate: Bool {
+        active && scenePhase == .active && !reduceMotion
+    }
 
     private var brandInk: Color {
         scheme == .dark
@@ -140,33 +180,36 @@ struct SLHorizonBrandView: View {
             HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     Text("S")
-                        .font(.custom("Georgia-BoldItalic", size: 23, relativeTo: .title2))
+                        .font(.custom("Georgia-BoldItalic", fixedSize: capSize))
                         .foregroundStyle(brandInk)
                     Text("ky")
-                        .font(.system(size: 14, weight: .light))
+                        .font(.system(size: bodySize, weight: .light))
                         .foregroundStyle(secondaryInk)
                     Text("L")
-                        .font(.custom("Georgia-BoldItalic", size: 23, relativeTo: .title2))
+                        .font(.custom("Georgia-BoldItalic", fixedSize: capSize))
                         .foregroundStyle(brandInk)
                         .padding(.leading, 1)
                     Text("ine")
-                        .font(.system(size: 14, weight: .light))
+                        .font(.system(size: bodySize, weight: .light))
                         .foregroundStyle(secondaryInk)
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
                 Circle()
                     .fill(brandInk)
                     .frame(width: 6, height: 6)
-                    .scaleEffect(reduceMotion ? 1.0 : (breathing ? 1.16 : 0.84))
-                    .opacity(reduceMotion ? 0.84 : (breathing ? 1.0 : 0.42))
-                    .shadow(color: brandInk.opacity(reduceMotion ? 0.2 : (breathing ? 0.45 : 0.1)), radius: 4, x: 0, y: 0)
+                    .scaleEffect(shouldAnimate ? (breathing ? 1.16 : 0.84) : 1.0)
+                    .opacity(shouldAnimate ? (breathing ? 1.0 : 0.42) : 0.84)
+                    .shadow(color: brandInk.opacity(shouldAnimate ? (breathing ? 0.45 : 0.1) : 0.2), radius: 4, x: 0, y: 0)
 
                 if !trimmedMotto.isEmpty {
                     Text(trimmedMotto)
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: mottoSize, weight: .medium))
                         .tracking(1.2)
                         .foregroundStyle(secondaryInk)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.85)
                 }
             }
 
@@ -182,7 +225,7 @@ struct SLHorizonBrandView: View {
                 )
                 .frame(width: rulerWidth, height: rulerHeight)
 
-                if !reduceMotion {
+                if shouldAnimate {
                     LinearGradient(
                         colors: [.clear, sweepHighlight, .clear],
                         startPoint: .leading,
@@ -206,13 +249,14 @@ struct SLHorizonBrandView: View {
                 .frame(width: rulerWidth, height: rulerHeight)
             )
         }
-        .id(reduceMotion)
-        .task(id: reduceMotion) {
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .id(shouldAnimate)
+        .task(id: shouldAnimate) {
             breathing = false
             sweepProgress = 0
-            guard !reduceMotion else { return }
+            guard shouldAnimate else { return }
             await Task.yield()
-            guard !Task.isCancelled, !reduceMotion else { return }
+            guard !Task.isCancelled, shouldAnimate else { return }
             withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
                 breathing = true
             }

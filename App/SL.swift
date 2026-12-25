@@ -112,6 +112,7 @@ struct Home: View {
 
     private var active: Space { desk.data.active }
     private var main: Tool { desk.data.tool(active.primary) ?? Tool.builtins[0] }
+    private var homeActive: Bool { editor == nil && study == nil && !graph && !remote }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
 
     var body: some View {
@@ -161,7 +162,7 @@ struct Home: View {
             .animation(motion, value: page)
         }
         .background {
-            Sky(active: editor == nil && study == nil && !graph && !remote,
+            Sky(active: homeActive,
                 live: desk.data.motion, speed: desk.data.speed)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
@@ -231,22 +232,27 @@ struct Home: View {
                         } label: {
                             Text("取消")
                                 .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 15).frame(height: 36)
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                                .padding(.horizontal, 15).frame(minHeight: 36)
                                 .slGlass(in: Capsule(), style: .home, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                         Spacer()
-                        Text("布置桌面").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("布置桌面")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .foregroundStyle(.secondary)
                         Spacer()
                         Button(action: finishEdit) {
                             Text("完成")
                                 .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 16).frame(height: 36)
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                                .padding(.horizontal, 16).frame(minHeight: 36)
                                 .slGlass(in: Capsule(), style: .home, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                         .accessibilityIdentifier("finish-edit")
                     }
                 }
@@ -279,12 +285,22 @@ struct Home: View {
         }
         .buttonStyle(.plain)
         .font(.system(size: 21, weight: .medium))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(minHeight: 44).padding(.bottom, 14)
     }
 
     private var canvas: some View {
         GeometryReader { proxy in
             let size = proxy.size
+            let brandFrame = CGRect(
+                x: 0,
+                y: max(0, size.height - 64),
+                width: min(size.width, 240),
+                height: min(size.height, 64)
+            )
+            let brandOccluded = size.height < 80 || active.pins.contains { pin in
+                desk.data.tool(pin.id) != nil && pin.frame(in: size).intersects(brandFrame)
+            }
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -309,9 +325,9 @@ struct Home: View {
                     }
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                if !editing {
-                    SLHorizonBrandView()
+            .background(alignment: .bottomLeading) {
+                if !editing && !brandOccluded {
+                    SLHorizonBrandView(active: homeActive && page == nil, maxWidth: brandFrame.width)
                         .padding(.bottom, 8)
                         .allowsHitTesting(false)
                 }
@@ -331,6 +347,7 @@ struct Home: View {
                     pin: pin,
                     width: w,
                     height: h,
+                    active: homeActive && page == nil,
                     reduce: reduce,
                     onDragStateChanged: { active in
                         if active { draggingPinID = pin.id }
@@ -362,9 +379,13 @@ struct Home: View {
                     }
                 )
             } else {
+                let pinCorner: CGFloat = pin.size == 2 ? 26 : 25
                 Button { launch(item) } label: {
                     PinFace(item: item, size: pin.size).frame(width: w, height: h).contentShape(Rectangle())
-                }.buttonStyle(SoftPress()).accessibilityLabel(item.name).accessibilityIdentifier("pin-" + item.id)
+                }
+                .buttonStyle(SoftPress(nativeGlass: item.kind != .photo))
+                .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: pinCorner, style: .continuous))
+                .accessibilityLabel(item.name).accessibilityIdentifier("pin-" + item.id)
                     .contextMenu {
                         if item.kind != .space {
                             Button("设为主按钮", systemImage: "capsule") { desk.data.active.primary = item.id }
@@ -402,26 +423,28 @@ struct Home: View {
                 ZStack {
                     if editing {
                         Text("拖动摆放，右下角切换大小")
-                            .font(.footnote.weight(.medium)).padding(.horizontal, 14).frame(height: 36)
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .padding(.horizontal, 14).frame(minHeight: 36)
                             .slGlass(in: Capsule(), style: .home)
                     } else if active.resume, let last = active.recent.first, last != main.id,
                               let item = desk.data.tool(last), item.kind != .space {
                         Button { launch(item) } label: {
                             HStack(spacing: 7) {
                                 Image(systemName: "arrow.uturn.forward")
-                                Text("继续 · " + item.name).lineLimit(1)
+                                Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
                                 Image(systemName: "chevron.right").font(.caption2.bold())
                             }
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 15)
-                            .frame(height: 36)
+                            .frame(minHeight: 36)
                             .slGlass(in: Capsule(), style: .home, interactive: true)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
-                        }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("resume")
+                        }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
                     }
                 }
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 HStack(spacing: 12) {
                     Button {
                         if editing { page = .primary }
@@ -454,10 +477,11 @@ struct Home: View {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
                             .slGlass(in: Circle(), style: .home, interactive: true)
-                    }.buttonStyle(SoftPress(fade: false)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+                    }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                 }
             }.frame(maxWidth: .infinity).padding(.top, 10)
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func switchSpace(_ id: String) {
@@ -533,12 +557,17 @@ struct Home: View {
 
 struct SoftPress: ButtonStyle {
     var fade: Bool = true
+    var nativeGlass: Bool = false
     @Environment(\.accessibilityReduceMotion) var reduce
+    private var usesNativeInteractiveGlass: Bool {
+        nativeGlass && SLGlassStyle.usesNativeLiquidGlass
+    }
     func makeBody(configuration: Configuration) -> some View {
+        let shouldScale = !reduce && !usesNativeInteractiveGlass
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduce ? (fade ? 0.954 : 0.97) : 1)
-            .opacity(fade && configuration.isPressed ? 0.78 : 1)
-            .animation(reduce ? nil : .snappy(duration: 0.2), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && shouldScale ? (fade ? 0.954 : 0.97) : 1)
+            .opacity(fade && configuration.isPressed && !usesNativeInteractiveGlass ? 0.78 : 1)
+            .animation(shouldScale ? .snappy(duration: 0.2) : nil, value: configuration.isPressed)
     }
 }
 
@@ -549,6 +578,7 @@ private struct EditingPinCard: View {
     let height: CGFloat
     @GestureState private var translation = CGSize.zero
     private var dragging: Bool { translation != .zero }
+    let active: Bool
     let reduce: Bool
     let onDragStateChanged: (Bool) -> Void
     let onDragEnded: (DragGesture.Value) -> Void
@@ -557,8 +587,10 @@ private struct EditingPinCard: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
     @State private var jiggleOn = false
 
+    private var shouldJiggle: Bool { active && scenePhase == .active && !reduce && !dragging }
     private var baseAngle: Double { pin.id.hashValue % 2 == 0 ? 1.25 : -1.25 }
     private var badgeFill: Color {
         let base = scheme == .dark
@@ -581,7 +613,7 @@ private struct EditingPinCard: View {
                     .updating($translation) { value, offset, _ in offset = value.translation }
                     .onEnded(onDragEnded)
             )
-            .rotationEffect(.degrees((!reduce && !dragging) ? (jiggleOn ? baseAngle : -baseAngle) : 0))
+            .rotationEffect(.degrees(shouldJiggle ? (jiggleOn ? baseAngle : -baseAngle) : 0))
             .overlay(alignment: .topLeading) {
                 Button(action: onRemove) {
                     Image(systemName: "minus")
@@ -615,16 +647,21 @@ private struct EditingPinCard: View {
             .scaleEffect(dragging && !reduce ? 1.04 : 1)
             .offset(translation)
             .onAppear { syncJiggle() }
-            .onDisappear { onDragStateChanged(false) }
+            .onDisappear {
+                jiggleOn = false
+                onDragStateChanged(false)
+            }
             .onChange(of: dragging) { _, active in
                 onDragStateChanged(active)
                 syncJiggle()
             }
             .onChange(of: reduce) { _, _ in syncJiggle() }
+            .onChange(of: scenePhase) { _, _ in syncJiggle() }
+            .onChange(of: active) { _, _ in syncJiggle() }
     }
 
     private func syncJiggle() {
-        if !reduce && !dragging {
+        if shouldJiggle {
             jiggleOn = false
             withAnimation(.easeInOut(duration: 0.13).repeatForever(autoreverses: true)) {
                 jiggleOn = true
