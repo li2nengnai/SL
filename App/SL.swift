@@ -166,6 +166,13 @@ struct Home: View {
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
         .sheet(item: $page, onDismiss: afterPanel) { selected in
+            let detents: Set<PresentationDetent> = switch selected {
+            case .spaces, .recent: [.medium, .large]
+            case .options, .library:
+                // iOS 26 makes the native glass opaque at full height.
+                SLGlassStyle.usesNativeLiquidGlass ? [.fraction(0.8), .large] : [.large]
+            case .add, .primary: [.large]
+            }
             Panel(start: selected, choose: { item in
                 pending = item
                 closePanel()
@@ -176,7 +183,7 @@ struct Home: View {
                 pendingStudio = true
                 closePanel()
             }, close: closePanel, editingTool: $panelEditingTool)
-            .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.large])
+            .presentationDetents(detents)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(32)
         }
