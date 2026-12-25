@@ -62,7 +62,8 @@ struct SLApp: App {
                     SLAgentQuickWidgetView(date: .now, snapshot: nil)
                         .frame(width: 320, height: 140)
                         .padding()
-                        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+                        .background { Sky(active: true, live: false, speed: desk.data.speed) }
+                        .clipShape(RoundedRectangle(cornerRadius: 22))
                 } else if let path = ProcessInfo.processInfo.environment["SL_CHECK_PATH"],
                           !path.isEmpty, desk.data.tool(path)?.kind == .study {
                     StudyView(start: path)
@@ -108,7 +109,6 @@ struct Home: View {
     @State private var panelEditingTool = false
     @State private var draggingPinID: String?
     @State private var layoutBeforeEdit: Space?
-    @ScaledMetric private var headerSize = 36.0
 
     private var active: Space { desk.data.active }
     private var main: Tool { desk.data.tool(active.primary) ?? Tool.builtins[0] }
@@ -251,41 +251,35 @@ struct Home: View {
                     }
                 }
             } else {
-                Button { page = .spaces } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            Text(context.date, format: .dateTime.month(.defaultDigits).day().weekday(.wide))
-                                .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                SLTopFloatingIsland(
+                    spaceName: active.name,
+                    isMakeActive: active.id == "make",
+                    onSpaces: { page = .spaces },
+                    onMake: {
+                        if desk.data.spaces.contains(where: { $0.id == "make" }) {
+                            switchSpace("make")
+                        } else if let ai = desk.data.tool("/ai-tools") {
+                            launch(ai)
+                        } else {
+                            page = .spaces
                         }
-                        HStack(spacing: 9) {
-                            Text(active.name)
-                                .font(.system(size: min(headerSize, 48), weight: .bold))
-                                .tracking(-0.9).lineLimit(1).minimumScaleFactor(0.65)
-                                .contentTransition(.interpolate)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 13, weight: .bold))
-                                .frame(width: 26, height: 26).slGlass(in: Circle(), style: .home)
+                    },
+                    onRemote: {
+                        if let item = desk.data.tool("remote") {
+                            launch(item)
+                        } else {
+                            remote = true
                         }
-                    }.contentShape(Rectangle())
-                }.accessibilityIdentifier("spaces").accessibilityHint("切换或新建空间")
-                Spacer(minLength: 8)
-                SLGlassGroup(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Button { page = .recent } label: {
-                            Image(systemName: "clock.arrow.circlepath").frame(width: 44, height: 44)
-                                .slGlass(in: Circle(), style: .home, interactive: true)
-                        }.buttonStyle(SoftPress(fade: false)).accessibilityLabel("最近")
-                        Button { page = .options } label: {
-                            Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
-                                .slGlass(in: Circle(), style: .home, interactive: true)
-                        }.buttonStyle(SoftPress(fade: false)).accessibilityLabel("空间设置").accessibilityIdentifier("options")
-                    }
-                }
+                    },
+                    onOptions: { page = .options },
+                    onRecent: { page = .recent },
+                    onEdit: beginEdit
+                )
             }
         }
         .buttonStyle(.plain)
         .font(.system(size: 21, weight: .medium))
-        .frame(minHeight: 68).padding(.bottom, 18)
+        .frame(minHeight: 44).padding(.bottom, 14)
     }
 
     private var canvas: some View {
@@ -314,7 +308,15 @@ struct Home: View {
                         pinView(item, pin: pin, in: size)
                     }
                 }
-            }.id(active.id).transition(.opacity)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !editing {
+                    SLHorizonBrandView()
+                        .padding(.bottom, 8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .id(active.id).transition(.opacity)
                 .onChange(of: size, initial: true) { _, value in desk.canvasSize = value }
         }
     }
@@ -381,13 +383,26 @@ struct Home: View {
         .zIndex(editing && draggingPinID == pin.id ? 1 : 0)
     }
 
+    private var primaryActionGradient: LinearGradient {
+        let colors: [Color] = scheme == .dark
+            ? [Color(red: 0.965, green: 0.961, blue: 0.941), Color(red: 0.906, green: 0.898, blue: 0.875)]
+            : [Color(red: 0.102, green: 0.114, blue: 0.125), Color(red: 0.051, green: 0.059, blue: 0.067)]
+        return LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+    }
+
+    private var primaryActionInk: Color {
+        scheme == .dark
+            ? Color(red: 0.075, green: 0.082, blue: 0.094)
+            : Color(red: 0.980, green: 0.976, blue: 0.965)
+    }
+
     private var footer: some View {
         SLGlassGroup(spacing: 12) {
-            VStack(spacing: 14) {
+            VStack(spacing: 10) {
                 ZStack {
                     if editing {
                         Text("拖动摆放，右下角切换大小")
-                            .font(.footnote.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
+                            .font(.footnote.weight(.medium)).padding(.horizontal, 14).frame(height: 36)
                             .slGlass(in: Capsule(), style: .home)
                     } else if active.resume, let last = active.recent.first, last != main.id,
                               let item = desk.data.tool(last), item.kind != .space {
@@ -396,12 +411,17 @@ struct Home: View {
                                 Image(systemName: "arrow.uturn.forward")
                                 Text("继续 · " + item.name).lineLimit(1)
                                 Image(systemName: "chevron.right").font(.caption2.bold())
-                            }.font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(height: 40)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 15)
+                            .frame(height: 36)
+                            .slGlass(in: Capsule(), style: .home, interactive: true)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                         }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("resume")
                     }
                 }
-                .frame(height: 40)
+                .frame(height: 44)
                 HStack(spacing: 12) {
                     Button {
                         if editing { page = .primary }
@@ -411,18 +431,32 @@ struct Home: View {
                             Image(systemName: editing ? "slider.horizontal.3" : main.icon)
                             Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
                         }
-                        .font(.headline).frame(maxWidth: .infinity).frame(height: 62)
-                        .foregroundStyle(Color(uiColor: .systemBackground))
-                        .background(.primary, in: Capsule())
-                        .shadow(color: .black.opacity(0.12),radius: 14,y: 5)
+                        .font(.headline).frame(maxWidth: .infinity).frame(height: 54)
+                        .foregroundStyle(primaryActionInk)
+                        .background(primaryActionGradient, in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .white.opacity(0.14), location: 0.0),
+                                            .init(color: .clear, location: 0.32)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    ),
+                                    lineWidth: 0.5
+                                )
+                        }
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.24 : 0.14), radius: 14, y: 5)
                     }.buttonStyle(SoftPress()).accessibilityIdentifier("main-action")
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
-                            .font(.system(size: 21, weight: .medium)).frame(width: 62,height: 62)
+                            .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
                             .slGlass(in: Circle(), style: .home, interactive: true)
                     }.buttonStyle(SoftPress(fade: false)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                 }
-            }.frame(maxWidth: .infinity).padding(.top, 14)
+            }.frame(maxWidth: .infinity).padding(.top, 10)
         }
     }
 

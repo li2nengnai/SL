@@ -19,12 +19,14 @@ struct Panel: View {
     @State private var reorder = false
     @State private var primaryList = false
     @State private var allStudyTools = false
+    @AppStorage("sl.showStudyModules") private var showStudyModules = false
     @State private var dragOffset: CGFloat = 0
 
     private var active: Space { desk.data.active }
     private var mode: Page { primaryList ? .primary : start }
     private var results: [Tool] {
         let options = desk.data.catalog.filter { tool in
+            (showStudyModules || tool.kind != .study) &&
             tool.id != active.id && (mode != .primary || tool.kind != .space) &&
             (query.isEmpty || tool.name.localizedCaseInsensitiveContains(query) ||
              (tool.kind != .study && tool.value.localizedCaseInsensitiveContains(query)))
@@ -353,15 +355,17 @@ struct Panel: View {
                     }
 
                     glassCard {
-                        Button { choose(desk.data.tool("/import-export")!) } label: {
-                            Label("学习备份", systemImage: "archivebox")
-                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                .padding(.horizontal, 16)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        if showStudyModules {
+                            Button { choose(desk.data.tool("/import-export")!) } label: {
+                                Label("学习备份", systemImage: "archivebox")
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                        rowDivider
+                            rowDivider
+                        }
 
                         HStack {
                             Text("SL")
@@ -477,26 +481,28 @@ struct Panel: View {
                         }
                     }
 
-                    glassCard {
-                        if let history = desk.data.tool("/history") {
-                            Button { choose(history) } label: {
-                                Text("查看学习记录")
-                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .contentShape(Rectangle())
+                    if showStudyModules || !active.recent.isEmpty {
+                        glassCard {
+                            if showStudyModules, let history = desk.data.tool("/history") {
+                                Button { choose(history) } label: {
+                                    Text("查看学习记录")
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                        }
-                        if !active.recent.isEmpty {
-                            if desk.data.tool("/history") != nil { rowDivider }
-                            Button(role: .destructive) { desk.data.active.recent = [] } label: {
-                                Text("清空最近列表")
-                                    .foregroundStyle(.red)
-                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .contentShape(Rectangle())
+                            if !active.recent.isEmpty {
+                                if showStudyModules && desk.data.tool("/history") != nil { rowDivider }
+                                Button(role: .destructive) { desk.data.active.recent = [] } label: {
+                                    Text("清空最近列表")
+                                        .foregroundStyle(.red)
+                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                        .padding(.horizontal, 16)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 } else {

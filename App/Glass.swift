@@ -48,32 +48,49 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
-    #if compiler(>=6.2)
-    @available(iOS 26.0, *)
-    private var resolvedGlass: Glass {
+    private var isReducedDemo: Bool {
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] == "reduced" {
-            return .regular.tint(opaqueFill)
-        }
+        ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] == "reduced"
+        #else
+        false
         #endif
-        var base: Glass
-        switch style {
-        case .clear:
-            base = .clear
-        case .sheetCard, .home, .homeThin, .remote:
-            base = .regular
-        }
-        if let tint {
-            base = base.tint(tint)
-        }
-        return interactive ? base.interactive() : base
     }
-    #endif
+
+    private var legacyWhiteOpacity: Double {
+        switch style {
+        case .homeThin, .clear:
+            return 0.06
+        case .home, .sheetCard:
+            return scheme == .dark ? 0.08 : 0.09
+        case .remote:
+            return 0.08
+        }
+    }
+
+    private var legacyStrokeWidth: CGFloat {
+        switch style {
+        case .homeThin, .clear: return 0.5
+        case .home, .sheetCard, .remote: return 0.75
+        }
+    }
 
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content.glassEffect(resolvedGlass, in: shape)
+            if isReducedDemo {
+                content.background(opaqueFill, in: shape)
+            } else {
+                switch (style, interactive) {
+                case (.clear, true):
+                    content.glassEffect(.clear.interactive(), in: shape)
+                case (.clear, false):
+                    content.glassEffect(.clear, in: shape)
+                case (_, true):
+                    content.glassEffect(.regular.interactive(), in: shape)
+                case (_, false):
+                    content.glassEffect(.regular, in: shape)
+                }
+            }
         } else {
             legacyBody(content)
         }
@@ -84,10 +101,41 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder
     private func legacyBody(_ content: Content) -> some View {
-        if reduceTransparency {
+        if reduceTransparency || isReducedDemo {
             content.background(opaqueFill, in: shape)
         } else {
-            content.background(.ultraThinMaterial, in: shape)
+            content
+                .background {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial).opacity(0.28)
+                        shape.fill(Color.white.opacity(legacyWhiteOpacity))
+                        LinearGradient(
+                            colors: [
+                                .white.opacity(scheme == .dark ? 0.16 : 0.34),
+                                .white.opacity(scheme == .dark ? 0.03 : 0.06),
+                                .clear
+                            ],
+                            startPoint: .top,
+                            endPoint: UnitPoint(x: 0.5, y: 0.42)
+                        )
+                        .clipShape(shape)
+                    }
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(scheme == .dark ? 0.34 : 0.68), location: 0.0),
+                                .init(color: .white.opacity(scheme == .dark ? 0.05 : 0.10), location: 0.48),
+                                .init(color: .white.opacity(scheme == .dark ? 0.18 : 0.34), location: 1.0)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: legacyStrokeWidth
+                    )
+                }
+                .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.08), radius: 16, x: 0, y: 6)
         }
     }
 }

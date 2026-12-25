@@ -52,13 +52,21 @@ struct Sky: View {
         GeometryReader { geo in
             ZStack {
                 Color(red: 0.98, green: 0.974, blue: 0.957)
-                if let still = UIImage(named: "Still.jpg") {
-                    Image(uiImage: still).resizable().scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height).clipped()
+                ZStack {
+                    if let still = UIImage(named: "Still.jpg") {
+                        Image(uiImage: still).resizable().scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height * 1.14).clipped()
+                    }
+                    if live && !reduceMotion {
+                        Film(playing: active && scene == .active, speed: speed)
+                            .frame(width: geo.size.width, height: geo.size.height * 1.14)
+                    }
                 }
-                if live && !reduceMotion {
-                    Film(playing: active && scene == .active, speed: speed)
-                }
+                .frame(width: geo.size.width, height: geo.size.height * 1.14)
+                .scaleEffect(1.22, anchor: .bottom)
+                .offset(y: -geo.size.height * 0.14)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
+                .clipped()
                 if scheme == .dark {
                     LinearGradient(colors: [.black.opacity(0.91), Color(white: 0.05).opacity(0.6), .black.opacity(0.71)], startPoint: .top, endPoint: .bottom)
                 } else {
