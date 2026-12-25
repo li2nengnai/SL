@@ -4,6 +4,7 @@ import UIKit
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -24,7 +25,8 @@ struct Panel: View {
     @State private var copiedSummary = false
 
     @AppStorage("sl.showStudyModules") private var showStudyModules = false
-    @AppStorage("sl.hostEndpoint") private var hostEndpoint = ""
+    @AppStorage("sl.showMathLab") private var showMathLab = false
+    @State private var savedHost = "未配对"
     @AppStorage("sl.preferDirect") private var preferDirect = true
     @AppStorage("sl.bgKeepAlive") private var bgKeepAlive = true
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"
@@ -38,13 +40,11 @@ struct Panel: View {
 
     private var active: Space { desk.data.active }
     private var visibleSpaces: [Space] {
-        desk.data.spaces.filter { showStudyModules || $0.id != "learn" }
-    }
-    private func isStudyEntry(_ tool: Tool) -> Bool {
-        tool.kind == .study || (tool.kind == .space && tool.id == "learn")
+        desk.data.visibleSpaces(showStudyModules: showStudyModules)
     }
     private var visiblePrimaryName: String {
-        if let tool = desk.data.tool(active.primary), showStudyModules || !isStudyEntry(tool) {
+        if let tool = desk.data.tool(active.primary),
+           tool.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) {
             return tool.name
         }
         return Tool.builtins[0].name
@@ -55,8 +55,8 @@ struct Panel: View {
         return start
     }
     private var results: [Tool] {
-        let options = desk.data.catalog.filter { tool in
-            (showStudyModules || !isStudyEntry(tool)) &&
+        let catalog = desk.data.catalog(showStudyModules: showStudyModules, showMathLab: showMathLab)
+        let options = catalog.filter { tool in
             tool.id != active.id && (mode != .primary || tool.kind != .space) &&
             (query.isEmpty || tool.name.localizedCaseInsensitiveContains(query) ||
              (tool.kind != .study && tool.value.localizedCaseInsensitiveContains(query)))
@@ -95,11 +95,15 @@ struct Panel: View {
                         Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { close() }
-                        .fontWeight(.semibold)
-                        .accessibilityIdentifier("done")
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *) {
+                    doneItem.sharedBackgroundVisibility(.hidden)
+                } else {
+                    doneItem
                 }
+                #else
+                doneItem
+                #endif
             }
         }
         .slSheetSurface()
@@ -136,6 +140,18 @@ struct Panel: View {
         }
         .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("删除空间", role: .destructive) { desk.data.remove(active.id); close() }
+        }
+    }
+
+    private var doneItem: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button(action: close) {
+                Text("完成").fontWeight(.semibold)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("done")
         }
     }
 
@@ -226,18 +242,7 @@ struct Panel: View {
             VStack(spacing: 18) {
                 // 1. 连接与宿主
                 SLSheetCard(header: "连接与宿主") {
-                    HStack(spacing: 12) {
-                        Text("宿主地址")
-                        Spacer(minLength: 8)
-                        TextField("当前由工作台配置 · 47831", text: $hostEndpoint)
-                            .multilineTextAlignment(.trailing)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 48)
-                    .padding(.horizontal, 16)
+                    HostConnection(savedHost: $savedHost)
 
                     rowDivider
 
@@ -562,11 +567,10 @@ struct Panel: View {
     }
 
     private func copyDiagnosticSummary() {
-        let host = hostEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = [
             "SkyLine (S·L) \(appVersionString)",
-            "空间: \(active.name) (共 \(desk.data.spaces.count) 个)",
-            "宿主: \(host.isEmpty ? "工作台配置·47831" : host)",
+            "空间: \(active.name) (共 \(visibleSpaces.count) 个)",
+            "宿主: \(savedHost)",
             "直连: \(preferDirect), 后台保活: \(bgKeepAlive)",
             "画质: \(videoQuality), 静止增强: \(stillEnhance), 边缘柔化: \(edgeFrost)",
             String(format: "指针灵敏度: %.1f×, 自然滚动: %@", pointerSensitivity, naturalScroll ? "开" : "关"),
@@ -608,7 +612,8 @@ struct Panel: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
-                .background(SLPalette.cardFill(for: scheme), in: searchShape)
+                .background(SLPalette.sheetFill(for: scheme, reduceTransparency: reduceTransparency,
+                                                legacyOpacity: 1), in: searchShape)
                 .overlay(searchShape.strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: 0.5))
                 .clipShape(searchShape)
 
@@ -722,7 +727,9 @@ struct Panel: View {
                         }
                     }
                 } else {
-                    let personal = matches.filter { $0.kind != .study && $0.kind != .space }
+                    let personal = matches.filter {
+                        $0.kind != .study && $0.kind != .space && (showMathLab || $0.kind != .graph)
+                    }
                     let studyItems = showStudyModules ? matches.filter { $0.kind == .study } : []
                     let spaceItems = matches.filter { $0.kind == .space && (showStudyModules || $0.id != "learn") }
 
@@ -850,5 +857,101 @@ struct Panel: View {
                 Button("编辑", systemImage: "pencil") { newItem = item }
             }
         }
+    }
+}
+
+private struct HostConnection: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var client = RemoteClient()
+    @Binding var savedHost: String
+    @State private var address = ""
+    @State private var saveError: String?
+
+    private var testTitle: String {
+        if address != savedHost { return "保存并测试连接" }
+        return client.stage == .disconnected ? "测试连接" : "重新连接"
+    }
+
+    private var status: String {
+        if client.isSilentReconnecting { return "连接中 · 正在恢复连接" }
+        switch client.stage {
+        case .connecting, .waiting, .scanning:
+            return "连接中 · \(client.diagnostic.target) · \(client.diagnostic.stage)"
+        case .hostStatus, .viewOnly, .requestingControl, .controllable:
+            return "已连接 · \(client.diagnostic.target)"
+        case .failed(let reason), .ended(let reason):
+            return "未连接 · \(client.diagnostic.target) · \(reason)"
+        case .disconnected:
+            return "未连接 · 尚未测试"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("宿主地址")
+            if client.pendingSaveRecord != nil {
+                Text(status)
+                Text("请先在「远程电脑」重试保存本机信任。")
+            } else if let host = client.trustedHost {
+                TextField("IP、域名或 wss 地址", text: $address)
+                    .accessibilityLabel("宿主地址")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .frame(minHeight: 44)
+                    .onChange(of: address) { saveError = nil }
+                Text(status).foregroundStyle(.secondary)
+                if let saveError { Text(saveError).foregroundStyle(.red) }
+                Button {
+                    testConnection(host)
+                } label: {
+                    Text(testTitle)
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .disabled(client.isSilentReconnecting)
+            } else {
+                Text("未连接 · " + (client.keychainError ?? "请先在「远程电脑」配对。"))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .onAppear {
+            if client.pendingSaveRecord != nil || client.keychainError != nil {
+                savedHost = "信任记录不可用"
+            } else if let host = client.trustedHost {
+                savedHost = host.lanEp ?? host.ep
+                address = savedHost
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { stopTest() }
+        }
+        .onDisappear { stopTest() }
+    }
+
+    private func testConnection(_ host: TrustedHostRecord) {
+        if address != savedHost {
+            guard !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                saveError = "请输入宿主地址。"
+                return
+            }
+            if let error = client.updateDualEndpoints(lanRaw: address, wanRaw: host.wanEp ?? "") {
+                saveError = error
+                return
+            }
+            savedHost = client.trustedHost?.lanEp ?? host.ep
+            address = savedHost
+        }
+        client.connectTrustedHost()
+    }
+
+    private func stopTest() {
+        if client.stage != .disconnected { client.cancelToDisconnected() }
     }
 }

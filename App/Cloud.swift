@@ -69,8 +69,8 @@ struct Sky: View {
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height * 1.14)
-                .scaleEffect(1.22, anchor: .bottom)
-                .offset(y: -geo.size.height * 0.14)
+                .scaleEffect(1.10, anchor: .bottom)
+                .offset(y: -geo.size.height * 0.07)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
                 .clipped()
                 if scheme == .dark {

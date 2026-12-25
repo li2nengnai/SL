@@ -34,6 +34,12 @@ struct Tool: Identifiable, Codable, Equatable {
         .study("/settings", "学习偏好", "gearshape"),
     ]
 
+    func isVisible(showStudyModules: Bool, showMathLab: Bool) -> Bool {
+        if kind == .study || (kind == .space && id == "learn") { return showStudyModules }
+        if kind == .graph { return showMathLab }
+        return true
+    }
+
     var url: URL? {
         if kind == .shortcut {
             var parts = URLComponents(string: "shortcuts://run-shortcut")
@@ -82,7 +88,7 @@ struct Library: Codable {
             Pin(id: "/history", x: 0, y: 0.16), Pin(id: "/wrong-book", x: 0.54, y: 0.16)
         ]),
         Space(id: "make", name: "创作", icon: "scribble.variable", pins: [
-            Pin(id: "graph", x: 0, y: 0), Pin(id: "/ai-tools", x: 0.54, y: 0)
+            Pin(id: "/ai-tools", x: 0.54, y: 0)
         ])
     ]
     var current = "personal"
@@ -95,8 +101,16 @@ struct Library: Codable {
         get { spaces[spaceIndex] }
         set { spaces[spaceIndex] = newValue }
     }
-    var catalog: [Tool] { items + Tool.builtins + spaces.map(\.link) }
-    func tool(_ id: String) -> Tool? { catalog.first { $0.id == id } }
+    private var allTools: [Tool] { items + Tool.builtins + spaces.map(\.link) }
+    func tool(_ id: String) -> Tool? { allTools.first { $0.id == id } }
+
+    func catalog(showStudyModules: Bool, showMathLab: Bool) -> [Tool] {
+        allTools.filter { $0.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) }
+    }
+
+    func visibleSpaces(showStudyModules: Bool) -> [Space] {
+        spaces.filter { showStudyModules || $0.id != "learn" }
+    }
 
     mutating func touch(_ id: String) {
         guard active.recent.first != id else { return }

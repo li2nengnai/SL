@@ -14,6 +14,14 @@ enum SLPalette {
         scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
     }
 
+    static func sheetFill(for scheme: ColorScheme, reduceTransparency: Bool, legacyOpacity: Double) -> Color {
+        if reduceTransparency { return cardFill(for: scheme) }
+        if SLGlassStyle.usesNativeLiquidGlass {
+            return Color.white.opacity(scheme == .dark ? 0.08 : 0.58)
+        }
+        return cardFill(for: scheme).opacity(legacyOpacity)
+    }
+
     static func divider(for scheme: ColorScheme) -> Color {
         scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.07)
     }
@@ -33,20 +41,10 @@ private struct SLSheetSurfaceModifier: ViewModifier {
         let base = scheme == .dark ? SLPalette.charcoal : SLPalette.paper
         if reduceTransparency {
             content.presentationBackground(base)
+        } else if SLGlassStyle.usesNativeLiquidGlass {
+            content.scrollContentBackground(.hidden).background(Color.clear)
         } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                content.presentationBackground {
-                    Rectangle().fill(.ultraThinMaterial)
-                        .opacity(0.4)
-                        .overlay { base.opacity(0.035) }
-                }
-            } else {
-                legacySheet(content, base: base)
-            }
-            #else
             legacySheet(content, base: base)
-            #endif
         }
     }
 
@@ -82,6 +80,7 @@ extension View {
 
 struct SLSheetCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let header: String?
     let footer: String?
     @ViewBuilder let content: () -> Content
@@ -109,7 +108,8 @@ struct SLSheetCard<Content: View>: View {
             VStack(spacing: 0) {
                 content()
             }
-            .background(SLPalette.cardFill(for: scheme).opacity(0.82), in: shape)
+            .background(SLPalette.sheetFill(for: scheme, reduceTransparency: reduceTransparency,
+                                            legacyOpacity: 0.82), in: shape)
             .overlay(shape.strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: 0.5))
             .clipShape(shape)
             .contentShape(shape)

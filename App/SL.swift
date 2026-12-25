@@ -113,16 +113,14 @@ struct Home: View {
     @State private var pendingStudio = false
     @State private var pendingRemoteAfterStudio = false
     @AppStorage("sl.showStudyModules") private var showStudyModules = false
+    @AppStorage("sl.showMathLab") private var showMathLab = false
 
     private var active: Space { desk.data.active }
     private var visibleSpaces: [Space] {
-        desk.data.spaces.filter { showStudyModules || $0.id != "learn" }
-    }
-    private func isStudyEntry(_ tool: Tool) -> Bool {
-        tool.kind == .study || (tool.kind == .space && tool.id == "learn")
+        desk.data.visibleSpaces(showStudyModules: showStudyModules)
     }
     private func isToolVisible(_ tool: Tool) -> Bool {
-        showStudyModules || !isStudyEntry(tool)
+        tool.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab)
     }
     private var visiblePins: [Pin] {
         active.pins.filter { pin in
