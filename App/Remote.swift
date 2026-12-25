@@ -558,7 +558,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private var dispatches: [SLDispatch] {
         slots.compactMap { slot -> SLDispatch? in
-            guard slot.slot != "full_screen", slot.online || dispatchStatus[slot.slot]?.needsAttention == true else { return nil }
+            guard slot.slot != "full_screen", slot.activeOutput || dispatchStatus[slot.slot] != nil else { return nil }
             let status = dispatchStatus[slot.slot] ?? (slot.activeOutput ? .running : .ready)
             return SLDispatch(id: slot.slot, name: String(slot.name.prefix(12)), status: status)
         }.prefix(5).sorted { $0.status.needsAttention && !$1.status.needsAttention }
@@ -853,7 +853,7 @@ final class RemoteClient: NSObject, ObservableObject {
         let activeName = slotDisplayName(lockedSlot)
         lastActivityUpdate = Date()
         let rows = dispatches
-        let completed = rows.first { $0.status == .review }
+        let completed = rows.first { $0.status == .done }
         let online = slots.filter(\.online).count
         if suspended {
             LiveActivityManager.shared.update(
@@ -1357,7 +1357,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 if slots != updated { slots = updated }
                 for slot in slots where slot.activeOutput && slot.online {
                     switch dispatchStatus[slot.slot] {
-                    case .review, .submitted, .pasted: dispatchStatus[slot.slot] = nil
+                    case .review, .submitted, .pasted: dispatchStatus[slot.slot] = .running
                     default: break
                     }
                 }
@@ -1473,7 +1473,7 @@ final class RemoteClient: NSObject, ObservableObject {
             markValidProtocolResponse(ws, gen: gen)
             if let doneSlot = pkt.slot, RemoteAgentSlot.defaults.contains(where: { $0.slot == doneSlot }) {
                 let doneName = slotDisplayName(doneSlot)
-                guard dispatchStatus[doneSlot] != .review, dispatchStatus[doneSlot] != .uncertain,
+                guard dispatchStatus[doneSlot] != .done, dispatchStatus[doneSlot] != .review, dispatchStatus[doneSlot] != .uncertain,
                       dispatchStatus[doneSlot] != .rejected, pendingPaste?.slot != doneSlot else { return }
                 dispatchStatus[doneSlot] = .review
                 if isInBackground { SLNotifications.notifyReview(slot: doneSlot, name: doneName) }
@@ -1709,7 +1709,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
-            if !isInBackground, dispatchStatus[lockedSlot] == .review { acknowledgeReceipt() }
+            if !isInBackground, dispatchStatus[lockedSlot] == .review { clearAttention() }
             autoReconnectAttempts = 0
             if selectingSlot == nil { windowWaitStartedAt = nil }
             pendingInitialSlot = nil
@@ -1935,9 +1935,6 @@ final class RemoteClient: NSObject, ObservableObject {
         let clean = slot?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let target = (clean?.isEmpty == false) ? clean : nil
         if case .viewOnly = stage {
-            if target == lockedSlot, selectingSlot == nil, hasDecodedFirstFrame, dispatchStatus[lockedSlot] == .review {
-                acknowledgeReceipt()
-            }
             if let target, target != lockedSlot || selectingSlot != nil {
                 pendingPullClipboard = pullClipboard
                 pendingInitialSlot = target
@@ -2031,11 +2028,9 @@ final class RemoteClient: NSObject, ObservableObject {
         sendInstruction(localText, source: .phone, autoEnter: autoEnter)
     }
 
-    func acknowledgeReceipt() {
-        guard dispatchStatus[lockedSlot]?.needsAttention == true else { return }
-        dispatchStatus[lockedSlot] = nil
+    func resolveDispatch(as status: SLDispatch.Status?) {
+        dispatchStatus[lockedSlot] = status
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["sl.review.\(lockedSlot)"])
-        syncLiveActivity()
     }
 
     func sendDraft(autoEnter: Bool = true) {
@@ -2044,6 +2039,10 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func sendInstruction(_ text: String, source: PasteSource, autoEnter: Bool, sourceText: String? = nil) {
         guard !text.isEmpty, let ver = inputVersion() else { return }
+        guard dispatchStatus[lockedSlot] != .uncertain else {
+            showActionFeedback("请先核对电脑上的输入，再决定是否重发。")
+            return
+        }
         guard pendingPaste == nil else {
             showActionFeedback("请等待上一条粘贴回执")
             return
@@ -2067,6 +2066,9 @@ final class RemoteClient: NSObject, ObservableObject {
             "auto_enter": enter,
         ]) {
             pendingPaste = (id, enter, lockedSlot, source, text, sourceText ?? text, digest, Date())
+            if !dispatchStatus.isEmpty && dispatchStatus.values.allSatisfy({ $0 == .done }) {
+                dispatchStatus.removeAll()
+            }
             dispatchStatus[lockedSlot] = .sending
             syncLiveActivity()
         }
@@ -2315,6 +2317,9 @@ extension RemoteClient {
         precondition(client.pendingPaste == nil && client.commandDraft == "one")
         precondition(client.dispatchStatus["full_screen"] == .uncertain)
         client.sendDraft()
+        precondition(client.pendingPaste == nil && client.commandDraft == "one")
+        client.resolveDispatch(as: nil)
+        client.sendDraft()
         let retry = client.pendingPaste!
         precondition(client.dispatchStatus["full_screen"] == .sending)
         client.handleMessage(receipt(first.id, first.digest, entered: true), ws: ws, gen: 0)
@@ -2428,6 +2433,13 @@ extension RemoteClient {
         precondition(SLRemoteDeepLink.parse(SLRemoteDeepLink.url(slot: activity.destination))?.slot == activity.destination)
         client.applyDeepLink(slot: client.lockedSlot, pullClipboard: false)
         precondition(client.dispatches.filter { $0.status == .review }.count == 2)
+        client.lockedSlot = "dsh"
+        client.applyDeepLink(slot: "dsh", pullClipboard: false)
+        precondition(client.dispatchStatus["dsh"] == .review)
+        client.resolveDispatch(as: .done)
+        precondition(client.dispatches.contains { $0.id == "dsh" && $0.status == .done })
+        precondition(client.dispatchStatus["gemini"] == .review)
+        client.lockedSlot = "antigravity"
         let freshSnap = SLWidgetSnapshot(hostName: "test", activeAgent: "反重力", activeSlot: "antigravity", statusDetail: "12ms", onlineCount: 2, updatedAt: now.timeIntervalSince1970, phase: .controlling, isConnected: true, completedSlot: "dsh", completedAgent: "DSH", expiresAt: now.addingTimeInterval(120).timeIntervalSince1970)
         precondition(freshSnap.isLive(at: now))
         precondition(!freshSnap.isLive(at: now.addingTimeInterval(125)))
@@ -2473,6 +2485,20 @@ extension RemoteClient {
         client.recordTerminalError(domain: NSURLErrorDomain, code: "-1005", reason: "lost")
         precondition(client.pendingInitialSlot == "dsh")
         client.pendingSaveRecord = nil
+        client.cancelToDisconnected()
+
+        client.stage = .viewOnly(host: "test", code: "")
+        client.task = ws
+        client.expectedVer = 12
+        client.controlEnabled = true
+        client.updateWindow(slot: "gemini", manualOnly: false)
+        client.hasDecodedFirstFrame = true
+        client.commandDraft = "听写草稿"
+        client.sendDraft()
+        precondition(client.pendingPaste?.enter == false)
+        client.clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
+        precondition(client.dispatchStatus["gemini"] == .uncertain && client.pendingPaste == nil)
+        precondition(client.commandDraft == "听写草稿")
         client.cancelToDisconnected()
         // P1-2: decode queue drops superseded full frames, preserves ordered tiles, and rejects stale seqs
         var decodeQueue = RemoteFrameDecodeQueue()
@@ -2670,7 +2696,8 @@ struct RemoteView: View {
     @State private var showComposer = false
     @AppStorage("slReviewAlerts") private var reviewAlerts = false
     @State private var alertPermissionDenied = false
-    @State private var reviewingDraft = false
+    @State private var reviewSlot: String?
+    private var reviewingDraft: Bool { reviewSlot == client.lockedSlot }
     @State private var pasteOnly = false
     @State private var keyboardVisible = false
     @FocusState private var inputFocused: Bool
@@ -2765,12 +2792,15 @@ struct RemoteView: View {
                 homeEntryView
             }
         }
-        .onChange(of: client.lockedSlot) { _, _ in
-            reviewingDraft = false
+        .onChange(of: client.lockedSlot) { _, slot in
+            if reviewSlot != slot { reviewSlot = nil }
             inputFocused = false
         }
         .onChange(of: client.stage) { _, newStage in
-            reviewingDraft = false
+            switch newStage {
+            case .viewOnly: break
+            default: reviewSlot = nil
+            }
             if client.isSilentReconnecting { return }
             switch newStage {
             case .disconnected, .scanning, .ended, .failed:
@@ -2811,7 +2841,7 @@ struct RemoteView: View {
                 if demo == "orb" { orbExpanded = true }
                 if demo == "review" {
                     client.commandDraft = "请整理本轮测试结果，标出还需要我确认的项目。"
-                    reviewingDraft = true
+                    reviewSlot = client.lockedSlot
                 }
                 if demo == "receipts" { showComposer = true }
                 return
@@ -3142,6 +3172,7 @@ struct RemoteView: View {
                         ).foregroundStyle(Color.white.opacity(0.68)),
                         axis: .vertical
                     )
+                    .accessibilityIdentifier("remote-draft")
                     .focused($inputFocused)
                     .lineLimit(1...3)
                     .font(.subheadline)
@@ -3164,6 +3195,7 @@ struct RemoteView: View {
                     .tint(viewOnlyAccent)
                     .disabled(client.commandDraft.isEmpty)
                     .accessibilityLabel("核对草稿和目标窗口")
+                    .accessibilityIdentifier("review-draft")
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .remote, interactive: true)
@@ -3173,10 +3205,10 @@ struct RemoteView: View {
                     showComposer = false
                 } label: {
                     Image(systemName: "mic")
-                        .frame(width: 44, height: 44)
-                        .slGlass(in: Circle(), style: .remote, interactive: true)
+                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonBorderShape(.circle)
+                .slGlassButton()
                 .accessibilityLabel("语音草稿，使用键盘听写")
 
                 // Right: Compact tools toggle (quick keys / scroll / compare)
@@ -3204,9 +3236,15 @@ struct RemoteView: View {
         HStack {
             Text(status == .uncertain ? "请核对电脑输入，避免重复发送" : "\(client.slotDisplayName(client.lockedSlot)) · \(status.rawValue)")
                 .font(.footnote)
-            if status.needsAttention {
-                Button("已查看") { client.acknowledgeReceipt() }
-                    .font(.footnote.bold()).frame(minHeight: 44)
+            if status == .uncertain || status == .rejected {
+                Button("已核对") { client.resolveDispatch(as: nil) }
+                    .slGlassButton()
+            } else if status != .sending && status != .done {
+                Menu("更新状态") {
+                    Button("标为进行中") { client.resolveDispatch(as: .running) }
+                    Button("确认已完成") { client.resolveDispatch(as: .done) }
+                }
+                .slGlassButton()
             }
         }
         .padding(.horizontal, 14).frame(minHeight: 32)
@@ -3217,7 +3255,7 @@ struct RemoteView: View {
         self.pasteOnly = pasteOnly
         inputFocused = false
         showComposer = false
-        reviewingDraft = true
+        reviewSlot = client.lockedSlot
     }
 
     private var draftReview: some View {
@@ -3233,16 +3271,16 @@ struct RemoteView: View {
             SLGlassGroup {
                 HStack {
                     Button("继续编辑") {
-                        reviewingDraft = false
+                        reviewSlot = nil
                         inputFocused = true
                     }.slGlassButton()
                     Spacer()
                     Button(manual ? "确认仅粘贴" : "确认发送并回车") {
                         client.sendDraft(autoEnter: !manual)
-                        reviewingDraft = false
+                        reviewSlot = nil
                     }
                     .slGlassButton(prominent: true)
-                    .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending)
+                    .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending || client.dispatchStatus[client.lockedSlot] == .uncertain)
                 }
             }
         }
@@ -3495,10 +3533,9 @@ struct RemoteView: View {
                             }
                         } label: {
                             Label(reviewAlerts ? "关闭待查看通知" : "开启待查看通知", systemImage: reviewAlerts ? "bell.fill" : "bell")
-                                .font(.footnote).padding(.horizontal, 14).frame(minHeight: 44)
-                                .slGlass(in: Capsule(), style: .remote, interactive: true)
+                                .font(.footnote)
                         }
-                        .buttonStyle(.plain)
+                        .slGlassButton()
                         RemoteCommandComposerBar(
                             manualOnly: client.lockedManualOnly,
                             hasDraft: !client.commandDraft.isEmpty,
