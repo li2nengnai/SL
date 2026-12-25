@@ -80,7 +80,6 @@ struct Panel: View {
                 default: catalog
                 }
             }
-            .slSheetSurface()
             .navigationTitle(mode.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -103,6 +102,7 @@ struct Panel: View {
                 }
             }
         }
+        .slSheetSurface()
         .sheet(item: $newItem, onDismiss: {
             if let saved = pendingPin {
                 pendingPin = nil

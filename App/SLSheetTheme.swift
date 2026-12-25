@@ -27,17 +27,21 @@ enum SLPalette {
 
 private struct SLSheetSurfaceModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            content.background(SLPalette.paper.opacity(0.035).ignoresSafeArea())
-        } else {
-            content.background((scheme == .dark ? SLPalette.charcoal : SLPalette.paper).ignoresSafeArea())
+        let base = scheme == .dark ? SLPalette.charcoal : SLPalette.paper
+        content.presentationBackground {
+            if reduceTransparency {
+                base
+            } else {
+                LinearGradient(
+                    colors: [base.opacity(0.6), Color.primary.opacity(0.09)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .background(.ultraThinMaterial)
+            }
         }
-        #else
-        content.background((scheme == .dark ? SLPalette.charcoal : SLPalette.paper).ignoresSafeArea())
-        #endif
     }
 }
 
@@ -76,7 +80,7 @@ struct SLSheetCard<Content: View>: View {
             VStack(spacing: 0) {
                 content()
             }
-            .background(SLPalette.cardFill(for: scheme), in: shape)
+            .background(SLPalette.cardFill(for: scheme).opacity(0.82), in: shape)
             .overlay(shape.strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: 0.5))
             .clipShape(shape)
             .contentShape(shape)
