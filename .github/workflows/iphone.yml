@@ -2,10 +2,28 @@ name: SL iPhone
 on:
   workflow_dispatch:
     inputs:
-      simulator:
-        type: boolean
-        default: true
-        description: "Run iPhone simulator checks"
+      configuration:
+        type: choice
+        default: Debug
+        options: [Debug, Release]
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Shared/**'
+      - 'SLWidget/**'
+      - 'Engine/**'
+      - 'Math/**'
+      - 'Media/**'
+      - 'studio_handoff/**'
+      - 'project.yml'
+      - '**/Package.resolved'
+      - 'tools/check_ipa.py'
+      - '.github/workflows/iphone.yml'
+      - '!**/*.md'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -14,6 +32,7 @@ jobs:
     timeout-minutes: 24
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      CONFIGURATION: ${{ inputs.configuration || 'Debug' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,12 +40,47 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Build arm64 application
+      - name: Prepare Xcode project
+        id: prepare
         run: |
           xcodebuild -version
           swift --version
+          echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
           command -v xcodegen || brew install xcodegen
-          bash tools/build.sh
+          (cd Engine && node prepare.mjs)
+          assets=build/Assets.xcassets
+          mkdir -p "$assets/AppIcon.appiconset"
+          echo '{"info":{"author":"xcode","version":1}}' > "$assets/Contents.json"
+          echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$assets/AppIcon.appiconset/Contents.json"
+          cp Media/Icon.png "$assets/AppIcon.appiconset/Icon.png"
+          python3 studio_handoff/import_to_xcassets.py "$assets"
+          xcodegen generate
+      - uses: actions/cache@v4
+        env:
+          CACHE_PREFIX: ios-${{ steps.prepare.outputs.xcode }}-arm64-${{ env.CONFIGURATION }}-${{ hashFiles('**/Package.resolved') || hashFiles('project.yml') }}
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/SourcePackages
+            build/DerivedData
+          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.CACHE_PREFIX }}-
+      - name: Archive arm64 application
+        run: |
+          xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData \
+            -clonedSourcePackagesDirPath build/SourcePackages \
+            -archivePath build/SL.xcarchive ARCHS=arm64 COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" archive
+      - name: Export unsigned IPA
+        working-directory: build
+        run: |
+          mkdir -p Payload
+          ditto SL.xcarchive/Products/Applications/SL.app Payload/SL.app
+          ditto -c -k --keepParent Payload SL-ios-unsigned.ipa
+          shasum -a 256 SL-ios-unsigned.ipa | tee SL-ios-unsigned.ipa.sha256
+          cd ..
           python3 tools/check_ipa.py build/SL-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
@@ -35,12 +89,3 @@ jobs:
             build/SL-ios-unsigned.ipa
             build/SL-ios-unsigned.ipa.sha256
           if-no-files-found: error
-      - name: Check iPhone experience
-        if: inputs.simulator
-        run: bash tools/sim.sh
-      - uses: actions/upload-artifact@v4
-        if: always() && inputs.simulator
-        with:
-          name: SL-checks
-          path: build/checks
-          if-no-files-found: warn

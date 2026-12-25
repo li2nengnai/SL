@@ -1,0 +1,41 @@
+name: Check iPhone experience
+on:
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: macos-26
+    timeout-minutes: 24
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare Xcode project
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          (cd Engine && node prepare.mjs)
+          assets=build/Assets.xcassets
+          mkdir -p "$assets/AppIcon.appiconset"
+          echo '{"info":{"author":"xcode","version":1}}' > "$assets/Contents.json"
+          echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$assets/AppIcon.appiconset/Contents.json"
+          cp Media/Icon.png "$assets/AppIcon.appiconset/Icon.png"
+          python3 studio_handoff/import_to_xcassets.py "$assets"
+          xcodegen generate
+      - name: Check iPhone experience
+        run: bash tools/sim.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SL-checks
+          path: build/checks
+          if-no-files-found: warn
