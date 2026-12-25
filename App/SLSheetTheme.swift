@@ -31,15 +31,42 @@ private struct SLSheetSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let base = scheme == .dark ? SLPalette.charcoal : SLPalette.paper
-        content.presentationBackground {
-            if reduceTransparency {
-                base
+        if reduceTransparency {
+            content.presentationBackground(base)
+        } else {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                content
+                    .presentationBackground(.ultraThinMaterial)
+                    .background(base.opacity(0.035).ignoresSafeArea())
             } else {
-                LinearGradient(
-                    colors: [base.opacity(0.6), Color.primary.opacity(0.09)],
-                    startPoint: .top, endPoint: .bottom
+                legacySheet(content, base: base)
+            }
+            #else
+            legacySheet(content, base: base)
+            #endif
+        }
+    }
+
+    private func legacySheet(_ content: Content, base: Color) -> some View {
+        let rim = UnevenRoundedRectangle(topLeadingRadius: 32, topTrailingRadius: 32, style: .continuous)
+        return content.presentationBackground {
+            LinearGradient(
+                colors: [base.opacity(0.10), base.opacity(0.06), Color.primary.opacity(0.09)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .background(.ultraThinMaterial)
+            .overlay {
+                LinearGradient(colors: [.white.opacity(0.08), .clear], startPoint: .top, endPoint: .center)
+            }
+            .overlay {
+                rim.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.50), .clear, .white.opacity(0.18)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
                 )
-                .background(.ultraThinMaterial)
             }
         }
     }

@@ -446,6 +446,13 @@ struct Panel: View {
 
                     rowDivider
 
+                    Text("SL 工作空间（5 位伙伴） · 已锁定保护")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .padding(.horizontal, 16)
+
+                    rowDivider
+
                     Button(action: openStudio) {
                         HStack(spacing: 10) {
                             Label("SL 工作室（5 位伙伴）", systemImage: "pawprint.fill")
