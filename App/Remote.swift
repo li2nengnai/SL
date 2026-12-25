@@ -1184,7 +1184,9 @@ final class RemoteClient: NSObject, ObservableObject {
                 if resuming, let target = pendingInitialSlot, target != lockedSlot {
                     selectSlot(target)
                 }
-                cachedBackgroundFrame = nil
+                if resuming || cachedBackgroundFrame != nil {
+                    cachedBackgroundFrame = nil
+                }
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
                     rttMs = max(1, Int(nowMs - sentTs))
@@ -2417,11 +2419,14 @@ extension RemoteClient {
         precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 2, seq: 1, payload: fullPayload), minSeq: 0))
 
         // P1-2: RemoteTelemetry isolates FPS/RTT publications from RemoteClient.objectWillChange
+        client.stage = .viewOnly(host: "test", code: "")
+        client.hasReceivedServerResponse = true
         var clientPubCount = 0
         var telemetryPubCount = 0
         let c1 = client.objectWillChange.sink { _ in clientPubCount += 1 }
         let c2 = client.telemetry.objectWillChange.sink { _ in telemetryPubCount += 1 }
-        client.rttMs = 28
+        client.handleTextOrFrameMessage(.string(#"{"type":"pong","ts":1}"#), ws: ws, gen: 0)
+        precondition(client.rttMs != nil && telemetryPubCount == 1 && clientPubCount == 0)
         client.currentFps = 30
         client.frameTimestamps = [now.addingTimeInterval(-0.2), now]
         client.refreshFps(at: now.addingTimeInterval(0.3))
