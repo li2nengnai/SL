@@ -36,9 +36,11 @@ private struct SLSheetSurfaceModifier: ViewModifier {
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
-                content
-                    .presentationBackground(.ultraThinMaterial)
-                    .background(base.opacity(0.035).ignoresSafeArea())
+                content.presentationBackground {
+                    Rectangle().fill(.ultraThinMaterial)
+                        .opacity(0.4)
+                        .overlay { base.opacity(0.035) }
+                }
             } else {
                 legacySheet(content, base: base)
             }
