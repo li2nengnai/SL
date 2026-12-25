@@ -319,9 +319,11 @@ struct RemoteArcOrbSwitcher: View {
                                     Image(systemName: item.symbolName)
                                         .font(.system(size: 14, weight: .semibold))
                                     Text(item.name)
-                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .font(.system(size: 9, weight: .semibold))
                                         .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
+                                        .minimumScaleFactor(0.72)
+                                        .frame(width: 30)
+                                        .fixedSize()
                                 }
                                 .foregroundStyle(Color.white.opacity(online ? 1 : 0.6))
 
