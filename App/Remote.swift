@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UserNotifications
 import AVFoundation
 import ImageIO
 import CryptoKit
@@ -549,11 +550,11 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var inputPaused = false
     private var isInBackground = false
     private var suspendedInBackground = false
-    private var resumePingAt: Date?
+    @Published private var resumePingAt: Date?
     private var windowWaitStartedAt: Date?
     private var resumeTargetSlot: String?
     private var selectingSlot: String?
-    private var dispatchStatus: [String: SLDispatch.Status] = [:]
+    @Published private(set) var dispatchStatus: [String: SLDispatch.Status] = [:]
 
     private var dispatches: [SLDispatch] {
         slots.compactMap { slot -> SLDispatch? in
@@ -626,6 +627,7 @@ final class RemoteClient: NSObject, ObservableObject {
         autoReconnectAttempts = 0
         clearFrameAndSocket()
         drafts.removeAll()
+        SLNotifications.clearReviews()
         pendingInitialSlot = nil
         pendingPullClipboard = false
         pendingFallbackEndpoints.removeAll()
@@ -835,14 +837,21 @@ final class RemoteClient: NSObject, ObservableObject {
         endBackgroundKeepAliveTask()
         rememberResumeWindow()
         suspendedInBackground = true
+        if let paste = pendingPaste {
+            dispatchStatus[paste.slot] = .uncertain
+            pendingPaste = nil
+        }
         syncLiveActivity(suspended: true)
         clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
     }
+
+    private var lastActivityUpdate = Date.distantPast
 
     private func syncLiveActivity(suspended: Bool = false) {
         let host = expectedHost.isEmpty ? (trustedHost?.host ?? "") : expectedHost
         guard !host.isEmpty else { return }
         let activeName = slotDisplayName(lockedSlot)
+        lastActivityUpdate = Date()
         let rows = dispatches
         let completed = rows.first { $0.status == .review }
         let online = slots.filter(\.online).count
@@ -896,6 +905,7 @@ final class RemoteClient: NSObject, ObservableObject {
             diagnostic = RemoteDiagnostic()
             cancelToDisconnected()
             drafts.removeAll()
+            SLNotifications.clearReviews()
             trustedHost = nil
             pendingSaveRecord = nil
             Self.cachedPendingSaveRecord = nil
@@ -1099,6 +1109,9 @@ final class RemoteClient: NSObject, ObservableObject {
                 default:
                     break
                 }
+                if ticks > 0, ticks % 24 == 0, case .viewOnly = self.stage, self.selectingSlot == nil {
+                    self.requestWindowList()
+                }
                 if ticks % 6 == 0 {
                     let tsMs = Int(Date().timeIntervalSince1970 * 1000)
                     ws.send(.string("{\"type\":\"ping\",\"ts\":\(tsMs)}")) { [weak self] err in
@@ -1192,7 +1205,11 @@ final class RemoteClient: NSObject, ObservableObject {
                 let resuming = resumePingAt != nil
                 if let probe = resumePingAt, pkt.ts != floor(probe.timeIntervalSince1970 * 1000) { return }
                 markValidProtocolResponse(ws, gen: gen)
-                resumePingAt = nil
+                if resuming {
+                    resumePingAt = nil
+                    showIslandDroplet("连接已恢复")
+                    syncLiveActivity()
+                }
                 if resuming, let target = pendingInitialSlot, target != lockedSlot {
                     selectSlot(target)
                 }
@@ -1324,8 +1341,10 @@ final class RemoteClient: NSObject, ObservableObject {
 
         case "window_list":
             markValidProtocolResponse(ws, gen: gen)
+            let previousRows = dispatches
+            let previousControl = controlEnabled
             if let list = pkt.slots {
-                slots = list.map {
+                let updated = list.map {
                     RemoteAgentSlot(
                         slot: $0.slot,
                         name: $0.name,
@@ -1335,6 +1354,7 @@ final class RemoteClient: NSObject, ObservableObject {
                         collapseWhenOffline: $0.collapse_when_offline ?? false
                     )
                 }
+                if slots != updated { slots = updated }
                 for slot in slots where slot.activeOutput && slot.online {
                     switch dispatchStatus[slot.slot] {
                     case .review, .submitted, .pasted: dispatchStatus[slot.slot] = nil
@@ -1342,11 +1362,15 @@ final class RemoteClient: NSObject, ObservableObject {
                     }
                 }
                 let validKeys = Set(switchableSlotSequence() + [lockedSlot, "full_screen"])
-                slotSnapshots = slotSnapshots.filter { validKeys.contains($0.key) }
+                if !slotSnapshots.keys.allSatisfy(validKeys.contains) {
+                    slotSnapshots = slotSnapshots.filter { validKeys.contains($0.key) }
+                }
             }
-            if let ce = pkt.control_enabled { controlEnabled = ce }
+            if let ce = pkt.control_enabled, ce != controlEnabled { controlEnabled = ce }
             updateWindowStatus(pkt)
-            if hasDecodedFirstFrame { syncLiveActivity() }
+            if hasDecodedFirstFrame, previousRows != dispatches || previousControl != controlEnabled || Date().timeIntervalSince(lastActivityUpdate) > 90 {
+                syncLiveActivity()
+            }
 
         case "window_selected":
             markValidProtocolResponse(ws, gen: gen)
@@ -1412,12 +1436,15 @@ final class RemoteClient: NSObject, ObservableObject {
                 guard pkt.pasted == true, pkt.slot == paste.slot, pkt.sha256?.lowercased() == paste.digest else { return }
             }
             pendingPaste = nil
+            defer { syncLiveActivity() }
             markValidProtocolResponse(ws, gen: gen)
             if pkt.ok == true {
                 if paste.enter && pkt.auto_enter_applied != true {
+                    dispatchStatus[paste.slot] = .uncertain
                     showActionFeedback("已粘贴，未回车。已保留草稿，请核对电脑，勿重复粘贴。")
                     return
                 }
+                dispatchStatus[paste.slot] = pkt.auto_enter_applied == true ? .submitted : .pasted
                 switch paste.source {
                 case .draft:
                     if drafts[paste.slot]?.utf8.elementsEqual(paste.sourceText.utf8) == true {
@@ -1432,6 +1459,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 showActionFeedback("已粘贴到 \(slotDisplayName(paste.slot))" + (pkt.auto_enter_applied == true ? "并回车" : ""))
             } else {
+                dispatchStatus[paste.slot] = .rejected
                 showActionFeedback(Self.mapReason(pkt.reason ?? "paste_failed"))
             }
 
@@ -1443,10 +1471,12 @@ final class RemoteClient: NSObject, ObservableObject {
 
         case "agent_idle_done":
             markValidProtocolResponse(ws, gen: gen)
-            if let doneSlot = pkt.slot {
+            if let doneSlot = pkt.slot, RemoteAgentSlot.defaults.contains(where: { $0.slot == doneSlot }) {
                 let doneName = slotDisplayName(doneSlot)
-                guard dispatchStatus[doneSlot] != .review else { return }
+                guard dispatchStatus[doneSlot] != .review, dispatchStatus[doneSlot] != .uncertain,
+                      dispatchStatus[doneSlot] != .rejected, pendingPaste?.slot != doneSlot else { return }
                 dispatchStatus[doneSlot] = .review
+                if isInBackground { SLNotifications.notifyReview(slot: doneSlot, name: doneName) }
                 showIslandDroplet("\(doneName) 输出暂停，待查看")
                 syncLiveActivity()
                 requestWindowList()
@@ -1679,7 +1709,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
-            if !isInBackground, dispatchStatus[lockedSlot] == .review { dispatchStatus[lockedSlot] = nil }
+            if !isInBackground, dispatchStatus[lockedSlot] == .review { acknowledgeReceipt() }
             autoReconnectAttempts = 0
             if selectingSlot == nil { windowWaitStartedAt = nil }
             pendingInitialSlot = nil
@@ -1687,6 +1717,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 pendingPullClipboard = false
                 pullClipboardFromComputer()
             }
+            if isSilentReconnecting { showIslandDroplet("已恢复 · \(slotDisplayName(lockedSlot))") }
             isSilentReconnecting = false
             cachedBackgroundFrame = nil
             let state = isInputReady ? "可控操作" : "只读查看中"
@@ -1781,7 +1812,6 @@ final class RemoteClient: NSObject, ObservableObject {
         pendingFallbackEndpoints.removeAll()
         isSilentReconnecting = false
         cachedBackgroundFrame = nil
-        resumeTargetSlot = nil
         diagnostic.errorDomain = domain
         diagnostic.errorCode = code
         diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
@@ -1789,10 +1819,12 @@ final class RemoteClient: NSObject, ObservableObject {
             ? "连接中途断开（-1005），自动重连未恢复，请点重试或确认电脑伴随服务在线。"
             : reason
         let canRetrySameHost = trustedHost != nil && !needsRepair
+        if canRetrySameHost, hasDecodedFirstFrame { rememberResumeWindow() }
+        if canRetrySameHost { pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot }
         clearFrameAndSocket(endLiveActivity: !canRetrySameHost)
         if canRetrySameHost {
             let host = expectedHost.isEmpty ? (trustedHost?.host ?? "Windows 电脑") : expectedHost
-            LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接", isConnected: false, staleAfter: 300)
+            LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接", slotId: pendingInitialSlot ?? "full_screen", retry: true, isConnected: false, staleAfter: 300)
         }
         stage = .failed(reason: finalReason)
         UIAccessibility.post(notification: .announcement, argument: finalReason)
@@ -1862,7 +1894,8 @@ final class RemoteClient: NSObject, ObservableObject {
             lockedSlot = slot
             lockedManualOnly = false
         }
-        lockedManualOnly = slot == "gemini" || (manualOnly ?? slots.first { $0.slot == slot }?.manualOnly ?? lockedManualOnly)
+        let manual = slot == "gemini" || (manualOnly ?? slots.first { $0.slot == slot }?.manualOnly ?? lockedManualOnly)
+        if manual != lockedManualOnly { lockedManualOnly = manual }
     }
 
     func selectSlot(_ slot: String, narrow: Bool = true) {
@@ -1902,7 +1935,10 @@ final class RemoteClient: NSObject, ObservableObject {
         let clean = slot?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let target = (clean?.isEmpty == false) ? clean : nil
         if case .viewOnly = stage {
-            if let target, target != lockedSlot {
+            if target == lockedSlot, selectingSlot == nil, hasDecodedFirstFrame, dispatchStatus[lockedSlot] == .review {
+                acknowledgeReceipt()
+            }
+            if let target, target != lockedSlot || selectingSlot != nil {
                 pendingPullClipboard = pullClipboard
                 pendingInitialSlot = target
                 resumeTargetSlot = target == "full_screen" ? nil : target
@@ -1921,8 +1957,10 @@ final class RemoteClient: NSObject, ObservableObject {
             resumeTargetSlot = target == "full_screen" ? nil : target
         }
         pendingPullClipboard = pullClipboard
-        if target != nil, pendingSaveRecord == nil, trustedHost != nil, case .disconnected = stage {
-            connectTrustedHost()
+        guard target != nil, pendingSaveRecord == nil, trustedHost != nil, !needsRepair else { return }
+        switch stage {
+        case .disconnected, .failed, .ended: connectTrustedHost()
+        default: break
         }
     }
 
@@ -1993,6 +2031,13 @@ final class RemoteClient: NSObject, ObservableObject {
         sendInstruction(localText, source: .phone, autoEnter: autoEnter)
     }
 
+    func acknowledgeReceipt() {
+        guard dispatchStatus[lockedSlot]?.needsAttention == true else { return }
+        dispatchStatus[lockedSlot] = nil
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["sl.review.\(lockedSlot)"])
+        syncLiveActivity()
+    }
+
     func sendDraft(autoEnter: Bool = true) {
         sendInstruction(commandDraft, source: .draft, autoEnter: autoEnter)
     }
@@ -2022,6 +2067,8 @@ final class RemoteClient: NSObject, ObservableObject {
             "auto_enter": enter,
         ]) {
             pendingPaste = (id, enter, lockedSlot, source, text, sourceText ?? text, digest, Date())
+            dispatchStatus[lockedSlot] = .sending
+            syncLiveActivity()
         }
     }
 
@@ -2083,6 +2130,7 @@ final class RemoteClient: NSObject, ObservableObject {
         resetFrame()
         rttMs = nil
         selectingSlot = nil
+        if let paste = pendingPaste { dispatchStatus[paste.slot] = .uncertain }
         pendingPaste = nil
         resumePingAt = nil
         windowWaitStartedAt = nil
@@ -2256,6 +2304,7 @@ extension RemoteClient {
         precondition(client.pendingPaste != nil && client.commandDraft == "one")
         client.handleMessage(.string(#"{"type":"paste_ack","ok":false,"reason":"focus_mismatch"}"#), ws: ws, gen: 0)
         precondition(client.pendingPaste == nil && client.commandDraft == "one")
+        precondition(client.dispatchStatus["full_screen"] == .rejected)
         client.identifiesPastes = true
         func receipt(_ id: String, _ digest: String, entered: Bool) -> URLSessionWebSocketTask.Message {
             .string(#"{"type":"paste_ack","ok":true,"req_id":"\#(id)","slot":"full_screen","pasted":true,"sha256":"\#(digest)","auto_enter_applied":\#(entered)}"#)
@@ -2264,8 +2313,10 @@ extension RemoteClient {
         let first = client.pendingPaste!
         client.handleMessage(receipt(first.id, first.digest, entered: false), ws: ws, gen: 0)
         precondition(client.pendingPaste == nil && client.commandDraft == "one")
+        precondition(client.dispatchStatus["full_screen"] == .uncertain)
         client.sendDraft()
         let retry = client.pendingPaste!
+        precondition(client.dispatchStatus["full_screen"] == .sending)
         client.handleMessage(receipt(first.id, first.digest, entered: true), ws: ws, gen: 0)
         client.handleMessage(.string(#"{"type":"paste_ack","ok":true}"#), ws: ws, gen: 0)
         precondition(client.pendingPaste?.id == retry.id && client.commandDraft == "one")
@@ -2273,6 +2324,7 @@ extension RemoteClient {
         client.sendDraft()
         client.handleMessage(receipt(retry.id, retry.digest, entered: true), ws: ws, gen: 0)
         precondition(client.pendingPaste == nil && client.commandDraft == "two")
+        precondition(client.dispatchStatus["full_screen"] == .submitted)
         client.sendDraft()
         let last = client.pendingPaste!
         let pasted = receipt(last.id, last.digest, entered: true)
@@ -2369,6 +2421,13 @@ extension RemoteClient {
         let now = Date()
         client.handleMessage(.string(#"{"type":"agent_idle_done","slot":"gemini"}"#), ws: ws, gen: 0)
         precondition(Set(client.dispatches.filter { $0.status == .review }.map(\.id)) == ["gemini", "dsh"])
+        let activity = SLActivityAttributes.ContentState(
+            phase: .viewing, connectionState: "test", agentName: "test", taskProgress: 1,
+            statusDetail: "", slotId: client.lockedSlot, dispatches: client.dispatches)
+        precondition(activity.attention.count == 2 && activity.destination != client.lockedSlot)
+        precondition(SLRemoteDeepLink.parse(SLRemoteDeepLink.url(slot: activity.destination))?.slot == activity.destination)
+        client.applyDeepLink(slot: client.lockedSlot, pullClipboard: false)
+        precondition(client.dispatches.filter { $0.status == .review }.count == 2)
         let freshSnap = SLWidgetSnapshot(hostName: "test", activeAgent: "反重力", activeSlot: "antigravity", statusDetail: "12ms", onlineCount: 2, updatedAt: now.timeIntervalSince1970, phase: .controlling, isConnected: true, completedSlot: "dsh", completedAgent: "DSH", expiresAt: now.addingTimeInterval(120).timeIntervalSince1970)
         precondition(freshSnap.isLive(at: now))
         precondition(!freshSnap.isLive(at: now.addingTimeInterval(125)))
@@ -2509,7 +2568,14 @@ extension RemoteClient {
         slots = RemoteAgentSlot.defaults.map {
             RemoteAgentSlot(slot: $0.slot, name: $0.name, online: true, manualOnly: $0.manualOnly, activeOutput: $0.slot == "antigravity", collapseWhenOffline: false)
         }
-        lockedSlot = "antigravity"
+        if ["review", "receipts"].contains(ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] ?? "") {
+            lockedSlot = "codex"
+            if ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] == "receipts" {
+                dispatchStatus[lockedSlot] = .uncertain
+            }
+        } else {
+            lockedSlot = "antigravity"
+        }
         controlEnabled = true
         hasDecodedFirstFrame = true
         frameImage = img
@@ -2602,6 +2668,10 @@ struct RemoteView: View {
     @State private var swipeDragX: CGFloat = 0
     @State private var swipeNeighborSlot: String?
     @State private var showComposer = false
+    @AppStorage("slReviewAlerts") private var reviewAlerts = false
+    @State private var alertPermissionDenied = false
+    @State private var reviewingDraft = false
+    @State private var pasteOnly = false
     @State private var keyboardVisible = false
     @FocusState private var inputFocused: Bool
     @State private var lastScrollDragY: CGFloat = 0
@@ -2695,7 +2765,12 @@ struct RemoteView: View {
                 homeEntryView
             }
         }
+        .onChange(of: client.lockedSlot) { _, _ in
+            reviewingDraft = false
+            inputFocused = false
+        }
         .onChange(of: client.stage) { _, newStage in
+            reviewingDraft = false
             if client.isSilentReconnecting { return }
             switch newStage {
             case .disconnected, .scanning, .ended, .failed:
@@ -2734,6 +2809,11 @@ struct RemoteView: View {
             if let demo = ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] {
                 client.loadDebugDemoWorkbench()
                 if demo == "orb" { orbExpanded = true }
+                if demo == "review" {
+                    client.commandDraft = "请整理本轮测试结果，标出还需要我确认的项目。"
+                    reviewingDraft = true
+                }
+                if demo == "receipts" { showComposer = true }
                 return
             }
             #endif
@@ -2743,6 +2823,11 @@ struct RemoteView: View {
             client.applyDeepLink(slot: initialSlot, pullClipboard: autoPullClipboard)
         }
         .onDisappear { client.cancelToDisconnected() }
+        .alert("通知未开启", isPresented: $alertPermissionDenied) {
+            Button("知道了") {}
+        } message: {
+            Text("可在系统设置中允许 SL 发送通知。")
+        }
         .alert("忘记这台电脑？", isPresented: $confirmForget) {
             Button("取消", role: .cancel) {}
             Button("仅移除本机记录", role: .destructive) { client.forgetTrustedHost() }
@@ -2998,6 +3083,174 @@ struct RemoteView: View {
         }.preferredColorScheme(.dark)
     }
 
+    private var inputBar: some View {
+        SLGlassGroup(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                // Left control: explicit separated Pull (from PC) vs Paste (PC or Phone clipboard)
+                if let clip = client.clipboardPayload {
+                    Button {
+                        client.pasteComputerClipboard(autoEnter: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.on.clipboard.fill").font(.caption.weight(.semibold))
+                            Text("电脑 \(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
+                        }
+                    }
+                    .slGlassButton()
+                    .contextMenu {
+                        Button("粘贴电脑剪贴板", systemImage: "doc.on.clipboard.fill") {
+                            client.pasteComputerClipboard(autoEnter: false)
+                        }
+                        Button("重新从电脑取回", systemImage: "arrow.down.doc") {
+                            client.pullClipboardFromComputer()
+                        }
+                        Button("粘贴手机剪贴板", systemImage: "iphone.and.arrow.forward") {
+                            client.pastePhoneClipboard(autoEnter: false)
+                        }
+                        Button("清除缓存", systemImage: "trash", role: .destructive) {
+                            client.clearComputerClipboard()
+                        }
+                    }
+                    .accessibilityLabel("粘贴电脑剪贴板（\(clip.charCount)字）")
+                } else {
+                    Menu {
+                        Button("从电脑取回剪贴板", systemImage: "arrow.down.doc") {
+                            client.pullClipboardFromComputer()
+                        }
+                        Button("粘贴手机剪贴板", systemImage: "doc.on.clipboard") {
+                            client.pastePhoneClipboard(autoEnter: false)
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .slGlass(in: Circle(), style: .remote, interactive: true)
+                    }
+                    .accessibilityLabel("剪贴板取回与粘贴")
+                }
+
+                // Center native iOS local-rendered Liquid Glass input capsule (single edit focus)
+                HStack(alignment: .bottom, spacing: 2) {
+                    TextField(
+                        "",
+                        text: $client.commandDraft,
+                        prompt: Text(
+                            client.lockedManualOnly
+                                ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
+                                : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…"
+                        ).foregroundStyle(Color.white.opacity(0.68)),
+                        axis: .vertical
+                    )
+                    .focused($inputFocused)
+                    .lineLimit(1...3)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .tint(.white)
+                    .submitLabel(.done)
+                    .onSubmit { inputFocused = false }
+                    .padding(.leading, 12)
+                    .padding(.vertical, 10)
+
+                    Button {
+                        reviewDraft(pasteOnly: client.lockedManualOnly)
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonBorderShape(.circle)
+                    .slGlassButton(prominent: true)
+                    .tint(viewOnlyAccent)
+                    .disabled(client.commandDraft.isEmpty)
+                    .accessibilityLabel("核对草稿和目标窗口")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .remote, interactive: true)
+
+                Button {
+                    inputFocused = true
+                    showComposer = false
+                } label: {
+                    Image(systemName: "mic")
+                        .frame(width: 44, height: 44)
+                        .slGlass(in: Circle(), style: .remote, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("语音草稿，使用键盘听写")
+
+                // Right: Compact tools toggle (quick keys / scroll / compare)
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
+                        showComposer.toggle()
+                    }
+                } label: {
+                    Image(systemName: showComposer ? "chevron.down" : "slider.horizontal.3")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonBorderShape(.circle)
+                .slGlassButton(prominent: showComposer)
+                .tint(viewOnlyAccent)
+                .accessibilityLabel("快捷按键与滚屏")
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .padding(.horizontal, 12).padding(.bottom, 2)
+        }
+    }
+
+    private func receiptBar(_ status: SLDispatch.Status) -> some View {
+        HStack {
+            Text(status == .uncertain ? "请核对电脑输入，避免重复发送" : "\(client.slotDisplayName(client.lockedSlot)) · \(status.rawValue)")
+                .font(.footnote)
+            if status.needsAttention {
+                Button("已查看") { client.acknowledgeReceipt() }
+                    .font(.footnote.bold()).frame(minHeight: 44)
+            }
+        }
+        .padding(.horizontal, 14).frame(minHeight: 32)
+        .slGlass(in: Capsule(), style: .remote, interactive: status.needsAttention)
+    }
+
+    private func reviewDraft(pasteOnly: Bool) {
+        self.pasteOnly = pasteOnly
+        inputFocused = false
+        showComposer = false
+        reviewingDraft = true
+    }
+
+    private var draftReview: some View {
+        let manual = pasteOnly || client.lockedManualOnly
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("核对草稿 · \(client.slotDisplayName(client.lockedSlot))")
+                .font(.headline)
+            ScrollView {
+                Text(verbatim: client.commandDraft)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 128)
+            SLGlassGroup {
+                HStack {
+                    Button("继续编辑") {
+                        reviewingDraft = false
+                        inputFocused = true
+                    }.slGlassButton()
+                    Spacer()
+                    Button(manual ? "确认仅粘贴" : "确认发送并回车") {
+                        client.sendDraft(autoEnter: !manual)
+                        reviewingDraft = false
+                    }
+                    .slGlassButton(prominent: true)
+                    .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending)
+                }
+            }
+        }
+        .padding(16)
+        .slGlass(in: RoundedRectangle(cornerRadius: 26), style: .remote)
+        .padding(.horizontal, 12)
+    }
+
     private func workbenchView(host: String) -> some View {
         GeometryReader { proxy in
             let outerWidth = proxy.size.width
@@ -3219,13 +3472,39 @@ struct RemoteView: View {
                             .frame(minHeight: 44)
                             .slGlassButton(prominent: true)
                     }
-                    if showComposer {
+                    if let status = client.dispatchStatus[client.lockedSlot] {
+                        receiptBar(status)
+                    }
+                    if inputFocused {
+                        Text("轻点键盘麦克风听写 · 核对后再发送")
+                            .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
+                            .slGlass(in: Capsule(), style: .remote)
+                    }
+                    if reviewingDraft {
+                        draftReview
+                    } else if showComposer {
+                        Button {
+                            if reviewAlerts {
+                                reviewAlerts = false
+                                SLNotifications.clearReviews()
+                            } else {
+                                Task {
+                                    reviewAlerts = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
+                                    alertPermissionDenied = !reviewAlerts
+                                }
+                            }
+                        } label: {
+                            Label(reviewAlerts ? "关闭待查看通知" : "开启待查看通知", systemImage: reviewAlerts ? "bell.fill" : "bell")
+                                .font(.footnote).padding(.horizontal, 14).frame(minHeight: 44)
+                                .slGlass(in: Capsule(), style: .remote, interactive: true)
+                        }
+                        .buttonStyle(.plain)
                         RemoteCommandComposerBar(
                             manualOnly: client.lockedManualOnly,
                             hasDraft: !client.commandDraft.isEmpty,
                             canGhostCompare: client.frameImage != nil,
                             onPasteOnly: {
-                                client.sendDraft(autoEnter: false)
+                                reviewDraft(pasteOnly: true)
                             },
                             onSafeKey: { key in
                                 client.sendPointer(action: "key", key: key)
@@ -3251,113 +3530,10 @@ struct RemoteView: View {
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    // Minimal native Liquid Glass input capsule + left One-Tap Clipboard droplet
-                    SLGlassGroup(spacing: 8) {
-                        HStack(alignment: .bottom, spacing: 8) {
-                            // Left control: explicit separated Pull (from PC) vs Paste (PC or Phone clipboard)
-                            if let clip = client.clipboardPayload {
-                                Button {
-                                    client.pasteComputerClipboard(autoEnter: false)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "doc.on.clipboard.fill").font(.caption.weight(.semibold))
-                                        Text("电脑 \(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
-                                    }
-                                }
-                                .slGlassButton()
-                                .contextMenu {
-                                    Button("粘贴电脑剪贴板", systemImage: "doc.on.clipboard.fill") {
-                                        client.pasteComputerClipboard(autoEnter: false)
-                                    }
-                                    Button("重新从电脑取回", systemImage: "arrow.down.doc") {
-                                        client.pullClipboardFromComputer()
-                                    }
-                                    Button("粘贴手机剪贴板", systemImage: "iphone.and.arrow.forward") {
-                                        client.pastePhoneClipboard(autoEnter: false)
-                                    }
-                                    Button("清除缓存", systemImage: "trash", role: .destructive) {
-                                        client.clearComputerClipboard()
-                                    }
-                                }
-                                .accessibilityLabel("粘贴电脑剪贴板（\(clip.charCount)字）")
-                            } else {
-                                Menu {
-                                    Button("从电脑取回剪贴板", systemImage: "arrow.down.doc") {
-                                        client.pullClipboardFromComputer()
-                                    }
-                                    Button("粘贴手机剪贴板", systemImage: "doc.on.clipboard") {
-                                        client.pastePhoneClipboard(autoEnter: false)
-                                    }
-                                } label: {
-                                    Image(systemName: "doc.on.clipboard")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 44, height: 44)
-                                        .slGlass(in: Circle(), style: .remote, interactive: true)
-                                }
-                                .accessibilityLabel("剪贴板取回与粘贴")
-                            }
-
-                            // Center native iOS local-rendered Liquid Glass input capsule (single edit focus)
-                            HStack(alignment: .bottom, spacing: 2) {
-                                TextField(
-                                    "",
-                                    text: $client.commandDraft,
-                                    prompt: Text(
-                                        client.lockedManualOnly
-                                            ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
-                                            : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…"
-                                    ).foregroundStyle(Color.white.opacity(0.68)),
-                                    axis: .vertical
-                                )
-                                .focused($inputFocused)
-                                .lineLimit(1...3)
-                                .font(.subheadline)
-                                .foregroundStyle(.white)
-                                .tint(.white)
-                                .submitLabel(client.lockedManualOnly ? .done : .send)
-                                .onSubmit { client.sendDraft() }
-                                .padding(.leading, 12)
-                                .padding(.vertical, 10)
-
-                                Button {
-                                    client.sendDraft()
-                                } label: {
-                                    Image(systemName: client.lockedManualOnly ? "arrow.down.doc.fill" : "arrow.up")
-                                        .font(.caption.weight(.bold))
-                                        .frame(width: 22, height: 22)
-                                }
-                                .buttonBorderShape(.circle)
-                                .slGlassButton(prominent: true)
-                                .tint(viewOnlyAccent)
-                                .disabled(client.commandDraft.isEmpty)
-                                .accessibilityLabel(client.lockedManualOnly ? "原样粘贴到输入框（不自动回车）" : "发送并回车")
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .remote, interactive: true)
-
-                            // Right: Compact tools toggle (quick keys / scroll / compare)
-                            Button {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                                    showComposer.toggle()
-                                }
-                            } label: {
-                                Image(systemName: showComposer ? "chevron.down" : "slider.horizontal.3")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 24, height: 24)
-                            }
-                            .buttonBorderShape(.circle)
-                            .slGlassButton(prominent: showComposer)
-                            .tint(viewOnlyAccent)
-                            .accessibilityLabel("快捷按键与滚屏")
-                        }
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                        .padding(.horizontal, 12).padding(.bottom, 2)
-                    }
+                    if !reviewingDraft { inputBar }
 
                     // Bottom horizontal swipe rail for one-hand adjacent slot switching
-                    if ghostSnapshot == nil && !inputFocused && !keyboardVisible {
+                    if ghostSnapshot == nil && !inputFocused && !keyboardVisible && !reviewingDraft {
                         Capsule()
                             .fill(Color.white.opacity(client.isViewReady && client.switchableSlotSequence().count > 1 ? 0.30 : 0.12))
                             .frame(width: 40, height: 4)

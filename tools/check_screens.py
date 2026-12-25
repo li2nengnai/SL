@@ -224,6 +224,7 @@ def main():
         "panel-spaces-dark.png",
         "remote-workbench.png", "remote-orb.png", "remote-reduced-light.png",
         "widget-light.png", "widget-dark.png",
+        "dispatch-light.png", "dispatch-dark.png", "remote-review.png", "remote-receipts.png",
     ]
     decoded = {}
     for name in required:

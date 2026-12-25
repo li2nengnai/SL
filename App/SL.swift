@@ -1,14 +1,64 @@
 import SwiftUI
+import UserNotifications
+
+final class SLNotifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
+    @Published var target: String?
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let slot = response.notification.request.content.userInfo["slot"] as? String,
+              RemoteAgentSlot.defaults.contains(where: { $0.slot == slot }) else { return }
+        await MainActor.run { self.target = slot }
+    }
+
+    static func notifyReview(slot: String, name: String) {
+        guard UserDefaults.standard.bool(forKey: "slReviewAlerts") else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(name) 待查看"
+        content.body = "输出已暂停，轻点打开对应窗口。"
+        content.userInfo = ["slot": slot]
+        let request = UNNotificationRequest(identifier: "sl.review.\(slot)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+    }
+
+    static func clearReviews() {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: RemoteAgentSlot.defaults.map { "sl.review.\($0.slot)" })
+    }
+}
 
 @main
 struct SLApp: App {
+    @UIApplicationDelegateAdaptor(SLNotifications.self) private var notifications
     @StateObject private var desk = Desk()
     @StateObject private var learning = Learning()
     var body: some Scene {
         WindowGroup {
             Group {
                 #if DEBUG && targetEnvironment(simulator)
-                if ProcessInfo.processInfo.environment["SL_CHECK_WIDGET"] == "yes" {
+                if ProcessInfo.processInfo.environment["SL_CHECK_WIDGET"] == "dispatch" {
+                    let sample = SLActivityAttributes.ContentState(
+                        phase: .viewing, connectionState: "只看", agentName: "Codex",
+                        taskProgress: 1, statusDetail: "", slotId: "codex",
+                        dispatches: [
+                            SLDispatch(id: "gemini", name: "Gemini", status: .review),
+                            SLDispatch(id: "codex", name: "Codex", status: .running),
+                            SLDispatch(id: "dsh", name: "DSH", status: .sending),
+                            SLDispatch(id: "doubao", name: "豆包", status: .submitted)
+                        ])
+                    VStack(spacing: 32) {
+                        SLDispatchView(state: sample, stale: false, lockScreen: false)
+                        SLDispatchView(state: sample, stale: false, lockScreen: true)
+                        SLDispatchView(state: sample, stale: true, lockScreen: true)
+                    }
+                    .padding(20)
+                    .frame(maxHeight: .infinity)
+                    .background { Sky(active: true, live: false, speed: desk.data.speed).ignoresSafeArea() }
+                } else if ProcessInfo.processInfo.environment["SL_CHECK_WIDGET"] == "yes" {
                     SLAgentQuickWidgetView(date: .now, snapshot: nil)
                         .frame(width: 320, height: 140)
                         .padding()
@@ -38,6 +88,7 @@ enum Page: String, Identifiable {
 }
 
 struct Home: View {
+    @EnvironmentObject private var notifications: SLNotifications
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
     @Environment(\.colorScheme) private var scheme
@@ -131,13 +182,14 @@ struct Home: View {
         .onChange(of: panelEditingTool) { _, isEditing in
             if !isEditing { consumeDeferredRemoteLinkIfIdle() }
         }
+        .onChange(of: notifications.target, initial: true) { _, slot in
+            guard let slot else { return }
+            notifications.target = nil
+            routeRemoteLink((slot, false))
+        }
         .onOpenURL { url in
             if let parsed = SLRemoteDeepLink.parse(url) {
-                if editor != nil || panelEditingTool || study != nil {
-                    deferredRemoteLink = parsed
-                } else {
-                    openRemoteDeepLink(parsed)
-                }
+                routeRemoteLink(parsed)
             }
         }
         .onAppear {
@@ -393,6 +445,11 @@ struct Home: View {
         if let item = pending { pending = nil; launch(item); return }
         consumeDeferredRemoteLinkIfIdle()
     }
+    private func routeRemoteLink(_ parsed: (slot: String?, pullClipboard: Bool)) {
+        deferredRemoteLink = parsed
+        consumeDeferredRemoteLinkIfIdle()
+    }
+
     private func consumeDeferredRemoteLinkIfIdle() {
         guard editor == nil, !panelEditingTool, study == nil, let link = deferredRemoteLink else { return }
         deferredRemoteLink = nil

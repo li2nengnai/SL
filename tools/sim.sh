@@ -56,12 +56,16 @@ xcrun simctl ui "$DEVICE" appearance light
 capture_env SL_CHECK_SHEET options panel-options-light
 capture_env SL_CHECK_SHEET library panel-library-light
 capture_env SL_CHECK_WIDGET yes widget-light
+capture_env SL_CHECK_WIDGET dispatch dispatch-light
+capture_env SL_CHECK_REMOTE_DEMO review remote-review
+capture_env SL_CHECK_REMOTE_DEMO receipts remote-receipts
 capture_env SL_CHECK_REMOTE_DEMO reduced remote-reduced-light
 capture_env SL_CHECK_REMOTE_DEMO workbench remote-workbench
 capture_env SL_CHECK_REMOTE_DEMO orb remote-orb
 xcrun simctl ui "$DEVICE" appearance dark
 sleep 1
 capture_env SL_CHECK_WIDGET yes widget-dark
+capture_env SL_CHECK_WIDGET dispatch dispatch-dark
 capture_env SL_CHECK_SHEET options panel-options-dark
 capture_env SL_CHECK_SHEET library panel-library-dark
 capture_env SL_CHECK_SHEET spaces panel-spaces-dark
