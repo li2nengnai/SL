@@ -61,25 +61,19 @@ struct Panel: View {
                         if primaryList {
                             Button("返回") { primaryList = false }
                                 .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 14)
+                                .slGlassButton()
                                 .frame(minWidth: 44, minHeight: 36)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
-                                .buttonStyle(.plain)
                         } else if mode == .spaces {
                             Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
                                 .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 14)
+                                .slGlassButton()
                                 .frame(minWidth: 44, minHeight: 36)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
-                                .buttonStyle(.plain)
                         }
                         Spacer()
                         Button("完成") { close() }
                             .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16)
+                            .slGlassButton()
                             .frame(minWidth: 44, minHeight: 36)
-                            .slGlass(in: Capsule(), style: .home, interactive: true)
-                            .buttonStyle(.plain)
                             .accessibilityIdentifier("done")
                     }
                 }
@@ -116,7 +110,7 @@ struct Panel: View {
                 }
             }
         }
-        .background(PanelSheetBackground())
+        .slGlass(in: sheetShape, style: .clear)
         .clipShape(sheetShape)
         .offset(y: dragOffset)
         .sheet(item: $newItem, onDismiss: {
@@ -616,36 +610,6 @@ struct Panel: View {
         .contextMenu {
             if editable {
                 Button("编辑", systemImage: "pencil") { newItem = item }
-            }
-        }
-    }
-}
-
-struct PanelSheetBackground: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        if reduceTransparency {
-            Rectangle()
-                .fill(scheme == .dark ? Color(red: 0.086, green: 0.118, blue: 0.157) : Color(red: 0.969, green: 0.961, blue: 0.945))
-        } else {
-            let rim = LinearGradient(
-                colors: scheme == .dark
-                    ? [Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.38), Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.10), .clear]
-                    : [.white.opacity(0.86), .white.opacity(0.24), .clear],
-                startPoint: .top, endPoint: .bottom
-            )
-            ZStack {
-                Color.clear
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 34,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 34,
-                    style: .continuous
-                )
-                .strokeBorder(rim, lineWidth: 1.0)
             }
         }
     }

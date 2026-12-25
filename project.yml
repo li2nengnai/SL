@@ -67,6 +67,7 @@ targets:
     sources:
       - SLWidget
       - Shared
+      - App/Glass.swift
     info:
       path: build/SLWidget-Info.plist
       properties:

@@ -75,33 +75,34 @@ struct SLAgentQuickWidgetView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 8) {
-                    ForEach(quickSlots, id: \.slot) { item in
-                        Link(destination: SLRemoteDeepLink.url(slot: item.slot)) {
-                            VStack(spacing: 6) {
-                                ZStack(alignment: .topTrailing) {
-                                    Image(systemName: item.icon)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .frame(width: 34, height: 34)
-                                        .background(Color.primary.opacity(0.08), in: Circle())
-                                        .widgetAccentable()
-                                    if isLive && snap?.activeSlot == item.slot {
-                                        Circle()
-                                            .fill(Color.green)
-                                            .frame(width: 6, height: 6)
-                                    } else if isLive && snap?.completedSlot == item.slot {
-                                        Circle()
-                                            .fill(Color.orange)
-                                            .frame(width: 6, height: 6)
+                SLGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(quickSlots, id: \.slot) { item in
+                            Link(destination: SLRemoteDeepLink.url(slot: item.slot)) {
+                                VStack(spacing: 6) {
+                                    ZStack(alignment: .topTrailing) {
+                                        Image(systemName: item.icon)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .frame(width: 34, height: 34)
+                                            .widgetAccentable()
+                                        if isLive && snap?.activeSlot == item.slot {
+                                            Circle()
+                                                .fill(Color.green)
+                                                .frame(width: 6, height: 6)
+                                        } else if isLive && snap?.completedSlot == item.slot {
+                                            Circle()
+                                                .fill(Color.orange)
+                                                .frame(width: 6, height: 6)
+                                        }
                                     }
+                                    Text(item.name)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
                                 }
-                                Text(item.name)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .padding(.vertical, 6)
+                                .slGlass(in: RoundedRectangle(cornerRadius: 14), interactive: true)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.vertical, 6)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                     }
                 }

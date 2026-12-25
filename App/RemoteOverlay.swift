@@ -192,8 +192,6 @@ struct ArcTrackShape: InsettableShape {
     }
 }
 
-/// Primary one-hand switcher A: fixed-anchor liquid orb opening into a native Liquid Glass arc track
-/// with flush-fitted obsidian slots, a full-bleed white selection puck, and spring physics.
 struct RemoteArcOrbSwitcher: View {
     static let orbDiameter: CGFloat = 44
     static let trackWidth: CGFloat = 56
@@ -210,7 +208,6 @@ struct RemoteArcOrbSwitcher: View {
     let onSelectSlot: (String) -> Void
 
     @Namespace private var orbNS
-    @Namespace private var selectionNS
     @State private var hoveredSlot: String?
     @State private var dragActive = false
     @State private var pulse = false
@@ -318,28 +315,6 @@ struct RemoteArcOrbSwitcher: View {
                             onSelectSlot(item.slot)
                         } label: {
                             ZStack {
-                                // Flush obsidian slot bed fitting snugly inside the 52pt Liquid Glass track
-                                Circle()
-                                    .fill(Color(red: 0.045, green: 0.055, blue: 0.072).opacity(online ? 0.90 : 0.62))
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(Color.white.opacity(online ? 0.12 : 0.06), lineWidth: 0.75)
-                                    )
-                                    .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-
-                                // Full-bleed white selection puck spring-gliding along the track
-                                if selected {
-                                    Circle()
-                                        .fill(Color.white)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(Color.white.opacity(0.65), lineWidth: 0.75)
-                                        )
-                                        .shadow(color: Color.white.opacity(0.32), radius: 6, y: 0)
-                                        .frame(width: Self.orbDiameter + 2, height: Self.orbDiameter + 2)
-                                        .matchedGeometryEffect(id: "arc-active-slot", in: selectionNS)
-                                }
-
                                 VStack(spacing: 2) {
                                     Image(systemName: item.symbolName)
                                         .font(.system(size: 14, weight: .semibold))
@@ -348,26 +323,25 @@ struct RemoteArcOrbSwitcher: View {
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.8)
                                 }
-                                .foregroundStyle(
-                                    selected
-                                        ? Color.black
-                                        : (online ? Color.white : Color.white.opacity(0.55))
-                                )
-                                .frame(width: Self.orbDiameter, height: Self.orbDiameter)
+                                .foregroundStyle(Color.white.opacity(online ? 1 : 0.6))
 
                                 if item.activeOutput {
                                     Circle()
                                         .fill(Color(red: 0.204, green: 0.780, blue: 0.349))
                                         .overlay(Circle().strokeBorder(selected ? Color.white : Color.black, lineWidth: 1))
                                         .frame(width: 7, height: 7)
-                                        .frame(width: Self.orbDiameter, height: Self.orbDiameter, alignment: .topTrailing)
+                                        .frame(width: 32, height: 32, alignment: .topTrailing)
                                         .offset(x: -5, y: 5)
                                 }
                             }
-                            .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-                            .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonBorderShape(.circle)
+                        .controlSize(.small)
+                        .slGlassButton(prominent: selected)
+                        .tint(Color(red: 0.25, green: 0.36, blue: 0.46))
+                        .slGlassID(item.slot, in: orbNS)
+                        .frame(width: Self.orbDiameter, height: Self.orbDiameter)
+                        .contentShape(Circle())
                         .scaleEffect(selected ? 1.03 : 1.0, anchor: .center)
                         .animation(selectionAnimation, value: selected)
                         .offset(off)
@@ -388,89 +362,63 @@ struct RemoteArcOrbSwitcher: View {
                     }
                 }
 
-                // Anchor cloud-core liquid orb (fixed 54x54 layout box)
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [
-                                    Color.white.opacity(isAnyOutputting ? (pulse ? 0.42 : 0.18) : 0.16),
-                                    Color.white.opacity(0.02),
-                                ],
-                                center: .center,
-                                startRadius: 2,
-                                endRadius: 22
-                            )
-                        )
-                        .frame(width: 42, height: 42)
-                    Image(systemName: isExpanded ? "xmark" : "cloud.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
-                .slGlass(in: Circle(), style: .remote, interactive: true)
-                .slGlassID("orb-anchor", in: orbNS)
-                .contentShape(Circle())
-                .zIndex(2)
-                .onTapGesture {
-                    withAnimation(isExpanded ? collapseAnimation : expandAnimation) {
-                        isExpanded.toggle()
-                        hoveredSlot = nil
+                Image(systemName: isExpanded ? "xmark" : "cloud.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .scaleEffect(isAnyOutputting && pulse ? 1.12 : 1)
+                    .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
+                    .slGlass(in: Circle(), style: .remote, interactive: true)
+                    .slGlassID("orb-anchor", in: orbNS)
+                    .contentShape(Circle())
+                    .zIndex(2)
+                    .onTapGesture {
+                        withAnimation(isExpanded ? collapseAnimation : expandAnimation) {
+                            isExpanded.toggle()
+                            hoveredSlot = nil
+                        }
                     }
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 6)
-                        .onChanged { val in
-                            if !isExpanded {
-                                withAnimation(expandAnimation) {
-                                    isExpanded = true
+                    .gesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { val in
+                                if !isExpanded {
+                                    withAnimation(expandAnimation) {
+                                        isExpanded = true
+                                    }
+                                }
+                                dragActive = true
+                                let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
+                                if hit != hoveredSlot {
+                                    withAnimation(selectionAnimation) {
+                                        hoveredSlot = hit
+                                    }
                                 }
                             }
-                            dragActive = true
-                            let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
-                            if hit != hoveredSlot {
-                                withAnimation(selectionAnimation) {
-                                    hoveredSlot = hit
+                            .onEnded { val in
+                                let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
+                                dragActive = false
+                                withAnimation(collapseAnimation) {
+                                    isExpanded = false
+                                    hoveredSlot = nil
+                                }
+                                if let hit {
+                                    onSelectSlot(hit)
                                 }
                             }
-                        }
-                        .onEnded { val in
-                            let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
-                            dragActive = false
-                            withAnimation(collapseAnimation) {
-                                isExpanded = false
-                                hoveredSlot = nil
-                            }
-                            if let hit {
-                                onSelectSlot(hit)
-                            }
-                        }
-                )
-                .sensoryFeedback(.selection, trigger: hoveredSlot)
-                .accessibilityLabel("切换 Agent 窗口")
-                .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
+                    )
+                    .sensoryFeedback(.selection, trigger: hoveredSlot)
+                    .accessibilityLabel("切换 Agent 窗口")
+                    .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
             }
-        }
-        .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
-        .background {
-            // Native Liquid Glass curved arc track in .background so it never shifts the 54x54 anchor frame
-            if isExpanded {
-                Color.clear
-                    .frame(width: arcR * 2 + Self.trackWidth, height: arcR * 2 + Self.trackWidth)
-                    .slGlass(in: trackShape, style: .clear, tint: Color.black.opacity(0.28), interactive: false)
-                    .overlay {
-                        trackShape
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.10), Color.white.opacity(0.22)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 0.75
-                            )
-                    }
-                    .allowsHitTesting(false)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.84, anchor: .center).combined(with: .opacity))
+            .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
+            .background {
+                if isExpanded {
+                    Color.clear
+                        .frame(width: arcR * 2 + Self.trackWidth, height: arcR * 2 + Self.trackWidth)
+                        .slGlass(in: trackShape, style: .clear, tint: Color.black.opacity(0.28))
+                        .slGlassID("orb-track", in: orbNS)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
             }
         }
         .animation(isExpanded ? expandAnimation : collapseAnimation, value: isExpanded)
@@ -514,38 +462,26 @@ struct RemoteCommandComposerBar: View {
                             Label("上滚", systemImage: "arrow.up")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
                                 .frame(height: 32)
-                                .slGlass(in: Capsule(), style: .clear, interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .slGlassButton()
 
                         Button { onScroll(-360) } label: {
                             Label("下滚", systemImage: "arrow.down")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
                                 .frame(height: 32)
-                                .slGlass(in: Capsule(), style: .clear, interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .slGlassButton()
 
                         if !manualOnly {
                             Button(action: onPasteOnly) {
                                 Text("仅粘贴")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(hasDraft ? .white : .white.opacity(0.55))
-                                    .padding(.horizontal, 10)
                                     .frame(height: 32)
-                                    .slGlass(in: Capsule(), style: .clear, interactive: true)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(SoftPress(fade: false))
+                            .slGlassButton()
                             .disabled(!hasDraft)
                             .accessibilityLabel("仅粘贴草稿不回车")
                         }
@@ -554,13 +490,9 @@ struct RemoteCommandComposerBar: View {
                             Label("定格对比", systemImage: "rectangle.lefthalf.inset.filled.arrow.left")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(canGhostCompare ? .white : .white.opacity(0.55))
-                                .padding(.horizontal, 10)
                                 .frame(height: 32)
-                                .slGlass(in: Capsule(), style: .clear, interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false))
+                        .slGlassButton()
                         .disabled(!canGhostCompare)
 
                         ForEach(keys, id: \.key) { item in
@@ -568,13 +500,9 @@ struct RemoteCommandComposerBar: View {
                                 Text(item.label)
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
                                     .frame(height: 32)
-                                    .slGlass(in: Capsule(), style: .clear, interactive: true)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(SoftPress(fade: false))
+                            .slGlassButton()
                         }
                     }
                 }
@@ -584,11 +512,8 @@ struct RemoteCommandComposerBar: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                         .frame(width: 32, height: 32)
-                        .slGlass(in: Circle(), style: .clear, interactive: true)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(SoftPress(fade: false))
+                .slGlassButton()
                 .accessibilityLabel("收起快捷工具带")
             }
             .padding(.horizontal, 12)

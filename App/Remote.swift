@@ -2595,9 +2595,7 @@ struct RemoteView: View {
     private var mainText: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
     private var subText: Color { scheme == .dark ? Color(red: 0.576, green: 0.639, blue: 0.706) : Color(red: 0.310, green: 0.353, blue: 0.400) }
     private var primaryBtnBg: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
-    private var primaryBtnFg: Color { scheme == .dark ? Color(red: 0.078, green: 0.094, blue: 0.122) : .white }
     private var stageBg: Color { Color(red: 0.043, green: 0.063, blue: 0.086) }
-    private var glassStroke: Color { Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.14) }
     private var viewOnlyAccent: Color { scheme == .dark ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.290, green: 0.396, blue: 0.486) }
     private var waitAccent: Color { scheme == .dark ? Color(red: 0.769, green: 0.643, blue: 0.424) : Color(red: 0.561, green: 0.435, blue: 0.212) }
     private var dangerAccent: Color { scheme == .dark ? Color(red: 0.886, green: 0.573, blue: 0.553) : Color(red: 0.659, green: 0.259, blue: 0.239) }
@@ -2898,7 +2896,7 @@ struct RemoteView: View {
                         .font(.system(size: 25, weight: .medium))
                         .foregroundStyle(accent)
                         .frame(width: 56, height: 56)
-                        .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .slGlass(in: RoundedRectangle(cornerRadius: 16), tint: accent.opacity(0.14))
                         .accessibilityHidden(true)
                     Text(title).font(.title3.bold()).foregroundStyle(mainText).multilineTextAlignment(.center)
                     Text(subtitle).font(.subheadline).foregroundStyle(subText).multilineTextAlignment(.center).padding(.horizontal, 28)
@@ -2919,7 +2917,7 @@ struct RemoteView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(subText)
                         .padding(10)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .slGlass(in: RoundedRectangle(cornerRadius: 12))
                         .padding(.horizontal, 24)
                     }
                     Spacer(minLength: 20)
@@ -2931,15 +2929,9 @@ struct RemoteView: View {
                     Text(actionTitle)
                         .font(.headline).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
                         .padding(.horizontal, 16).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundStyle(isPrimaryAction ? primaryBtnFg : mainText)
-                        .background(
-                            isPrimaryAction
-                                ? AnyShapeStyle(primaryBtnBg)
-                                : AnyShapeStyle(scheme == .dark ? Color(red: 0.494, green: 0.608, blue: 0.710).opacity(0.16) : Color.primary.opacity(0.08)),
-                            in: Capsule()
-                        )
-                        .overlay(Capsule().strokeBorder(isPrimaryAction ? Color.clear : (scheme == .dark ? glassStroke : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.14)), lineWidth: 1))
-                }.buttonStyle(SoftPress())
+                }
+                .slGlassButton(prominent: isPrimaryAction)
+                .tint(primaryBtnBg)
 
                 if let secondaryTitle, let secondaryAction {
                     Button(secondaryTitle, action: secondaryAction)
@@ -3012,7 +3004,7 @@ struct RemoteView: View {
                                 Text(client.slotDisplayName(neighbor)).font(.headline).foregroundStyle(.white)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Color.white.opacity(0.06))
+                            .slGlass(in: RoundedRectangle(cornerRadius: 36), style: .remote)
                         }
                     }
                     .frame(width: container.width, height: container.height)
@@ -3181,7 +3173,6 @@ struct RemoteView: View {
                     }
                     .foregroundStyle(statusState.accent)
                     .padding(.horizontal, 10).frame(height: 28)
-                    .background(statusState.accent.opacity(0.14), in: Capsule())
                     .fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(statusState.a11y)
@@ -3195,10 +3186,7 @@ struct RemoteView: View {
                     Spacer(minLength: 4)
                     Button { client.disconnect() } label: {
                         Text("结束").font(.caption.weight(.semibold)).foregroundStyle(Color(red: 0.886, green: 0.573, blue: 0.553))
-                            .padding(.horizontal, 12).frame(height: 28)
-                            .background(Color(red: 0.788, green: 0.447, blue: 0.427).opacity(0.16), in: Capsule())
-                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(SoftPress()).fixedSize(horizontal: true, vertical: false).layoutPriority(1)
+                    }.slGlassButton().fixedSize(horizontal: true, vertical: false).layoutPriority(1)
                 }
                 .padding(.horizontal, 10).frame(minHeight: 36)
                 .slGlass(in: Capsule(), style: .clear)
@@ -3210,7 +3198,7 @@ struct RemoteView: View {
                     if client.inputPaused && client.controlEnabled && client.isViewReady {
                         Button("恢复操控") { client.resumeInput() }
                             .frame(minHeight: 44)
-                            .buttonStyle(.borderedProminent)
+                            .slGlassButton(prominent: true)
                     }
                     if showComposer {
                         RemoteCommandComposerBar(
@@ -3256,11 +3244,8 @@ struct RemoteView: View {
                                         Image(systemName: "doc.on.clipboard.fill").font(.caption.weight(.semibold))
                                         Text("电脑 \(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
                                     }
-                                    .foregroundStyle(.black)
-                                    .padding(.horizontal, 11).frame(minWidth: 44, minHeight: 44)
-                                    .background(Color.white, in: Capsule())
                                 }
-                                .buttonStyle(SoftPress(fade: false))
+                                .slGlassButton()
                                 .contextMenu {
                                     Button("粘贴电脑剪贴板", systemImage: "doc.on.clipboard.fill") {
                                         client.pasteComputerClipboard(autoEnter: false)
@@ -3321,13 +3306,11 @@ struct RemoteView: View {
                                 } label: {
                                     Image(systemName: client.lockedManualOnly ? "arrow.down.doc.fill" : "arrow.up")
                                         .font(.caption.weight(.bold))
-                                        .foregroundStyle(client.commandDraft.isEmpty ? .white.opacity(0.55) : .black)
-                                        .frame(width: 34, height: 34)
-                                        .background(client.commandDraft.isEmpty ? Color.white.opacity(0.16) : Color.white, in: Circle())
-                                        .frame(minWidth: 44, minHeight: 44)
-                                        .contentShape(Rectangle())
+                                        .frame(width: 22, height: 22)
                                 }
-                                .buttonStyle(SoftPress(fade: false))
+                                .buttonBorderShape(.circle)
+                                .slGlassButton(prominent: true)
+                                .tint(viewOnlyAccent)
                                 .disabled(client.commandDraft.isEmpty)
                                 .accessibilityLabel(client.lockedManualOnly ? "原样粘贴到输入框（不自动回车）" : "发送并回车")
                             }
@@ -3342,12 +3325,12 @@ struct RemoteView: View {
                             } label: {
                                 Image(systemName: showComposer ? "chevron.down" : "slider.horizontal.3")
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(showComposer ? .black : .white)
-                                    .frame(width: 44, height: 44)
-                                    .background(showComposer ? Color.white : Color.clear, in: Circle())
-                                    .slGlass(in: Circle(), style: .remote, interactive: true)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 24, height: 24)
                             }
-                            .buttonStyle(SoftPress(fade: false))
+                            .buttonBorderShape(.circle)
+                            .slGlassButton(prominent: showComposer)
+                            .tint(viewOnlyAccent)
                             .accessibilityLabel("快捷按键与滚屏")
                         }
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)

@@ -1,10 +1,3 @@
-// Native iOS 26 Liquid Glass wrappers backed by Apple's official SwiftUI APIs:
-// - View.glassEffect(_:in:) (iOS 26.0+, developer.apple.com/documentation/swiftui/view/glasseffect(_:in:))
-// - GlassEffectContainer (iOS 26.0+, developer.apple.com/documentation/swiftui/glasseffectcontainer)
-// - Glass (.regular / .clear / .tint(_:) / .interactive(_:), iOS 26.0+, developer.apple.com/documentation/swiftui/glass)
-// - View.glassEffectID(_:in:) & View.scrollEdgeEffectStyle(_:for:) (iOS 26.0+, WWDC25 Adopting Liquid Glass)
-// Zero .regularMaterial impersonation anywhere; iOS 17-25 legacy fallback uses .ultraThinMaterial + specular rim.
-
 import SwiftUI
 
 enum SLGlassStyle {
@@ -55,19 +48,14 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         }
     }
 
-    private var opaqueStroke: Color {
-        switch style {
-        case .remote, .clear: return Color(red: 0.769, green: 0.839, blue: 0.910).opacity(0.22)
-        case .home, .homeThin, .sheetCard:
-            return scheme == .dark
-                ? Color.white.opacity(0.14)
-                : Color(red: 0.059, green: 0.090, blue: 0.133).opacity(0.12)
-        }
-    }
-
     #if compiler(>=6.2)
     @available(iOS 26.0, *)
     private var resolvedGlass: Glass {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] == "reduced" {
+            return .regular.tint(opaqueFill)
+        }
+        #endif
         var base: Glass
         switch style {
         case .clear:
@@ -82,73 +70,46 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
     #endif
 
-    private var sheetRim: LinearGradient {
-        if scheme == .dark {
-            return LinearGradient(
-                colors: [.white.opacity(0.26), .white.opacity(0.08), .white.opacity(0.04)],
-                startPoint: .top, endPoint: .bottom
-            )
-        } else {
-            return LinearGradient(
-                colors: [.white.opacity(0.82), .white.opacity(0.28), .black.opacity(0.08)],
-                startPoint: .top, endPoint: .bottom
-            )
-        }
-    }
-
     func body(content: Content) -> some View {
-        #if DEBUG && targetEnvironment(simulator)
-        let opaque = reduceTransparency || ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] == "reduced"
-        #else
-        let opaque = reduceTransparency
-        #endif
-        if opaque {
-            content
-                .background(opaqueFill, in: shape)
-                .overlay(shape.strokeBorder(opaqueStroke, lineWidth: 1))
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(resolvedGlass, in: shape)
         } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                if style == .sheetCard {
-                    content
-                        .glassEffect(resolvedGlass, in: shape)
-                        .overlay(shape.strokeBorder(sheetRim, lineWidth: 0.75))
-                        .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.10), radius: 14, y: 6)
-                } else {
-                    content.glassEffect(resolvedGlass, in: shape)
-                }
-            } else {
-                legacyBody(content)
-            }
-            #else
             legacyBody(content)
-            #endif
         }
+        #else
+        legacyBody(content)
+        #endif
     }
 
     @ViewBuilder
     private func legacyBody(_ content: Content) -> some View {
-        let rim: LinearGradient = (style == .remote || style == .clear || scheme == .dark)
-            ? LinearGradient(
-                colors: [.white.opacity(0.28), .white.opacity(0.08), .clear],
-                startPoint: .top, endPoint: .bottom
-            )
-            : LinearGradient(
-                colors: [.white.opacity(0.72), .white.opacity(0.18), .clear],
-                startPoint: .top, endPoint: .bottom
-            )
-        content
-            .background {
-                if let tint {
-                    shape.fill(tint)
-                }
-            }
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(shape.strokeBorder(rim, lineWidth: 1.0))
+        if reduceTransparency {
+            content.background(opaqueFill, in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+        }
     }
 }
 
 extension View {
+    @ViewBuilder
+    func slGlassButton(prominent: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if prominent {
+                buttonStyle(.glassProminent)
+            } else {
+                buttonStyle(.glass)
+            }
+        } else {
+            buttonStyle(.bordered)
+        }
+        #else
+        buttonStyle(.bordered)
+        #endif
+    }
+
     func slGlass<S: InsettableShape>(
         in shape: S,
         style: SLGlassStyle = .home,
