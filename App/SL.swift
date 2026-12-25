@@ -109,10 +109,45 @@ struct Home: View {
     @State private var panelEditingTool = false
     @State private var draggingPinID: String?
     @State private var layoutBeforeEdit: Space?
+    @State private var studio = false
+    @State private var pendingStudio = false
+    @State private var pendingRemoteAfterStudio = false
+    @AppStorage("sl.showStudyModules") private var showStudyModules = false
 
     private var active: Space { desk.data.active }
-    private var main: Tool { desk.data.tool(active.primary) ?? Tool.builtins[0] }
-    private var homeActive: Bool { editor == nil && study == nil && !graph && !remote }
+    private var visibleSpaces: [Space] {
+        desk.data.spaces.filter { showStudyModules || $0.id != "learn" }
+    }
+    private func isStudyEntry(_ tool: Tool) -> Bool {
+        tool.kind == .study || (tool.kind == .space && tool.id == "learn")
+    }
+    private func isToolVisible(_ tool: Tool) -> Bool {
+        showStudyModules || !isStudyEntry(tool)
+    }
+    private var visiblePins: [Pin] {
+        active.pins.filter { pin in
+            guard let item = desk.data.tool(pin.id) else { return false }
+            return isToolVisible(item)
+        }
+    }
+    private var visibleResumeTool: Tool? {
+        guard active.resume else { return nil }
+        for id in active.recent {
+            guard id != main.id,
+                  let item = desk.data.tool(id),
+                  item.kind != .space,
+                  isToolVisible(item) else { continue }
+            return item
+        }
+        return nil
+    }
+    private var main: Tool {
+        if let tool = desk.data.tool(active.primary), isToolVisible(tool) {
+            return tool
+        }
+        return Tool.builtins[0]
+    }
+    private var homeActive: Bool { editor == nil && study == nil && !graph && !remote && !studio }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
 
     var body: some View {
@@ -139,6 +174,9 @@ struct Home: View {
             }, edit: {
                 closePanel()
                 beginEdit()
+            }, openStudio: {
+                pendingStudio = true
+                closePanel()
             }, close: closePanel, editingTool: $panelEditingTool)
             .presentationDetents(selected == .spaces || selected == .recent ? [.medium, .large] : [.large])
             .presentationDragIndicator(.visible)
@@ -148,6 +186,12 @@ struct Home: View {
             NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $graph) { GraphLab() }
+        .fullScreenCover(isPresented: $studio, onDismiss: afterStudioDismiss) {
+            SLStudioStageHostView(onConnectRemote: {
+                pendingRemoteAfterStudio = true
+                studio = false
+            })
+        }
         .fullScreenCover(isPresented: $remote, onDismiss: {
             remoteTargetSlot = nil
             remotePullClipboard = false
@@ -156,6 +200,9 @@ struct Home: View {
         }
         .fullScreenCover(item: $study, onDismiss: consumeDeferredRemoteLinkIfIdle) { tool in
             StudyView(start: tool.value)
+        }
+        .onChange(of: showStudyModules) { _, _ in
+            ensureVisibleSpace()
         }
         .onChange(of: panelEditingTool) { _, isEditing in
             if !isEditing { consumeDeferredRemoteLinkIfIdle() }
@@ -171,6 +218,7 @@ struct Home: View {
             }
         }
         .onAppear {
+            ensureVisibleSpace()
             #if DEBUG && targetEnvironment(simulator)
             let env = ProcessInfo.processInfo.environment
             if env["SL_VALIDATE"] == "yes" {
@@ -234,30 +282,43 @@ struct Home: View {
                     }
                 }
             } else {
-                SLTopFloatingIsland(
-                    spaceName: active.name,
-                    isMakeActive: active.id == "make",
-                    onSpaces: { page = .spaces },
-                    onMake: {
-                        if desk.data.spaces.contains(where: { $0.id == "make" }) {
-                            switchSpace("make")
-                        } else if let ai = desk.data.tool("/ai-tools") {
-                            launch(ai)
-                        } else {
-                            page = .spaces
-                        }
-                    },
-                    onRemote: {
-                        if let item = desk.data.tool("remote") {
-                            launch(item)
-                        } else {
-                            remote = true
-                        }
-                    },
-                    onOptions: { page = .options },
-                    onRecent: { page = .recent },
-                    onEdit: beginEdit
-                )
+                HStack(spacing: 8) {
+                    SLTopFloatingIsland(
+                        spaceName: active.name,
+                        isMakeActive: active.id == "make",
+                        onSpaces: { page = .spaces },
+                        onMake: {
+                            if desk.data.spaces.contains(where: { $0.id == "make" }) {
+                                switchSpace("make")
+                            } else if showStudyModules, let ai = desk.data.tool("/ai-tools") {
+                                launch(ai)
+                            } else {
+                                page = .spaces
+                            }
+                        },
+                        onRemote: {
+                            if let item = desk.data.tool("remote") {
+                                launch(item)
+                            } else {
+                                remote = true
+                            }
+                        },
+                        onOptions: { page = .options },
+                        onRecent: { page = .recent },
+                        onEdit: beginEdit
+                    )
+
+                    Button { page = .recent } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 17, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .slGlass(in: Circle(), style: .home, interactive: true)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+                    .accessibilityLabel("最近")
+                    .accessibilityIdentifier("recent")
+                }
             }
         }
         .buttonStyle(.plain)
@@ -275,8 +336,8 @@ struct Home: View {
                 width: min(size.width, 240),
                 height: min(size.height, 64)
             )
-            let brandOccluded = size.height < 80 || active.pins.contains { pin in
-                desk.data.tool(pin.id) != nil && pin.frame(in: size).intersects(brandFrame)
+            let brandOccluded = size.height < 80 || visiblePins.contains { pin in
+                pin.frame(in: size).intersects(brandFrame)
             }
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
@@ -284,8 +345,10 @@ struct Home: View {
                     .gesture(DragGesture(minimumDistance: 30).onEnded { gesture in
                         let dx = gesture.translation.width
                         guard !editing, abs(dx) > abs(gesture.translation.height), abs(dx) > 52 else { return }
-                        let next = desk.data.spaceIndex + (dx < 0 ? 1 : -1)
-                        if desk.data.spaces.indices.contains(next) { switchSpace(desk.data.spaces[next].id) }
+                        let list = visibleSpaces
+                        guard let currentIdx = list.firstIndex(where: { $0.id == active.id }) else { return }
+                        let next = currentIdx + (dx < 0 ? 1 : -1)
+                        if list.indices.contains(next) { switchSpace(list[next].id) }
                     })
                 if editing {
                     Canvas { context, rect in
@@ -296,7 +359,7 @@ struct Home: View {
                         }
                     }.allowsHitTesting(false)
                 }
-                ForEach(active.pins) { pin in
+                ForEach(visiblePins) { pin in
                     if let item = desk.data.tool(pin.id) {
                         pinView(item, pin: pin, in: size)
                     }
@@ -404,21 +467,39 @@ struct Home: View {
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .padding(.horizontal, 14).frame(minHeight: 36)
                             .slGlass(in: Capsule(), style: .home)
-                    } else if active.resume, let last = active.recent.first, last != main.id,
-                              let item = desk.data.tool(last), item.kind != .space {
-                        Button { launch(item) } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: "arrow.uturn.forward")
-                                Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
-                                Image(systemName: "chevron.right").font(.caption2.bold())
+                    } else {
+                        HStack(spacing: 8) {
+                            Button { studio = true } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "pawprint.fill")
+                                    Text("SL 工作室").lineLimit(1).minimumScaleFactor(0.75)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 36)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 15)
-                            .frame(minHeight: 36)
-                            .slGlass(in: Capsule(), style: .home, interactive: true)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                        }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
+                            .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+                            .accessibilityIdentifier("studio-entry")
+
+                            if let item = visibleResumeTool {
+                                Button { launch(item) } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: "arrow.uturn.forward")
+                                        Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
+                                        Image(systemName: "chevron.right").font(.caption2.bold())
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 15)
+                                    .frame(minHeight: 36)
+                                    .slGlass(in: Capsule(), style: .home, interactive: true)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
+                            }
+                        }
                     }
                 }
                 .frame(minHeight: 44)
@@ -461,7 +542,13 @@ struct Home: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
+    private func ensureVisibleSpace() {
+        guard !showStudyModules, desk.data.active.id == "learn",
+              let fallback = visibleSpaces.first else { return }
+        desk.data.current = fallback.id
+    }
     private func switchSpace(_ id: String) {
+        guard showStudyModules || id != "learn" else { return }
         withAnimation(motion) { desk.data.current = id }
     }
     private func beginEdit() {
@@ -476,7 +563,21 @@ struct Home: View {
         page = nil
     }
     private func afterPanel() {
+        if pendingStudio {
+            pendingStudio = false
+            studio = true
+            return
+        }
         if let item = pending { pending = nil; launch(item); return }
+        consumeDeferredRemoteLinkIfIdle()
+    }
+    private func afterStudioDismiss() {
+        if pendingRemoteAfterStudio {
+            pendingRemoteAfterStudio = false
+            if let item = desk.data.tool("remote") { launch(item) }
+            else { remote = true }
+            return
+        }
         consumeDeferredRemoteLinkIfIdle()
     }
     private func routeRemoteLink(_ parsed: (slot: String?, pullClipboard: Bool)) {
@@ -496,9 +597,11 @@ struct Home: View {
         if remote { return }
         page = nil
         graph = false
+        studio = false
         remote = true
     }
     private func launch(_ item: Tool) {
+        guard isToolVisible(item) else { return }
         switch item.kind {
         case .space: switchSpace(item.id)
         case .study:
@@ -647,5 +750,127 @@ private struct EditingPinCard: View {
                 jiggleOn = false
             }
         }
+    }
+}
+
+private struct SLStudioStageHostView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    let onConnectRemote: () -> Void
+
+    @State private var selectedAgent: StudioAgentID = .muse
+    @State private var agentStates: [StudioAgentID: StudioAgentWorkState] = [:]
+    @State private var statusHint = "轻点小动物、电脑、白板或咖啡机互动"
+
+    private var pageBg: Color {
+        scheme == .dark ? SLPalette.charcoal : SLPalette.paper
+    }
+
+    private func agentLabel(_ id: StudioAgentID) -> String {
+        switch id {
+        case .muse: return "Muse"
+        case .codex: return "Codex"
+        case .dsh: return "DSH"
+        case .doubao: return "豆包"
+        case .antigravity: return "反重力"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Button { dismiss() } label: {
+                    Label("返回", systemImage: "chevron.left")
+                        .font(.body.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+
+                Spacer()
+
+                Text("SL 工作室")
+                    .font(.headline)
+                    .lineLimit(1)
+
+                Spacer()
+
+                Button(action: onConnectRemote) {
+                    Label("连接电脑", systemImage: "display")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityIdentifier("studio-connect-remote")
+            }
+            .padding(.horizontal, 16)
+
+            SLStudioStageView(
+                selectedAgent: $selectedAgent,
+                agentStates: agentStates,
+                showDemo: true
+            ) { target in
+                switch target {
+                case .agent(let id):
+                    selectedAgent = id
+                    statusHint = "\(agentLabel(id)) 已就位"
+                case .computer(let id):
+                    selectedAgent = id
+                    statusHint = "正在查看 \(agentLabel(id)) 工位"
+                case .whiteboard:
+                    statusHint = "白板 · 连接电脑可同步 Muse 任务看板"
+                case .coffeeMachine:
+                    agentStates = [:]
+                    statusHint = "全员咖啡回血完成"
+                case .beanbag:
+                    statusHint = "懒人沙发 · 豆包的休息区"
+                }
+            }
+            .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(StudioAgentID.allCases) { agent in
+                        let active = selectedAgent == agent
+                        Button {
+                            selectedAgent = agent
+                            statusHint = "已选中 \(agentLabel(agent))"
+                        } label: {
+                            Text(agentLabel(agent))
+                                .font(.subheadline.weight(active ? .semibold : .medium))
+                                .foregroundStyle(active ? Color(uiColor: .systemBackground) : .primary)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 36)
+                                .background(
+                                    active ? Color.primary : SLPalette.cardFill(for: scheme),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: active ? 0 : 0.5)
+                                )
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            Text(statusHint)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(pageBg.ignoresSafeArea())
     }
 }

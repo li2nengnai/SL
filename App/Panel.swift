@@ -7,6 +7,7 @@ struct Panel: View {
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
+    var openStudio: () -> Void = {}
     let close: () -> Void
     @Binding var editingTool: Bool
     @State private var query = ""
@@ -18,6 +19,7 @@ struct Panel: View {
     @State private var confirmRemove = false
     @State private var reorder = false
     @State private var primaryList = false
+    @State private var recentList = false
     @State private var allStudyTools = false
     @State private var copiedSummary = false
 
@@ -35,16 +37,38 @@ struct Panel: View {
     @AppStorage("sl.voiceCancelHysteresis") private var voiceCancelHysteresis = true
 
     private var active: Space { desk.data.active }
-    private var mode: Page { primaryList ? .primary : start }
+    private var visibleSpaces: [Space] {
+        desk.data.spaces.filter { showStudyModules || $0.id != "learn" }
+    }
+    private func isStudyEntry(_ tool: Tool) -> Bool {
+        tool.kind == .study || (tool.kind == .space && tool.id == "learn")
+    }
+    private var visiblePrimaryName: String {
+        if let tool = desk.data.tool(active.primary), showStudyModules || !isStudyEntry(tool) {
+            return tool.name
+        }
+        return Tool.builtins[0].name
+    }
+    private var mode: Page {
+        if primaryList { return .primary }
+        if recentList { return .recent }
+        return start
+    }
     private var results: [Tool] {
         let options = desk.data.catalog.filter { tool in
-            (showStudyModules || tool.kind != .study) &&
+            (showStudyModules || !isStudyEntry(tool)) &&
             tool.id != active.id && (mode != .primary || tool.kind != .space) &&
             (query.isEmpty || tool.name.localizedCaseInsensitiveContains(query) ||
              (tool.kind != .study && tool.value.localizedCaseInsensitiveContains(query)))
         }
         if mode == .recent { return active.recent.compactMap { id in options.first { $0.id == id } } }
         return options
+    }
+    private var matchesStudioQuery: Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        return ["sl 工作室", "工作室", "studio", "小猫", "小狗", "小动物", "伙伴", "muse", "codex", "dsh", "豆包", "反重力"]
+            .contains { $0.contains(trimmed) || trimmed.contains($0) }
     }
 
     var body: some View {
@@ -60,9 +84,12 @@ struct Panel: View {
             .navigationTitle(mode.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if primaryList {
+                if primaryList || recentList {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("返回") { primaryList = false }
+                        Button("返回") {
+                            primaryList = false
+                            recentList = false
+                        }
                     }
                 } else if mode == .spaces {
                     ToolbarItem(placement: .topBarLeading) {
@@ -119,10 +146,11 @@ struct Panel: View {
     }
 
     private var spaces: some View {
-        ScrollView {
+        let list = visibleSpaces
+        return ScrollView {
             VStack(spacing: 18) {
                 SLSheetCard(footer: "也可以在云海上左右轻扫切换空间。") {
-                    ForEach(Array(desk.data.spaces.enumerated()), id: \.element.id) { idx, space in
+                    ForEach(Array(list.enumerated()), id: \.element.id) { idx, space in
                         if idx > 0 { rowDivider }
                         HStack(spacing: 10) {
                             Button {
@@ -142,8 +170,10 @@ struct Panel: View {
                             if reorder {
                                 HStack(spacing: 4) {
                                     Button {
-                                        guard idx > 0 else { return }
-                                        withAnimation { desk.data.spaces.swapAt(idx, idx - 1) }
+                                        guard idx > 0,
+                                              let from = desk.data.spaces.firstIndex(where: { $0.id == space.id }),
+                                              let to = desk.data.spaces.firstIndex(where: { $0.id == list[idx - 1].id }) else { return }
+                                        withAnimation { desk.data.spaces.swapAt(from, to) }
                                     } label: {
                                         Image(systemName: "chevron.up")
                                             .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -153,16 +183,18 @@ struct Panel: View {
                                     .disabled(idx == 0)
                                     .opacity(idx == 0 ? 0.3 : 1)
                                     Button {
-                                        guard idx + 1 < desk.data.spaces.count else { return }
-                                        withAnimation { desk.data.spaces.swapAt(idx, idx + 1) }
+                                        guard idx + 1 < list.count,
+                                              let from = desk.data.spaces.firstIndex(where: { $0.id == space.id }),
+                                              let to = desk.data.spaces.firstIndex(where: { $0.id == list[idx + 1].id }) else { return }
+                                        withAnimation { desk.data.spaces.swapAt(from, to) }
                                     } label: {
                                         Image(systemName: "chevron.down")
                                             .frame(width: 44, height: 44).contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("下移" + space.name)
-                                    .disabled(idx + 1 >= desk.data.spaces.count)
-                                    .opacity(idx + 1 >= desk.data.spaces.count ? 0.3 : 1)
+                                    .disabled(idx + 1 >= list.count)
+                                    .opacity(idx + 1 >= list.count ? 0.3 : 1)
                                 }
                                 .foregroundStyle(.secondary)
                             }
@@ -367,7 +399,7 @@ struct Panel: View {
                         HStack {
                             Label("主按钮", systemImage: "capsule")
                             Spacer()
-                            Text(desk.data.tool(active.primary)?.name ?? "")
+                            Text(visiblePrimaryName)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                             Image(systemName: "chevron.right")
@@ -414,22 +446,48 @@ struct Panel: View {
 
                     rowDivider
 
-                    HStack(spacing: 8) {
-                        Image(systemName: "lock.shield")
-                            .foregroundStyle(.secondary)
-                        Text("SL 工作空间（5 位伙伴） · 已锁定保护")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
+                    Button(action: openStudio) {
+                        HStack(spacing: 10) {
+                            Label("SL 工作室（5 位伙伴）", systemImage: "pawprint.fill")
+                            Spacer()
+                            Text("进入舞台")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .contentShape(Rectangle())
                     }
-                    .frame(minHeight: 48)
-                    .padding(.horizontal, 16)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("options-studio")
+
+                    if let remoteTool = desk.data.tool("remote") {
+                        rowDivider
+
+                        Button { choose(remoteTool) } label: {
+                            HStack(spacing: 10) {
+                                Label("远程电脑", systemImage: remoteTool.icon)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("options-remote")
+                    }
                 }
 
                 // 6. 关于与空间管理
                 SLSheetCard(header: "关于与空间管理") {
-                    if showStudyModules {
-                        Button { choose(desk.data.tool("/import-export")!) } label: {
+                    if showStudyModules, let backup = desk.data.tool("/import-export") {
+                        Button { choose(backup) } label: {
                             Label("学习备份", systemImage: "archivebox")
                                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                                 .padding(.horizontal, 16)
@@ -469,7 +527,7 @@ struct Panel: View {
                     }
                     .buttonStyle(.plain)
 
-                    if desk.data.spaces.count > 1 {
+                    if visibleSpaces.count > 1 {
                         rowDivider
 
                         Button(role: .destructive) { confirmRemove = true } label: {
@@ -570,6 +628,41 @@ struct Panel: View {
 
                         if mode == .library {
                             rowDivider
+                            Button(action: openStudio) {
+                                HStack {
+                                    Label("SL 工作室", systemImage: "pawprint.fill")
+                                    Spacer()
+                                    Text("5 位伙伴")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("library-studio")
+
+                            rowDivider
+                            Button { recentList = true } label: {
+                                HStack {
+                                    Label("最近打开", systemImage: "clock.arrow.circlepath")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("library-recent")
+
+                            rowDivider
                             Button(action: edit) {
                                 Label("布置桌面", systemImage: "rectangle.3.group")
                                     .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -596,9 +689,10 @@ struct Panel: View {
                         }
                     }
 
-                    if showStudyModules || !active.recent.isEmpty {
+                    let showHistoryEntry = showStudyModules && desk.data.tool("/history") != nil
+                    if showHistoryEntry || !matches.isEmpty {
                         SLSheetCard {
-                            if showStudyModules, let history = desk.data.tool("/history") {
+                            if showHistoryEntry, let history = desk.data.tool("/history") {
                                 Button { choose(history) } label: {
                                     Text("查看学习记录")
                                         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -607,8 +701,8 @@ struct Panel: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                            if !active.recent.isEmpty {
-                                if showStudyModules && desk.data.tool("/history") != nil { rowDivider }
+                            if !matches.isEmpty {
+                                if showHistoryEntry { rowDivider }
                                 Button(role: .destructive) { desk.data.active.recent = [] } label: {
                                     Text("清空最近列表")
                                         .foregroundStyle(.red)
@@ -622,8 +716,26 @@ struct Panel: View {
                     }
                 } else {
                     let personal = matches.filter { $0.kind != .study && $0.kind != .space }
-                    let studyItems = matches.filter { $0.kind == .study }
-                    let spaceItems = matches.filter { $0.kind == .space }
+                    let studyItems = showStudyModules ? matches.filter { $0.kind == .study } : []
+                    let spaceItems = matches.filter { $0.kind == .space && (showStudyModules || $0.id != "learn") }
+
+                    if mode == .library && matchesStudioQuery {
+                        SLSheetCard(header: "工作室") {
+                            Button(action: openStudio) {
+                                HStack {
+                                    Label("SL 工作室（5 位伙伴）", systemImage: "pawprint.fill")
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
 
                     if !personal.isEmpty {
                         SLSheetCard(header: "个人") {
@@ -633,7 +745,7 @@ struct Panel: View {
                             }
                         }
                     }
-                    if !studyItems.isEmpty {
+                    if showStudyModules && !studyItems.isEmpty {
                         SLSheetCard(header: "学习") {
                             let visible = query.isEmpty && !allStudyTools ? Array(studyItems.prefix(2)) : studyItems
                             ForEach(Array(visible.enumerated()), id: \.element.id) { idx, item in
@@ -660,7 +772,7 @@ struct Panel: View {
                             }
                         }
                     }
-                    if matches.isEmpty {
+                    if matches.isEmpty && !(mode == .library && matchesStudioQuery) {
                         ContentUnavailableView.search(text: query)
                     }
                 }
