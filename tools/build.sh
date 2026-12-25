@@ -5,6 +5,7 @@ mkdir -p build/Assets.xcassets/AppIcon.appiconset
 echo '{"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/Contents.json
 echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > build/Assets.xcassets/AppIcon.appiconset/Contents.json
 cp Media/Icon.png build/Assets.xcassets/AppIcon.appiconset/Icon.png
+python3 studio_handoff/import_to_xcassets.py build/Assets.xcassets
 xcodegen generate
 xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build/Device \

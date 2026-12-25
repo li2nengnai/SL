@@ -2,6 +2,54 @@ import XCTest
 
 final class SLUITests: XCTestCase {
     @MainActor
+    func testStudioRotation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let device = XCUIDevice.shared
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+        device.orientation = .portrait
+        app.launchEnvironment["SL_CHECK_REMOTE_DEMO"] = "workbench"
+        app.launch()
+        let stage = app.descendants(matching: .any)["studio-stage"].firstMatch
+        let draft = app.descendants(matching: .any)["remote-draft"].firstMatch
+        XCTAssertTrue(stage.waitForExistence(timeout: 12))
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(draft.frame.minY, stage.frame.maxY)
+        stage.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.35)).tap()
+        let board = app.navigationBars["Muse 任务看板"]
+        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        app.buttons["完成"].tap()
+
+        device.orientation = .landscapeLeft
+        XCTAssertGreaterThan(draft.frame.minX, stage.frame.maxX)
+        XCTAssertEqual(stage.frame.width, stage.frame.height * 16 / 9, accuracy: 2)
+        stage.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.35)).tap()
+        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(board.frame.minX, stage.frame.maxX)
+        for (x, name) in [(0.38, "Codex"), (0.65, "DSH"), (0.50, "反重力")] {
+            stage.coordinate(withNormalizedOffset: CGVector(dx: CGFloat(x), dy: 0.48)).tap()
+            let terminal = app.staticTexts["\(name) · 实时终端"]
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+            XCTAssertGreaterThan(terminal.frame.minX, stage.frame.maxX)
+        }
+
+        device.orientation = .landscapeRight
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        let before = stage.frame
+        XCTAssertGreaterThan(draft.frame.minX, before.maxX)
+        draft.tap()
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.waitForExistence(timeout: 3) {
+            XCTAssertLessThanOrEqual(draft.frame.maxY, keyboard.frame.minY)
+            XCTAssertEqual(stage.frame.midY, before.midY, accuracy: 2)
+            XCTAssertEqual(stage.frame.height, before.height, accuracy: 2)
+        }
+    }
+
+    @MainActor
     func testDraftReview() {
         continueAfterFailure = false
         let app = XCUIApplication()

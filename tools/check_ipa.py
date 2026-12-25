@@ -23,6 +23,9 @@ with ZipFile(ipa) as bundle:
     assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
     assert info["CFBundleExecutable"] == "SL"
     assert info["UIDeviceFamily"] == [1]
+    orientations = info.get("UISupportedInterfaceOrientations~iphone", info.get("UISupportedInterfaceOrientations", []))
+    assert {"UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft",
+            "UIInterfaceOrientationLandscapeRight"} <= set(orientations), orientations
     assert info["MinimumOSVersion"].startswith("17.")
     assert info.get("NSAppTransportSecurity") == {
         "NSExceptionDomains": {
