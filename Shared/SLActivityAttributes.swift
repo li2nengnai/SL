@@ -49,6 +49,19 @@ enum SLRemoteActivityPhase: String, Codable, Hashable {
     }
 }
 
+struct SLDispatch: Identifiable, Codable, Hashable {
+    enum Status: String, Codable {
+        case ready = "在线", sending = "待回执", submitted = "已回车", pasted = "已粘贴"
+        case running = "输出中", review = "待查看", uncertain = "待核对", rejected = "未粘贴"
+
+        var needsAttention: Bool { self == .review || self == .uncertain || self == .rejected }
+    }
+
+    let id: String
+    let name: String
+    let status: Status
+}
+
 struct SLActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var phase: SLRemoteActivityPhase
@@ -60,6 +73,26 @@ struct SLActivityAttributes: ActivityAttributes {
         var onlineCount: Int = 0
         var completedSlotId: String? = nil
         var completedAgentName: String? = nil
+        var dispatches: [SLDispatch]? = nil
+        var retry: Bool? = nil
+
+        var attention: [SLDispatch] { (dispatches ?? []).filter { $0.status.needsAttention } }
+        var destination: String { attention.first?.id ?? slotId }
+
+        var actionTitle: String {
+            if retry == true { return "连接中断，轻点重试" }
+            switch phase {
+            case .waiting: return "请在电脑上批准配对"
+            case .locked: return "请先解锁电脑"
+            case .awaitingLogin: return "请先登录电脑"
+            default: break
+            }
+            if let first = attention.first {
+                let more = attention.count > 1 ? " · 另有 \(attention.count - 1) 项" : ""
+                return "\(first.name) \(first.status.rawValue)\(more)"
+            }
+            return "暂无待办"
+        }
     }
 
     var hostName: String

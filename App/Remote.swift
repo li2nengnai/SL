@@ -553,7 +553,15 @@ final class RemoteClient: NSObject, ObservableObject {
     private var windowWaitStartedAt: Date?
     private var resumeTargetSlot: String?
     private var selectingSlot: String?
-    private var lastCompletedSlot: (slot: String, name: String)?
+    private var dispatchStatus: [String: SLDispatch.Status] = [:]
+
+    private var dispatches: [SLDispatch] {
+        slots.compactMap { slot -> SLDispatch? in
+            guard slot.slot != "full_screen", slot.online || dispatchStatus[slot.slot]?.needsAttention == true else { return nil }
+            let status = dispatchStatus[slot.slot] ?? (slot.activeOutput ? .running : .ready)
+            return SLDispatch(id: slot.slot, name: String(slot.name.prefix(12)), status: status)
+        }.prefix(5).sorted { $0.status.needsAttention && !$1.status.needsAttention }
+    }
     private var pendingFallbackEndpoints: [(url: URL, label: String)] = []
     private var activeFpBytes: Data?
 
@@ -835,6 +843,8 @@ final class RemoteClient: NSObject, ObservableObject {
         let host = expectedHost.isEmpty ? (trustedHost?.host ?? "") : expectedHost
         guard !host.isEmpty else { return }
         let activeName = slotDisplayName(lockedSlot)
+        let rows = dispatches
+        let completed = rows.first { $0.status == .review }
         let online = slots.filter(\.online).count
         if suspended {
             LiveActivityManager.shared.update(
@@ -846,8 +856,9 @@ final class RemoteClient: NSObject, ObservableObject {
                 statusDetail: "已挂起",
                 slotId: lockedSlot,
                 onlineCount: online,
-                completedSlotId: lastCompletedSlot?.slot,
-                completedAgentName: lastCompletedSlot?.name,
+                completedSlotId: completed?.id,
+                completedAgentName: completed?.name,
+                dispatches: rows,
                 isConnected: false,
                 staleAfter: 900
             )
@@ -865,8 +876,9 @@ final class RemoteClient: NSObject, ObservableObject {
             statusDetail: rttMs.map { "\($0)ms" } ?? "已连接",
             slotId: lockedSlot,
             onlineCount: online,
-            completedSlotId: lastCompletedSlot?.slot,
-            completedAgentName: lastCompletedSlot?.name,
+            completedSlotId: completed?.id,
+            completedAgentName: completed?.name,
+            dispatches: rows,
             isConnected: true,
             staleAfter: 180
         )
@@ -1323,6 +1335,12 @@ final class RemoteClient: NSObject, ObservableObject {
                         collapseWhenOffline: $0.collapse_when_offline ?? false
                     )
                 }
+                for slot in slots where slot.activeOutput && slot.online {
+                    switch dispatchStatus[slot.slot] {
+                    case .review, .submitted, .pasted: dispatchStatus[slot.slot] = nil
+                    default: break
+                    }
+                }
                 let validKeys = Set(switchableSlotSequence() + [lockedSlot, "full_screen"])
                 slotSnapshots = slotSnapshots.filter { validKeys.contains($0.key) }
             }
@@ -1427,8 +1445,9 @@ final class RemoteClient: NSObject, ObservableObject {
             markValidProtocolResponse(ws, gen: gen)
             if let doneSlot = pkt.slot {
                 let doneName = slotDisplayName(doneSlot)
-                lastCompletedSlot = (doneSlot, doneName)
-                showIslandDroplet("\(doneName) 已完工")
+                guard dispatchStatus[doneSlot] != .review else { return }
+                dispatchStatus[doneSlot] = .review
+                showIslandDroplet("\(doneName) 输出暂停，待查看")
                 syncLiveActivity()
                 requestWindowList()
             }
@@ -1660,6 +1679,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
+            if !isInBackground, dispatchStatus[lockedSlot] == .review { dispatchStatus[lockedSlot] = nil }
             autoReconnectAttempts = 0
             if selectingSlot == nil { windowWaitStartedAt = nil }
             pendingInitialSlot = nil
@@ -1841,9 +1861,6 @@ final class RemoteClient: NSObject, ObservableObject {
             resetFrame()
             lockedSlot = slot
             lockedManualOnly = false
-        }
-        if lastCompletedSlot?.slot == slot {
-            lastCompletedSlot = nil
         }
         lockedManualOnly = slot == "gemini" || (manualOnly ?? slots.first { $0.slot == slot }?.manualOnly ?? lockedManualOnly)
     }
@@ -2075,7 +2092,7 @@ final class RemoteClient: NSObject, ObservableObject {
             cachedBackgroundFrame = nil
             lockedSlot = "full_screen"
             lockedManualOnly = false
-            lastCompletedSlot = nil
+            if endLiveActivity { dispatchStatus.removeAll() }
             slotSnapshots.removeAll()
         }
         controlEnabled = false
@@ -2348,8 +2365,10 @@ extension RemoteClient {
         client.lockedSlot = "antigravity"
         client.hasDecodedFirstFrame = true
         client.handleMessage(.string(#"{"type":"agent_idle_done","slot":"dsh"}"#), ws: ws, gen: 0)
-        precondition(client.lockedSlot == "antigravity" && client.lastCompletedSlot?.slot == "dsh")
+        precondition(client.lockedSlot == "antigravity" && client.dispatchStatus["dsh"] == .review)
         let now = Date()
+        client.handleMessage(.string(#"{"type":"agent_idle_done","slot":"gemini"}"#), ws: ws, gen: 0)
+        precondition(Set(client.dispatches.filter { $0.status == .review }.map(\.id)) == ["gemini", "dsh"])
         let freshSnap = SLWidgetSnapshot(hostName: "test", activeAgent: "反重力", activeSlot: "antigravity", statusDetail: "12ms", onlineCount: 2, updatedAt: now.timeIntervalSince1970, phase: .controlling, isConnected: true, completedSlot: "dsh", completedAgent: "DSH", expiresAt: now.addingTimeInterval(120).timeIntervalSince1970)
         precondition(freshSnap.isLive(at: now))
         precondition(!freshSnap.isLive(at: now.addingTimeInterval(125)))

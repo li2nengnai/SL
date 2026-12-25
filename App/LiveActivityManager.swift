@@ -20,6 +20,8 @@ final class LiveActivityManager {
         onlineCount: Int = 0,
         completedSlotId: String? = nil,
         completedAgentName: String? = nil,
+        dispatches: [SLDispatch] = [],
+        retry: Bool = false,
         isConnected: Bool = true,
         staleAfter: TimeInterval = 180
     ) {
@@ -51,7 +53,9 @@ final class LiveActivityManager {
             slotId: slotId,
             onlineCount: onlineCount,
             completedSlotId: completedSlotId,
-            completedAgentName: completedAgentName
+            completedAgentName: completedAgentName,
+            dispatches: dispatches,
+            retry: retry
         )
         if let existing = currentActivity, existing.attributes.hostName != hostName {
             currentActivity = nil
