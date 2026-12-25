@@ -51,10 +51,10 @@ enum SLRemoteActivityPhase: String, Codable, Hashable {
 
 struct SLDispatch: Identifiable, Codable, Hashable {
     enum Status: String, Codable {
-        case ready = "在线", sending = "待回执", submitted = "已回车", pasted = "已粘贴"
-        case running = "输出中", review = "待查看", uncertain = "待核对", rejected = "未粘贴"
+        case ready = "在线", sending = "待回执", submitted = "待响应", pasted = "待提交"
+        case done = "已完成", running = "进行中", review = "待查看", uncertain = "待核对", rejected = "未粘贴"
 
-        var needsAttention: Bool { self == .review || self == .uncertain || self == .rejected }
+        var needsAttention: Bool { self == .pasted || self == .review || self == .uncertain || self == .rejected }
     }
 
     let id: String
@@ -88,8 +88,7 @@ struct SLActivityAttributes: ActivityAttributes {
             default: break
             }
             if let first = attention.first {
-                let more = attention.count > 1 ? " · 另有 \(attention.count - 1) 项" : ""
-                return "\(first.name) \(first.status.rawValue)\(more)"
+                return "\(first.name) · \(first.status.rawValue)"
             }
             return "暂无待办"
         }

@@ -48,7 +48,7 @@ struct SLApp: App {
                             SLDispatch(id: "gemini", name: "Gemini", status: .review),
                             SLDispatch(id: "codex", name: "Codex", status: .running),
                             SLDispatch(id: "dsh", name: "DSH", status: .sending),
-                            SLDispatch(id: "doubao", name: "豆包", status: .submitted)
+                            SLDispatch(id: "doubao", name: "豆包", status: .done)
                         ])
                     VStack(spacing: 32) {
                         SLDispatchView(state: sample, stale: false, lockScreen: false)

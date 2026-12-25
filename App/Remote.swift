@@ -1709,7 +1709,6 @@ final class RemoteClient: NSObject, ObservableObject {
 
         if !hasDecodedFirstFrame {
             hasDecodedFirstFrame = true
-            if !isInBackground, dispatchStatus[lockedSlot] == .review { clearAttention() }
             autoReconnectAttempts = 0
             if selectingSlot == nil { windowWaitStartedAt = nil }
             pendingInitialSlot = nil
@@ -2031,6 +2030,7 @@ final class RemoteClient: NSObject, ObservableObject {
     func resolveDispatch(as status: SLDispatch.Status?) {
         dispatchStatus[lockedSlot] = status
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["sl.review.\(lockedSlot)"])
+        syncLiveActivity()
     }
 
     func sendDraft(autoEnter: Bool = true) {

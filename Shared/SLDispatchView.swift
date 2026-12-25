@@ -19,7 +19,7 @@ struct SLDispatchView: View {
                 .foregroundStyle(!stale && state.actionTitle == "暂无待办" ? Color.secondary : Color.primary)
                 .padding(16)
                 .slGlass(in: RoundedRectangle(cornerRadius: 24), interactive: true)
-            } else if stale || state.phase == .suspended || (state.dispatches ?? []).isEmpty {
+            } else if stale || (state.dispatches ?? []).isEmpty {
                 Text(stale ? "轻点刷新窗口状态" : state.connectionState)
                     .font(.caption)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -32,7 +32,7 @@ struct SLDispatchView: View {
                                 Text(item.name).font(.caption.weight(.semibold))
                                 Text(item.status.rawValue)
                                     .font(.caption2)
-                                    .foregroundStyle(item.status.needsAttention ? Color.orange : Color.secondary)
+                                    .foregroundStyle(item.status.needsAttention ? Color(red: 0.76, green: 0.61, blue: 0.39) : Color.secondary)
                             }
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(maxWidth: .infinity, minHeight: 50)
