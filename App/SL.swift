@@ -442,27 +442,49 @@ struct Home: View {
     private var footer: some View {
         SLGlassGroup(spacing: 12) {
             VStack(spacing: 10) {
-                if editing {
-                    Text("拖动摆放，右下角切换大小")
-                        .font(.footnote.weight(.medium))
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                        .padding(.horizontal, 14).frame(minHeight: 36)
-                        .slGlass(in: Capsule(), style: .home)
-                } else if let item = visibleResumeTool {
-                    Button { launch(item) } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "arrow.uturn.forward")
-                            Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
-                            Image(systemName: "chevron.right").font(.caption2.bold())
+                ZStack {
+                    if editing {
+                        Text("拖动摆放，右下角切换大小")
+                            .font(.footnote.weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .padding(.horizontal, 14).frame(minHeight: 36)
+                            .slGlass(in: Capsule(), style: .home)
+                    } else {
+                        HStack(spacing: 8) {
+                            Button { studio = true } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "pawprint.fill")
+                                    Text("SL 工作室").lineLimit(1).minimumScaleFactor(0.75)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 36)
+                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+                            .accessibilityIdentifier("studio-entry")
+
+                            if let item = visibleResumeTool {
+                                Button { launch(item) } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: "arrow.uturn.forward")
+                                        Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
+                                        Image(systemName: "chevron.right").font(.caption2.bold())
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 15)
+                                    .frame(minHeight: 36)
+                                    .slGlass(in: Capsule(), style: .home, interactive: true)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
+                            }
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 15)
-                        .frame(minHeight: 36)
-                        .slGlass(in: Capsule(), style: .home, interactive: true)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
+                    }
                 }
+                .frame(minHeight: 44)
                 HStack(spacing: 12) {
                     if !editing {
                         Button {
