@@ -717,40 +717,23 @@ final class RemoteClient: NSObject, ObservableObject {
         return url.absoluteString
     }
 
-    private static func orderedCandidates(for rec: TrustedHostRecord) -> [(url: URL, label: String)] {
-        var list: [(url: URL, label: String)] = []
-        var seen = Set<String>()
-        func add(_ raw: String?, _ label: String) {
-            guard let raw, !raw.isEmpty, let url = URL(string: raw), isValidRemoteEndpoint(url) else { return }
-            let key = url.absoluteString.lowercased()
-            if seen.insert(key).inserted {
-                list.append((url, label))
-            }
-        }
-        add(rec.lanEp, "局域网直连")
-        // 2) Primary paired endpoint (if RFC1918 LAN, keep ahead of WAN; else after LAN)
-        if let primaryURL = URL(string: rec.ep), isValidRemoteEndpoint(primaryURL) {
-            let isLan = isPrivateLANHost(primaryURL.host ?? "")
-            if isLan {
-                add(rec.ep, "局域网直连")
-                add(rec.wanEp, "香港 ECS")
-            } else {
-                add(rec.wanEp, "香港 ECS")
-                add(rec.ep, "备用地址")
-            }
-        } else {
-            add(rec.wanEp, "香港 ECS")
-        }
-        return list
+    static let defaultDirectEndpoint = "wss://100.91.5.8:47831/ws"
+    static let defaultRelayEndpoint = "wss://47.76.35.239:47831/ws"
+
+    static func directEndpoint(for rec: TrustedHostRecord) -> String {
+        rec.lanEp ?? (rec.ep == (rec.wanEp ?? defaultRelayEndpoint) ? defaultDirectEndpoint : rec.ep)
     }
 
-    private static func isPrivateLANHost(_ host: String) -> Bool {
-        let segs = host.split(separator: ".").compactMap { Int($0) }
-        guard segs.count == 4 else { return false }
-        if segs[0] == 10 { return true }
-        if segs[0] == 172 && (16...31).contains(segs[1]) { return true }
-        if segs[0] == 192 && segs[1] == 168 { return true }
-        return false
+    private static func orderedCandidates(for rec: TrustedHostRecord, preferDirect: Bool? = nil) -> [(url: URL, label: String)] {
+        let direct = preferDirect ?? (UserDefaults.standard.object(forKey: "sl.preferDirect") as? Bool ?? true)
+        let routes = [(directEndpoint(for: rec), "直连"), (rec.wanEp ?? defaultRelayEndpoint, "ECS 中转")]
+        var seen = Set<String>()
+        let ordered = (direct ? routes : Array(routes.reversed())) + [(rec.ep, "备用地址")]
+        return ordered.compactMap { raw, label in
+            guard let url = URL(string: raw), isValidRemoteEndpoint(url),
+                  seen.insert(url.absoluteString.lowercased()).inserted else { return nil }
+            return (url, label)
+        }
     }
 
     func handleScenePhaseChange(_ phase: ScenePhase) {
@@ -1033,7 +1016,7 @@ final class RemoteClient: NSObject, ObservableObject {
                             domain: ns.domain,
                             code: "\(ns.code)",
                             reason: ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut
-                                ? "连接超时（\(self.diagnostic.target)），请确认电脑开机在线且 Tailscale 已连通。"
+                                ? "连接超时（\(self.diagnostic.target)），请确认电脑伴随服务和 ECS 中转在线。"
                                 : "连接失败（\(ns.domain):\(ns.code)），请检查电脑端监听或证书身份。"
                         )
                     }
@@ -1041,14 +1024,14 @@ final class RemoteClient: NSObject, ObservableObject {
             }
         }
 
-        // Fast 1.2s LAN probe when a WAN/ECS fallback is queued; full 10s budget on the final candidate
-        let hasFallback = Self.isPrivateLANHost(url.host ?? "") && !pendingFallbackEndpoints.isEmpty
+        // Probe direct routes briefly, including Tailscale when the phone has no VPN.
+        let hasFallback = activeRouteLabel == "直连" && !pendingFallbackEndpoints.isEmpty
         initialBudgetTask = Task { [weak self] in
             if hasFallback {
                 try? await Task.sleep(for: .milliseconds(1200))
                 guard !Task.isCancelled else { return }
                 guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
-                self.recordTerminalError(domain: "SLTimeout", code: "lan_probe_timeout", reason: "局域网直连超时，正在自动切换外网线路。")
+                self.recordTerminalError(domain: "SLTimeout", code: "lan_probe_timeout", reason: "直连超时，正在自动切换 ECS 中转。")
             } else {
                 try? await Task.sleep(for: .seconds(10.0))
                 guard !Task.isCancelled else { return }
@@ -2248,9 +2231,12 @@ extension RemoteClient {
             precondition(normalizeEndpointInput(bad) == nil, bad)
         }
         var host = TrustedHostRecord(host: "test", ep: primary, lanEp: lan, wanEp: wan, fp: "", pairedAt: 1)
-        precondition(orderedCandidates(for: host).map { $0.url.absoluteString } == [lan, wan, primary])
+        precondition(orderedCandidates(for: host, preferDirect: true).map { $0.url.absoluteString } == [lan, wan, primary])
+        precondition(orderedCandidates(for: host, preferDirect: false).map { $0.url.absoluteString } == [wan, lan, primary])
+        let oldHost = TrustedHostRecord(host: "test", ep: defaultDirectEndpoint, fp: "", pairedAt: 1)
+        precondition(orderedCandidates(for: oldHost, preferDirect: true).map { $0.url.absoluteString } == [defaultDirectEndpoint, defaultRelayEndpoint])
         host.lanEp = primary
-        precondition(orderedCandidates(for: host).map { $0.url.absoluteString } == [primary, wan])
+        precondition(orderedCandidates(for: host, preferDirect: true).map { $0.url.absoluteString } == [primary, wan])
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let size = CGSize(width: 8, height: 8)
@@ -2671,7 +2657,8 @@ struct RemoteView: View {
     let autoPullClipboard: Bool
     let deepLinkNonce: Int
 
-    init(initialSlot: String? = nil, autoPullClipboard: Bool = false, deepLinkNonce: Int = 0) {
+    init(client: RemoteClient, initialSlot: String? = nil, autoPullClipboard: Bool = false, deepLinkNonce: Int = 0) {
+        self.client = client
         self.initialSlot = initialSlot
         self.autoPullClipboard = autoPullClipboard
         self.deepLinkNonce = deepLinkNonce
@@ -2681,7 +2668,7 @@ struct RemoteView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var client = RemoteClient()
+    @ObservedObject private var client: RemoteClient
     @State private var zoom: CGFloat = 1.0
     @State private var pan: CGSize = .zero
     @State private var dragStartPan: CGSize = .zero
@@ -2964,8 +2951,8 @@ struct RemoteView: View {
             isPrimaryAction: true,
             secondaryTitle: host != nil ? "双地址设置（局域网 / 香港 ECS）" : nil,
             secondaryAction: host != nil ? {
-                lanAddressInput = host?.lanEp ?? ""
-                wanAddressInput = host?.wanEp ?? ""
+                lanAddressInput = host.map { RemoteClient.directEndpoint(for: $0) } ?? RemoteClient.defaultDirectEndpoint
+                wanAddressInput = host?.wanEp ?? RemoteClient.defaultRelayEndpoint
                 dualAddressError = nil
                 showDualAddressSheet = true
             } : nil,

@@ -33,6 +33,11 @@ final class SLUITests: XCTestCase {
         let cardButton = app.buttons["pin-make"].firstMatch
         XCTAssertTrue(cardButton.waitForExistence(timeout:10))
         XCTAssertFalse(app.descendants(matching:.any)["pin-learn"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["recent"].exists)
+        for id in ["spaces", "quick-make", "quick-remote", "quick-studio", "options", "studio-entry", "main-action", "library"] {
+            XCTAssertTrue(app.buttons[id].exists, id)
+            XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
+        }
         let initialY = cardButton.frame.midY
         tap("options")
         tap("arrange")

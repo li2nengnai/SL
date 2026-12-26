@@ -95,6 +95,7 @@ struct Home: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.openURL) private var openURL
+    @StateObject private var remoteClient = RemoteClient()
     @State private var page: Page?
     @State private var editor: Tool?
     @State private var pending: Tool?
@@ -167,11 +168,9 @@ struct Home: View {
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
         .sheet(item: $page, onDismiss: afterPanel) { selected in
             let detents: Set<PresentationDetent> = switch selected {
-            case .spaces, .recent: [.medium, .large]
-            case .options, .library:
-                // iOS 26 makes the native glass opaque at full height.
-                SLGlassStyle.usesNativeLiquidGlass ? [.fraction(0.8), .large] : [.large]
-            case .add, .primary: [.large]
+            case .spaces, .recent: [.medium, .fraction(0.92)]
+            case .options, .library: [.fraction(0.8), .fraction(0.92)]
+            case .add, .primary: [.fraction(0.92)]
             }
             Panel(start: selected, choose: { item in
                 pending = item
@@ -183,12 +182,17 @@ struct Home: View {
                 pendingStudio = true
                 closePanel()
             }, close: closePanel, editingTool: $panelEditingTool)
+            .environmentObject(remoteClient)
             .presentationDetents(detents)
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(32)
         }
         .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
-            NavigationStack { ToolEditor(item: item, pinNew: false) }.presentationDragIndicator(.visible)
+            NavigationStack { ToolEditor(item: item, pinNew: false) }
+                .scrollContentBackground(.hidden)
+                .slSheetSurface()
+                .presentationDetents([.fraction(0.92)])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $graph) { GraphLab() }
         .fullScreenCover(isPresented: $studio, onDismiss: afterStudioDismiss) {
@@ -201,7 +205,7 @@ struct Home: View {
             remoteTargetSlot = nil
             remotePullClipboard = false
         }) {
-            RemoteView(initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard, deepLinkNonce: remoteLinkNonce)
+            RemoteView(client: remoteClient, initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard, deepLinkNonce: remoteLinkNonce)
         }
         .fullScreenCover(item: $study, onDismiss: consumeDeferredRemoteLinkIfIdle) { tool in
             StudyView(start: tool.value)
@@ -291,6 +295,8 @@ struct Home: View {
                     SLTopFloatingIsland(
                         spaceName: active.name,
                         isMakeActive: active.id == "make",
+                        stage: remoteClient.stage,
+                        onStudio: { studio = true },
                         onSpaces: { page = .spaces },
                         onMake: {
                             if desk.data.spaces.contains(where: { $0.id == "make" }) {
@@ -312,17 +318,6 @@ struct Home: View {
                         onRecent: { page = .recent },
                         onEdit: beginEdit
                     )
-
-                    Button { page = .recent } label: {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 17, weight: .medium))
-                            .frame(width: 44, height: 44)
-                            .slGlass(in: Circle(), style: .home, interactive: true)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                    .accessibilityLabel("最近")
-                    .accessibilityIdentifier("recent")
                 }
             }
         }
@@ -541,6 +536,7 @@ struct Home: View {
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
                             .slGlass(in: Circle(), style: .home, interactive: true)
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+                    .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
                 }
             }.frame(maxWidth: .infinity).padding(.top, 10)
         }

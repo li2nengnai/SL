@@ -26,9 +26,10 @@ with ZipFile(ipa) as bundle:
     assert info["MinimumOSVersion"].startswith("17.")
     assert info.get("NSAppTransportSecurity") == {
         "NSExceptionDomains": {
+            "47.76.35.239": {"NSExceptionAllowsInsecureHTTPLoads": True},
             "100.64.0.0/10": {"NSExceptionAllowsInsecureHTTPLoads": True},
         },
-    }, "IPA must allow app-pinned TLS only for the Tailscale address range"
+    }, "IPA must scope app-pinned TLS exceptions to Tailscale and the configured ECS relay"
     assert struct.unpack("<II",data("SL")[:8]) == (0xfeedfacf,0x100000c)
     binary = data("SL")
     for marker in (b"SL_CHECK_PATH", b"SL_CHECK_SHEET", b"SL_CHECK_WIDGET", b"SL_CHECK_REMOTE_DEMO", b"SL_VALIDATE"):

@@ -25,6 +25,8 @@ targets:
               - sl
         NSAppTransportSecurity:
           NSExceptionDomains:
+            47.76.35.239:
+              NSExceptionAllowsInsecureHTTPLoads: true
             100.64.0.0/10:
               # The remote client requires WSS and verifies the QR's leaf certificate pin.
               NSExceptionAllowsInsecureHTTPLoads: true

@@ -17,7 +17,7 @@ enum SLPalette {
     static func sheetFill(for scheme: ColorScheme, reduceTransparency: Bool, legacyOpacity: Double) -> Color {
         if reduceTransparency { return cardFill(for: scheme) }
         if SLGlassStyle.usesNativeLiquidGlass {
-            return Color.white.opacity(scheme == .dark ? 0.08 : 0.58)
+            return Color.clear
         }
         return cardFill(for: scheme).opacity(legacyOpacity)
     }

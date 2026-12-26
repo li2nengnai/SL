@@ -26,7 +26,6 @@ struct Panel: View {
 
     @AppStorage("sl.showStudyModules") private var showStudyModules = false
     @AppStorage("sl.showMathLab") private var showMathLab = false
-    @State private var savedHost = "未配对"
     @AppStorage("sl.preferDirect") private var preferDirect = true
     @AppStorage("sl.bgKeepAlive") private var bgKeepAlive = true
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"
@@ -118,6 +117,9 @@ struct Panel: View {
                     if mode == .primary { desk.data.active.primary = saved.id }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .slSheetSurface()
+            .presentationDetents([.fraction(0.92)])
             .presentationCornerRadius(32)
             .presentationDragIndicator(.visible)
         }
@@ -242,11 +244,11 @@ struct Panel: View {
             VStack(spacing: 18) {
                 // 1. 连接与宿主
                 SLSheetCard(header: "连接与宿主") {
-                    HostConnection(savedHost: $savedHost)
+                    HostConnection()
 
                     rowDivider
 
-                    Toggle("优先直连", isOn: $preferDirect)
+                    Toggle("优先直连，自动回退 ECS", isOn: $preferDirect)
                         .tint(Color(uiColor: .systemGreen))
                         .frame(minHeight: 48)
                         .padding(.horizontal, 16)
@@ -862,72 +864,61 @@ struct Panel: View {
 
 private struct HostConnection: View {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var client = RemoteClient()
-    @Binding var savedHost: String
-    @State private var address = ""
+    @EnvironmentObject private var client: RemoteClient
+    @State private var directAddress = ""
+    @State private var relayAddress = ""
     @State private var saveError: String?
-
-    private var testTitle: String {
-        if address != savedHost { return "保存并测试连接" }
-        return client.stage == .disconnected ? "测试连接" : "重新连接"
-    }
+    @State private var testing = false
 
     private var status: String {
-        if client.isSilentReconnecting { return "连接中 · 正在恢复连接" }
         switch client.stage {
         case .connecting, .waiting, .scanning:
-            return "连接中 · \(client.diagnostic.target) · \(client.diagnostic.stage)"
+            return "连接中 · \(client.activeRouteLabel) · \(client.diagnostic.target) · \(client.diagnostic.stage)"
         case .hostStatus, .viewOnly, .requestingControl, .controllable:
-            return "已连接 · \(client.diagnostic.target)"
+            return "已连接 · \(client.activeRouteLabel) · \(client.diagnostic.target)"
         case .failed(let reason), .ended(let reason):
-            return "未连接 · \(client.diagnostic.target) · \(reason)"
+            return "未连接 · \(reason)"
         case .disconnected:
             return "未连接 · 尚未测试"
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("宿主地址")
-            if client.pendingSaveRecord != nil {
-                Text(status)
-                Text("请先在「远程电脑」重试保存本机信任。")
-            } else if let host = client.trustedHost {
-                TextField("IP、域名或 wss 地址", text: $address)
-                    .accessibilityLabel("宿主地址")
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .frame(minHeight: 44)
-                    .onChange(of: address) { saveError = nil }
-                Text(status).foregroundStyle(.secondary)
-                if let saveError { Text(saveError).foregroundStyle(.red) }
-                Button {
-                    testConnection(host)
-                } label: {
-                    Text(testTitle)
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SoftPress())
-                .disabled(client.isSilentReconnecting)
-            } else {
-                Text("未连接 · " + (client.keychainError ?? "请先在「远程电脑」配对。"))
+        VStack(alignment: .leading, spacing: 6) {
+            Text("直连地址")
+            TextField("wss://100.91.5.8:47831/ws", text: $directAddress)
+                .accessibilityIdentifier("direct-address")
+                .frame(minHeight: 44)
+            Text("ECS 中转地址")
+            TextField("wss://47.76.35.239:47831/ws", text: $relayAddress)
+                .accessibilityIdentifier("relay-address")
+                .frame(minHeight: 44)
+            Text(status).foregroundStyle(.secondary).accessibilityIdentifier("connection-status")
+            if let saveError { Text(saveError).foregroundStyle(.red) }
+            if client.trustedHost == nil || client.pendingSaveRecord != nil {
+                Text(client.keychainError ?? "请先在「远程电脑」配对并保存本机信任。")
                     .foregroundStyle(.secondary)
             }
+            Button(action: testConnection) {
+                Text("保存并测试连接")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+                .buttonStyle(SoftPress())
+                .accessibilityIdentifier("test-connection")
+                .disabled(client.trustedHost == nil || client.pendingSaveRecord != nil || client.stage.isConnecting)
         }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .keyboardType(.URL)
         .font(.subheadline)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .onAppear {
-            if client.pendingSaveRecord != nil || client.keychainError != nil {
-                savedHost = "信任记录不可用"
-            } else if let host = client.trustedHost {
-                savedHost = host.lanEp ?? host.ep
-                address = savedHost
-            }
+            client.reloadTrustedHost()
+            directAddress = client.trustedHost.map { RemoteClient.directEndpoint(for: $0) } ?? RemoteClient.defaultDirectEndpoint
+            relayAddress = client.trustedHost?.wanEp ?? RemoteClient.defaultRelayEndpoint
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { stopTest() }
@@ -935,23 +926,14 @@ private struct HostConnection: View {
         .onDisappear { stopTest() }
     }
 
-    private func testConnection(_ host: TrustedHostRecord) {
-        if address != savedHost {
-            guard !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                saveError = "请输入宿主地址。"
-                return
-            }
-            if let error = client.updateDualEndpoints(lanRaw: address, wanRaw: host.wanEp ?? "") {
-                saveError = error
-                return
-            }
-            savedHost = client.trustedHost?.lanEp ?? host.ep
-            address = savedHost
-        }
+    private func testConnection() {
+        saveError = client.updateDualEndpoints(lanRaw: directAddress, wanRaw: relayAddress)
+        guard saveError == nil else { return }
+        testing = true
         client.connectTrustedHost()
     }
 
     private func stopTest() {
-        if client.stage != .disconnected { client.cancelToDisconnected() }
+        if testing { client.cancelToDisconnected(); testing = false }
     }
 }

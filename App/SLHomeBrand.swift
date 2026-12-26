@@ -1,10 +1,32 @@
 import SwiftUI
 
-struct SLTopFloatingIsland: View {
-    @Environment(\.colorScheme) private var scheme
+extension RemoteStage {
+    var isConnected: Bool {
+        switch self {
+        case .hostStatus, .viewOnly, .requestingControl, .controllable: true
+        default: false
+        }
+    }
 
+    var isConnecting: Bool {
+        switch self {
+        case .connecting, .waiting, .scanning: true
+        default: false
+        }
+    }
+
+    var connectionLabel: String {
+        isConnected ? "已连接" : isConnecting ? "连接中" : "未连接"
+    }
+}
+
+struct SLTopFloatingIsland: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     let spaceName: String
     let isMakeActive: Bool
+    let stage: RemoteStage
+    let onStudio: () -> Void
     let onSpaces: () -> Void
     let onMake: () -> Void
     let onRemote: () -> Void
@@ -12,110 +34,72 @@ struct SLTopFloatingIsland: View {
     let onRecent: () -> Void
     let onEdit: () -> Void
 
-    private var dividerColor: Color {
-        Color.primary.opacity(scheme == .dark ? 0.16 : 0.12)
-    }
-
-    private func pillFill(active: Bool) -> Color {
-        if active {
-            return Color.primary.opacity(scheme == .dark ? 0.16 : 0.10)
-        }
-        return Color.primary.opacity(scheme == .dark ? 0.07 : 0.045)
-    }
-
     var body: some View {
-        SLGlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Button(action: onSpaces) {
-                        HStack(spacing: 6) {
-                            Text(spaceName)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .contentTransition(.interpolate)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.leading, 16)
-                        .padding(.trailing, 10)
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+        VStack(spacing: 4) {
+            SLGlassGroup(spacing: 10) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Text("SL").font(.custom("Georgia-BoldItalic", size: 27))
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 6))
+                            .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? Color.orange : Color.secondary)
+                            .symbolEffect(.pulse, options: .repeating,
+                                          isActive: stage.isConnected && !reduceMotion && scenePhase == .active)
                     }
-                    .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                    .accessibilityIdentifier("spaces")
-                    .accessibilityHint("切换或新建空间")
-
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("SL · " + stage.connectionLabel)
+                    .accessibilityIdentifier("home-connection")
+                    Spacer(minLength: 0)
                     HStack(spacing: 0) {
-                        Button(action: onMake) {
-                            Text("创作")
-                                .font(.footnote.weight(isMakeActive ? .semibold : .medium))
-                                .foregroundStyle(isMakeActive ? .primary : .secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 4)
-                                .frame(minHeight: 30)
-                                .background(pillFill(active: isMakeActive), in: Capsule())
-                                .padding(.leading, 8)
-                                .padding(.trailing, 2)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
+                        Button(action: onStudio) {
+                            Text("工作室").frame(minWidth: 68, minHeight: 44).contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                        .accessibilityIdentifier("quick-make")
-
+                            .accessibilityIdentifier("quick-studio")
+                        Divider().frame(height: 16)
                         Button(action: onRemote) {
-                            Text("远程")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 4)
-                                .frame(minHeight: 30)
-                                .background(pillFill(active: false), in: Capsule())
-                                .padding(.leading, 2)
-                                .padding(.trailing, 7)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
+                            Text("远程").frame(minWidth: 56, minHeight: 44).contentShape(Rectangle())
                         }
-                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                        .accessibilityIdentifier("quick-remote")
+                            .accessibilityIdentifier("quick-remote")
                     }
-                    .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(dividerColor)
-                            .frame(width: 0.5, height: 18)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    .font(.subheadline.weight(.medium))
+                    .slGlass(in: Capsule(), style: .home, interactive: true)
+                    Button(action: onOptions) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 17, weight: .medium))
+                            .frame(width: 44, height: 44)
+                            .slGlass(in: Circle(), style: .home, interactive: true)
                     }
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .slGlass(in: Capsule(), style: .home, interactive: true)
-                .contentShape(Capsule())
-
-                Button(action: onOptions) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 17, weight: .medium))
-                        .frame(width: 44, height: 44)
-                        .slGlass(in: Circle(), style: .home, interactive: true)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                .contentShape(.contextMenuPreview, Circle())
-                .accessibilityLabel("空间设置")
-                .accessibilityIdentifier("options")
-                .contextMenu {
-                    Button("最近打开", systemImage: "clock.arrow.circlepath", action: onRecent)
-                    Button("布置桌面", systemImage: "rectangle.3.group", action: onEdit)
+                    .accessibilityLabel("空间设置")
+                    .accessibilityIdentifier("options")
+                    .contextMenu {
+                        Button("最近打开", systemImage: "clock.arrow.circlepath", action: onRecent)
+                        Button("布置桌面", systemImage: "rectangle.3.group", action: onEdit)
+                    }
                 }
             }
+            HStack {
+                Button(action: onSpaces) {
+                    HStack(spacing: 6) {
+                        Text(spaceName).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("spaces")
+                .accessibilityHint("切换或新建空间")
+                Spacer()
+                Button(action: onMake) {
+                    Label("创作", systemImage: "plus")
+                        .fontWeight(isMakeActive ? .semibold : .regular)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityIdentifier("quick-make")
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
+        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
