@@ -1,10 +1,9 @@
 import SwiftUI
+import UIKit
 import Combine
 import UserNotifications
 import AVFoundation
-import ImageIO
 import CryptoKit
-import QuartzCore
 import Security
 
 enum RemoteStage: Equatable {
@@ -228,10 +227,83 @@ private struct RemoteSlotDTO: Decodable {
     let online: Bool
     let manual_only: Bool?
     let active_output: Bool?
+    let state: String?
+    let text: String?
     let collapse_when_offline: Bool?
 }
 
+private struct FlexibleJSONString: Decodable {
+    let value: String
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let str = try? container.decode(String.self) {
+            value = str
+        } else if let intVal = try? container.decode(Int64.self) {
+            value = String(intVal)
+        } else if let dblVal = try? container.decode(Double.self) {
+            value = String(Int64(dblVal))
+        } else {
+            value = ""
+        }
+    }
+}
+
+struct StudioStatusSnapshot: Equatable {
+    let ticket: String
+    let stage: String
+    let activeAgent: StudioAgentID?
+    let rawAgent: String
+    let alive: Bool
+    let lastPoll: String
+    let isDemo: Bool
+    let ts: Double?
+
+    static let offlineDemo = StudioStatusSnapshot(
+        ticket: "DEMO-STUDIO",
+        stage: "离线演示态（未连接实时哨兵）",
+        activeAgent: .antigravity,
+        rawAgent: "antigravity",
+        alive: false,
+        lastPoll: "离线演示",
+        isDemo: true,
+        ts: nil
+    )
+
+    static func parseAgentID(_ raw: String?) -> StudioAgentID? {
+        guard let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !cleaned.isEmpty else {
+            return nil
+        }
+        switch cleaned {
+        case "muse": return .muse
+        case "antigravity", "反重力", "gemini", "agy": return .antigravity
+        case "codex": return .codex
+        case "dsh": return .dsh
+        case "doubao", "豆包": return .doubao
+        default: return StudioAgentID(rawValue: cleaned)
+        }
+    }
+
+    var lastPollDisplay: String {
+        let trimmed = lastPoll.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "暂无" }
+        if let epoch = Double(trimmed), epoch > 1_000_000_000 {
+            let seconds = epoch > 10_000_000_000 ? epoch / 1000.0 : epoch
+            let fmt = DateFormatter()
+            fmt.dateFormat = "HH:mm:ss"
+            return fmt.string(from: Date(timeIntervalSince1970: seconds))
+        }
+        return trimmed
+    }
+
+    var activeAgentTitle: String {
+        if let activeAgent { return activeAgent.title }
+        return rawAgent.isEmpty ? "待命" : rawAgent
+    }
+}
+
 private struct RemotePacket: Decodable {
+    let text_only: Bool?
     let capabilities: [String]?
     let req_id: String?
     let pasted: Bool?
@@ -240,9 +312,6 @@ private struct RemotePacket: Decodable {
     let state: String?
     let desktop_state: String?
     let sid: String?
-    let seq: Int?
-    let w: Int?
-    let h: Int?
     let ver: Int?
     let host: String?
     let code: String?
@@ -250,14 +319,11 @@ private struct RemotePacket: Decodable {
     let nonce: String?
     let host_fp: String?
     let trusted: Bool?
-    let hq: Bool?
     let ts: Double?
-    let data: String?
     let slot: String?
     let name: String?
     let locked_slot: String?
     let manual_only: Bool?
-    let narrow_applied: Bool?
     let control_enabled: Bool?
     let slots: [RemoteSlotDTO]?
     let text: String?
@@ -267,257 +333,88 @@ private struct RemotePacket: Decodable {
     let preview: String?
     let truncated: Bool?
     let auto_enter_applied: Bool?
-}
-
-/// Isolated telemetry observable so high-frequency FPS/RTT updates only redraw the tiny HUD label.
-@MainActor
-final class RemoteTelemetry: ObservableObject {
-    @Published var rttMs: Int?
-    @Published var currentFps: Double = 0
-}
-
-private enum QueuedRemoteFramePayload: Sendable {
-    case binary(data: Data, payloadStart: Int, fullSize: CGSize, rect: CGRect?, hqStill: Bool)
-    case legacyJSON(b64: String, hqStill: Bool)
-}
-
-private struct QueuedRemoteFrame: Sendable {
-    let ver: Int
-    let seq: Int
-    let payload: QueuedRemoteFramePayload
-
-    var isFullFrame: Bool {
-        switch payload {
-        case .binary(_, _, _, let rect, _): return rect == nil
-        case .legacyJSON: return true
-        }
-    }
-}
-
-/// Bounded decode queue: full frames supersede stale queued frames while delta tiles stay strictly ordered.
-private struct RemoteFrameDecodeQueue {
-    private(set) var items: [QueuedRemoteFrame] = []
-    private(set) var highestQueuedSeq: Int = 0
-    private(set) var droppedCount: Int = 0
-
-    var isEmpty: Bool { items.isEmpty }
-
-    @discardableResult
-    mutating func enqueue(_ item: QueuedRemoteFrame, minSeq: Int) -> Bool {
-        let floorSeq = max(minSeq, highestQueuedSeq)
-        guard item.seq > floorSeq else { return false }
-        if item.isFullFrame, !items.isEmpty {
-            droppedCount += items.count
-            items.removeAll(keepingCapacity: true)
-        }
-        items.append(item)
-        highestQueuedSeq = item.seq
-        return true
-    }
-
-    mutating func popNext() -> QueuedRemoteFrame? {
-        guard !items.isEmpty else { return nil }
-        return items.removeFirst()
-    }
-
-    mutating func removeAll() {
-        items.removeAll(keepingCapacity: false)
-        highestQueuedSeq = 0
-    }
-}
-
-/// Reusable offscreen CGContext for SLF2 tile compositing; avoids reallocating & redrawing the full canvas per tile.
-private final class RemoteTileCompositor: @unchecked Sendable {
-    private let lock = NSLock()
-    private var context: CGContext?
-    private var canvasWidth: Int = 0
-    private var canvasHeight: Int = 0
-    private var lastOutputToken: UInt64 = 0
-    private var nextToken: UInt64 = 1
-
-    func markFullFrame() {
-        lock.lock()
-        lastOutputToken = 0
-        lock.unlock()
-    }
-
-    func reset() {
-        lock.lock()
-        context = nil
-        canvasWidth = 0
-        canvasHeight = 0
-        lastOutputToken = 0
-        lock.unlock()
-    }
-
-    func composite(
-        tile: CGImage,
-        rect: CGRect,
-        fullSize: CGSize,
-        base: UIImage,
-        baseToken: UInt64
-    ) -> (image: UIImage, token: UInt64, reusedCanvas: Bool)? {
-        let width = Int(fullSize.width)
-        let height = Int(fullSize.height)
-        guard width > 0, height > 0, let baseCG = base.cgImage else { return nil }
-
-        lock.lock()
-        defer { lock.unlock() }
-
-        let canReuseExistingPixels: Bool
-        if context != nil, canvasWidth == width, canvasHeight == height {
-            canReuseExistingPixels = (baseToken != 0 && baseToken == lastOutputToken)
-        } else {
-            let bitmapInfo = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            guard let created = CGContext(
-                data: nil,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: bitmapInfo
-            ) else { return nil }
-            created.interpolationQuality = .high
-            context = created
-            canvasWidth = width
-            canvasHeight = height
-            canReuseExistingPixels = false
-        }
-
-        guard let ctx = context else { return nil }
-        if !canReuseExistingPixels {
-            ctx.draw(baseCG, in: CGRect(x: 0, y: 0, width: width, height: height))
-        }
-        // SLF2 rect uses top-left origin; CoreGraphics bitmap context uses bottom-left origin.
-        let cgRect = CGRect(
-            x: rect.origin.x,
-            y: CGFloat(height) - rect.origin.y - rect.size.height,
-            width: rect.size.width,
-            height: rect.size.height
-        )
-        ctx.draw(tile, in: cgRect)
-        guard let composed = ctx.makeImage() else { return nil }
-
-        let token = nextToken
-        nextToken &+= 1
-        if nextToken == 0 { nextToken = 1 }
-        lastOutputToken = token
-        return (UIImage(cgImage: composed), token, canReuseExistingPixels)
-    }
-}
-
-/// Zero-diff GPU-backed CALayer surface for 30-60fps remote frames (avoids per-frame SwiftUI view-tree diff).
-@MainActor
-final class RemoteFrameSurface {
-    private weak var layer: CALayer?
-    private(set) var currentImage: UIImage?
-
-    func attach(_ layer: CALayer) {
-        self.layer = layer
-        layer.contentsGravity = .resizeAspect
-        layer.magnificationFilter = .linear
-        layer.minificationFilter = .trilinear
-        layer.drawsAsynchronously = true
-        apply(currentImage, to: layer)
-    }
-
-    func setImage(_ image: UIImage?) {
-        currentImage = image
-        if let layer {
-            apply(image, to: layer)
-        }
-    }
-
-    private func apply(_ image: UIImage?, to layer: CALayer) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.contents = image?.cgImage
-        CATransaction.commit()
-    }
-}
-
-private struct RemoteTelemetryLabel: View {
-    @ObservedObject var telemetry: RemoteTelemetry
-    let isHighQualityStill: Bool
-
-    var body: some View {
-        let rttTxt = telemetry.rttMs.map { "\($0)ms" } ?? "—"
-        let fpsTxt = String(format: "%.0ffps", max(0, telemetry.currentFps))
-        let hqTxt = isHighQualityStill ? "·高清" : ""
-        Text("\(rttTxt)·\(fpsTxt)\(hqTxt)")
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(Color(red: 0.576, green: 0.639, blue: 0.706))
-            .fixedSize(horizontal: true, vertical: false)
-    }
-}
-
-private struct RemoteFrameCanvasView: UIViewRepresentable {
-    let surface: RemoteFrameSurface
-    let fallbackImage: UIImage?
-
-    func makeUIView(context: Context) -> CanvasHostView {
-        let v = CanvasHostView()
-        v.backgroundColor = .clear
-        v.isOpaque = false
-        v.contentMode = .scaleAspectFit
-        surface.attach(v.layer)
-        if surface.currentImage == nil, let fallbackImage {
-            surface.setImage(fallbackImage)
-        }
-        return v
-    }
-
-    func updateUIView(_ uiView: CanvasHostView, context: Context) {
-        if surface.currentImage == nil, let fallbackImage {
-            surface.setImage(fallbackImage)
-        }
-    }
-
-    final class CanvasHostView: UIView {
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            layer.contentsGravity = .resizeAspect
-        }
-    }
+    let ticket: String?
+    let stage: String?
+    let agent: String?
+    let alive: Bool?
+    let last_poll: FlexibleJSONString?
+    let demo: Bool?
 }
 
 @MainActor
 final class RemoteClient: NSObject, ObservableObject {
     private static var cachedPendingSaveRecord: TrustedHostRecord?
 
-    let frameSurface = RemoteFrameSurface()
-    let telemetry = RemoteTelemetry()
+    @Published var studioAgent: StudioAgentID = .muse {
+        didSet {
+            if studioAgent != oldValue, case .viewOnly = stage { requestWindowList() }
+        }
+    }
+    @Published private(set) var studioReady = false
+    @Published private(set) var studioStatus: StudioStatusSnapshot?
+    @Published private(set) var output: [StudioAgentID: String] = [:]
+    @Published private(set) var history: [StudioAgentID: [StudioLine]] = [:]
+
+    var effectiveStudioStatus: StudioStatusSnapshot {
+        if case .viewOnly = stage, let status = studioStatus {
+            return status
+        }
+        return .offlineDemo
+    }
+
+    var isStudioDemoMode: Bool {
+        effectiveStudioStatus.isDemo
+    }
+
+    var studioDemoAgentStates: [StudioAgentID: StudioAgentWorkState] {
+        let demo = StudioStatusSnapshot.offlineDemo
+        var result: [StudioAgentID: StudioAgentWorkState] = [:]
+        for id in StudioAgentID.allCases {
+            result[id] = (id == demo.activeAgent) ? .thinking(summary: "演示在岗") : .resting
+        }
+        return result
+    }
+
+    var agentStates: [StudioAgentID: StudioAgentWorkState] {
+        if let status = studioStatus {
+            let active = status.activeAgent ?? (status.isDemo ? .antigravity : nil)
+            let summary = status.isDemo
+                ? "演示在岗"
+                : (status.stage.isEmpty ? "在岗" : status.stage)
+            var result: [StudioAgentID: StudioAgentWorkState] = [:]
+            for id in StudioAgentID.allCases {
+                if id == active {
+                    result[id] = status.isDemo ? .thinking(summary: summary) : .streaming(summary: summary)
+                } else {
+                    result[id] = .resting
+                }
+            }
+            return result
+        }
+        var result: [StudioAgentID: StudioAgentWorkState] = [:]
+        for id in StudioAgentID.allCases where id != .muse {
+            let slot = slots.first { $0.slot == id.rawValue }
+            result[id] = slot?.workState(dispatchStatus[id.rawValue]) ?? .resting
+        }
+        let working = result.values.filter(\.isWorking).count
+        result[.muse] = working > 0 ? .thinking(summary: "跟进 \(working) 项") : .idle
+        return result
+    }
+
+    private func appendLine(_ text: String, slot: String, sent: Bool = false) {
+        guard let id = StudioAgentID(rawValue: slot) else { return }
+        let line = StudioLine(text: text, sent: sent)
+        history[id, default: []].append(line)
+        if history[id, default: []].count > 80 { history[id]?.removeFirst() }
+    }
+
     @Published private(set) var stage: RemoteStage = .disconnected
     @Published private(set) var trustedHost: TrustedHostRecord?
     @Published private(set) var keychainError: String?
     @Published private(set) var pendingSaveRecord: TrustedHostRecord?
     @Published private(set) var diagnostic = RemoteDiagnostic()
-    private(set) var frameImage: UIImage?
-    private var frameCompositorToken: UInt64 = 0
-    @Published private(set) var frameSize: CGSize = .zero
-    private(set) var frameSeq: Int = 0
-    @Published private(set) var hasDecodedFirstFrame = false
     @Published private(set) var needsRepair = false
-    private(set) var rttMs: Int? {
-        get { telemetry.rttMs }
-        set {
-            if telemetry.rttMs != newValue {
-                telemetry.rttMs = newValue
-            }
-        }
-    }
-    private(set) var currentFps: Double {
-        get { telemetry.currentFps }
-        set {
-            if telemetry.currentFps != newValue {
-                telemetry.currentFps = newValue
-            }
-        }
-    }
-    @Published private(set) var isHighQualityStill = false
-    private var lastFpsPublishAt: Date = .distantPast
-    private var lastDecodeMs: Double = 0
+    private var rttMs: Int?
     @Published private(set) var slots: [RemoteAgentSlot] = RemoteAgentSlot.defaults
     @Published private(set) var lockedSlot: String = "full_screen"
     @Published private(set) var lockedManualOnly: Bool = false
@@ -529,20 +426,29 @@ final class RemoteClient: NSObject, ObservableObject {
         set { drafts[lockedSlot] = newValue }
     }
 
+    func draftText(for slot: String) -> String {
+        if let text = drafts[slot], !text.isEmpty { return text }
+        return commandDraft
+    }
+
+    func writeDraftOnly(_ text: String, for slot: String) {
+        commandDraft = text
+        if slot != lockedSlot, StudioAgentID(rawValue: slot) != nil {
+            drafts[slot] = text
+        }
+    }
+
     private enum PasteSource { case draft, phone, computer }
     private var identifiesPastes = false
     private var pendingPaste: (id: String, enter: Bool, slot: String, source: PasteSource, text: String, sourceText: String, digest: String, started: Date)?
     @Published private(set) var transitionBanner: String?
     @Published private(set) var actionFeedback: String?
-    @Published private(set) var slotSnapshots: [String: UIImage] = [:]
-    @Published private(set) var cachedBackgroundFrame: UIImage?
     @Published private(set) var isSilentReconnecting: Bool = false
     @Published private(set) var activeRouteLabel: String = ""
 
     var pendingInitialSlot: String?
     var pendingPullClipboard: Bool = false
 
-    private var frameTimestamps: [Date] = []
     private var bannerTask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -553,8 +459,14 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private var resumePingAt: Date?
     private var windowWaitStartedAt: Date?
     private var resumeTargetSlot: String?
-    private var selectingSlot: String?
-    @Published private(set) var dispatchStatus: [String: SLDispatch.Status] = [:]
+    @Published private var selectingSlot: String?
+    @Published private(set) var dispatchStatus: [String: SLDispatch.Status] = [:] {
+        didSet {
+            for (slot, status) in dispatchStatus where oldValue[slot] != status {
+                appendLine(status.rawValue, slot: slot)
+            }
+        }
+    }
 
     private var dispatches: [SLDispatch] {
         slots.compactMap { slot -> SLDispatch? in
@@ -585,10 +497,6 @@ final class RemoteClient: NSObject, ObservableObject {
     private var heartbeatTask: Task<Void, Never>?
     private var initialBudgetTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
-    private var frameDecodeTask: Task<Void, Never>?
-    private var frameDecodeGeneration: UInt64 = 0
-    private var pendingFrames = RemoteFrameDecodeQueue()
-    private let tileCompositor = RemoteTileCompositor()
     private var autoReconnectAttempts = 0
     private var autoReconnectTask: Task<Void, Never>?
 
@@ -625,7 +533,7 @@ final class RemoteClient: NSObject, ObservableObject {
         autoReconnectTask?.cancel()
         autoReconnectTask = nil
         autoReconnectAttempts = 0
-        clearFrameAndSocket()
+        clearSession()
         drafts.removeAll()
         SLNotifications.clearReviews()
         pendingInitialSlot = nil
@@ -641,7 +549,6 @@ final class RemoteClient: NSObject, ObservableObject {
         guard let rec = pendingSaveRecord ?? trustedHost,
               let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32 else {
             isSilentReconnecting = false
-            cachedBackgroundFrame = nil
             needsRepair = true
             recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑记录无效，请重新配对。")
             return
@@ -649,7 +556,6 @@ final class RemoteClient: NSObject, ObservableObject {
         let candidates = Self.orderedCandidates(for: rec)
         guard let first = candidates.first else {
             isSilentReconnecting = false
-            cachedBackgroundFrame = nil
             needsRepair = true
             recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑地址无效，请检查双地址设置或重新配对。")
             return
@@ -672,7 +578,7 @@ final class RemoteClient: NSObject, ObservableObject {
             fpBytes: fpBytes,
             code: "已配对",
             pairToken: nil,
-            preserveCachedFrame: silentResume
+            preserveStudio: silentResume
         )
     }
 
@@ -684,7 +590,7 @@ final class RemoteClient: NSObject, ObservableObject {
         var newWan: String? = nil
         if !lanClean.isEmpty {
             guard let ep = Self.normalizeEndpointInput(lanClean) else {
-                return "局域网地址无效（可填 IP 如 192.168.1.10 或完整 wss://…:47831/ws）。"
+                return "局域网地址无效（可填电脑的局域网 IP 或完整 wss://…:47831/ws）。"
             }
             newLan = ep
         }
@@ -750,11 +656,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
-        case .inactive:
-            if case .viewOnly = stage, let img = frameImage {
-                cachedBackgroundFrame = img
-                slotSnapshots[lockedSlot] = img
-            }
+        case .inactive: break
         case .background:
             isInBackground = true
             switch stage {
@@ -772,10 +674,7 @@ final class RemoteClient: NSObject, ObservableObject {
             let wasBackground = isInBackground
             isInBackground = false
             endBackgroundKeepAliveTask()
-            guard wasBackground || suspendedInBackground else {
-                cachedBackgroundFrame = nil
-                return
-            }
+            guard wasBackground || suspendedInBackground else { return }
             if suspendedInBackground {
                 suspendedInBackground = false
                 guard pendingSaveRecord != nil || trustedHost != nil, !needsRepair else { return }
@@ -823,8 +722,6 @@ final class RemoteClient: NSObject, ObservableObject {
     private func rememberResumeWindow() {
         let target = pendingInitialSlot ?? selectingSlot ?? lockedSlot
         resumeTargetSlot = target == "full_screen" ? nil : target
-        cachedBackgroundFrame = target == lockedSlot ? frameImage : nil
-        if let frameImage { slotSnapshots[lockedSlot] = frameImage }
     }
 
     private func suspendSocketForBackground() {
@@ -837,7 +734,7 @@ final class RemoteClient: NSObject, ObservableObject {
             pendingPaste = nil
         }
         syncLiveActivity(suspended: true)
-        clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
+        clearSession(endLiveActivity: false, preserveStudio: true)
     }
 
     private var lastActivityUpdate = Date.distantPast
@@ -886,11 +783,6 @@ final class RemoteClient: NSObject, ObservableObject {
             isConnected: true,
             staleAfter: 180
         )
-    }
-
-    func releaseCachedFrames() {
-        slotSnapshots.removeAll()
-        cachedBackgroundFrame = nil
     }
 
     func forgetTrustedHost() {
@@ -948,8 +840,8 @@ final class RemoteClient: NSObject, ObservableObject {
         startConnection(url: endpoint, host: hostName, fpHex: invite.fp, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
     }
 
-    private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?, preserveCachedFrame: Bool = false) {
-        clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: preserveCachedFrame)
+    private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?, preserveStudio: Bool = false) {
+        clearSession(endLiveActivity: false, preserveStudio: preserveStudio)
         connectionGeneration &+= 1
         let gen = connectionGeneration
         expectedHost = host
@@ -1004,8 +896,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 "device_id": devId,
                 "device_name": UIDevice.current.name,
                 "pubkey": pub,
-                "bin_frames": true,
-                "frame_ack": true,
+                "text_only": true,
             ]
         } else {
             clientNonce = Self.randomNonce()
@@ -1014,8 +905,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 "v": 2,
                 "device_id": devId,
                 "client_nonce": clientNonce,
-                "bin_frames": true,
-                "frame_ack": true,
+                "text_only": true,
             ]
         }
 
@@ -1073,11 +963,7 @@ final class RemoteClient: NSObject, ObservableObject {
                     return
                 }
                 guard let self, self.connectionGeneration == gen, self.task === ws else { return }
-                if case .data(let data) = message, data.starts(with: "SLF2".utf8) {
-                    self.enqueueBinaryFrame(data, ws: ws, gen: gen)
-                } else {
-                    self.handleTextOrFrameMessage(message, ws: ws, gen: gen)
-                }
+                self.handleMessage(message, ws: ws, gen: gen)
             }
         }
     }
@@ -1093,7 +979,6 @@ final class RemoteClient: NSObject, ObservableObject {
                 switch self.stage {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
                     let now = Date()
-                    self.refreshFps(at: now)
                     if let paste = self.pendingPaste, now.timeIntervalSince(paste.started) > 12 {
                         self.recordTerminalError(domain: "SLProtocol", code: "paste_timeout", reason: "未收到粘贴回执，请先核对电脑上的内容再重试。")
                         return
@@ -1106,7 +991,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 default:
                     break
                 }
-                if ticks > 0, ticks % 24 == 0, case .viewOnly = self.stage, self.selectingSlot == nil {
+                if ticks > 0, ticks % 8 == 0, case .viewOnly = self.stage, self.selectingSlot == nil {
                     self.requestWindowList()
                 }
                 if ticks % 6 == 0 {
@@ -1131,7 +1016,7 @@ final class RemoteClient: NSObject, ObservableObject {
         if selectingSlot != nil {
             recordTerminalError(domain: "SLProtocol", code: "selection_timeout", reason: "电脑未确认目标窗口，请重新连接。")
         } else {
-            recordTerminalError(domain: "SLDisplay", code: "first_frame_timeout", reason: "未收到目标窗口首帧，请重新连接。")
+            recordTerminalError(domain: "SLProtocol", code: "studio_timeout", reason: "未收到工作室状态，请重新连接。")
         }
         return true
     }
@@ -1147,40 +1032,9 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func handleTextOrFrameMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
-        let rawData: Data?
-        switch message {
-        case .string(let s): rawData = s.data(using: .utf8)
-        case .data(let d): rawData = d
-        @unknown default: rawData = nil
-        }
-        guard let rawData, let pkt = try? JSONDecoder().decode(RemotePacket.self, from: rawData) else { return }
-        if pkt.type == "frame" {
-            guard case .viewOnly = stage,
-                  let sid = pkt.sid, sid == expectedSid,
-                  let expVer = expectedVer, let ver = pkt.ver else { return }
-            if ver != expVer {
-                recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
-                return
-            }
-            guard let seq = pkt.seq, let b64 = pkt.data else { return }
-            let item = QueuedRemoteFrame(ver: ver, seq: seq, payload: .legacyJSON(b64: b64, hqStill: pkt.hq ?? false))
-            if pendingFrames.enqueue(item, minSeq: frameSeq) {
-                startFrameDecodeLoopIfNeeded(ws: ws, gen: gen)
-            }
-            return
-        }
-        handleDecodedPacket(pkt, ws: ws, gen: gen)
-    }
-
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
-        let rawData: Data?
-        switch message {
-        case .string(let s): rawData = s.data(using: .utf8)
-        case .data(let d): rawData = d
-        @unknown default: rawData = nil
-        }
-        guard let rawData, let pkt = try? JSONDecoder().decode(RemotePacket.self, from: rawData) else { return }
+        guard case .string(let text) = message,
+              let pkt = try? JSONDecoder().decode(RemotePacket.self, from: Data(text.utf8)) else { return }
         handleDecodedPacket(pkt, ws: ws, gen: gen)
     }
 
@@ -1210,9 +1064,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 if resuming, let target = pendingInitialSlot, target != lockedSlot {
                     selectSlot(target)
                 }
-                if resuming || cachedBackgroundFrame != nil {
-                    cachedBackgroundFrame = nil
-                }
+                if resuming { requestWindowList() }
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
                     rttMs = max(1, Int(nowMs - sentTs))
@@ -1284,7 +1136,7 @@ final class RemoteClient: NSObject, ObservableObject {
             expectedVer = ver
             let host = pkt.host ?? expectedHost
             let code = pkt.code ?? activeCode
-            hasDecodedFirstFrame = false
+            studioReady = false
 
             let nowTs = Date().timeIntervalSince1970
             let previous = isPairingFlow ? nil : (pendingSaveRecord ?? trustedHost)
@@ -1314,9 +1166,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 let dstate = pkt.desktop_state ?? "locked"
                 let label = dstate == "awaiting_login" ? "已连接 · 等待 Windows 登录" : "已连接 · 电脑已锁定"
                 isSilentReconnecting = false
-                cachedBackgroundFrame = nil
-                resetFrame()
-                slotSnapshots.removeAll()
+                output.removeAll()
+                history.removeAll()
                 controlEnabled = false
                 clipboardPayload = nil
                 diagnostic.stage = label
@@ -1326,7 +1177,11 @@ final class RemoteClient: NSObject, ObservableObject {
                 LiveActivityManager.shared.update(hostName: host, phase: phase, connectionState: label, taskProgress: 1.0, statusDetail: "零抓帧", isConnected: true, staleAfter: 300)
                 UIAccessibility.post(notification: .announcement, argument: label)
             } else {
-                diagnostic.stage = "等待首帧"
+                guard pkt.text_only == true else {
+                    recordTerminalError(domain: "SLProtocol", code: "studio_required", reason: "请先更新电脑伴随端以支持纯文字工作室。")
+                    return
+                }
+                diagnostic.stage = "同步工作室"
                 windowWaitStartedAt = Date()
                 controlEnabled = pkt.control_enabled ?? false
                 updateWindow(slot: pkt.locked_slot ?? "full_screen", manualOnly: pkt.manual_only)
@@ -1334,40 +1189,72 @@ final class RemoteClient: NSObject, ObservableObject {
                 requestWindowList()
                 if let targetSlot = pendingInitialSlot, targetSlot != lockedSlot {
                     resumeTargetSlot = targetSlot
-                    selectSlot(targetSlot, narrow: true)
+                    selectSlot(targetSlot)
                 }
             }
 
+        case "studio_status":
+            markValidProtocolResponse(ws, gen: gen)
+            let isDemo = pkt.demo == true
+            let rawAgent = pkt.agent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let parsedAgent = StudioStatusSnapshot.parseAgentID(rawAgent)
+            let ticket = pkt.ticket?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let stageText = pkt.stage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            studioStatus = StudioStatusSnapshot(
+                ticket: ticket.isEmpty ? (isDemo ? "DEMO-STUDIO" : "待命") : ticket,
+                stage: stageText.isEmpty ? (isDemo ? "离线演示态" : "待命") : stageText,
+                activeAgent: parsedAgent ?? (isDemo ? .antigravity : nil),
+                rawAgent: rawAgent,
+                alive: pkt.alive ?? false,
+                lastPoll: pkt.last_poll?.value ?? (isDemo ? "演示态" : ""),
+                isDemo: isDemo,
+                ts: pkt.ts
+            )
+
         case "window_list":
             markValidProtocolResponse(ws, gen: gen)
+            guard pkt.ok != false, let list = pkt.slots else {
+                showActionFeedback("暂时无法获取电脑状态")
+                return
+            }
             let previousRows = dispatches
             let previousControl = controlEnabled
-            if let list = pkt.slots {
-                let updated = list.map {
-                    RemoteAgentSlot(
-                        slot: $0.slot,
-                        name: $0.name,
-                        online: $0.online,
-                        manualOnly: $0.slot == "gemini" || $0.manual_only == true,
-                        activeOutput: $0.active_output ?? false,
-                        collapseWhenOffline: $0.collapse_when_offline ?? false
-                    )
+            let updated = list.compactMap { row -> RemoteAgentSlot? in
+                guard let id = StudioAgentID(rawValue: row.slot), id != .muse, row.manual_only != true else { return nil }
+                let previous = slots.first { $0.slot == row.slot }
+                let active = row.online && (row.active_output == true || row.state == "streaming" || row.state == "overworked")
+                if previous?.online != row.online {
+                    appendLine(row.online ? "已上线" : "已离线", slot: row.slot)
+                } else if active && previous?.activeOutput != true {
+                    appendLine("窗口文字更新中", slot: row.slot)
                 }
-                if slots != updated { slots = updated }
-                for slot in slots where slot.activeOutput && slot.online {
-                    switch dispatchStatus[slot.slot] {
-                    case .review, .submitted, .pasted: dispatchStatus[slot.slot] = .running
-                    default: break
-                    }
+                if !row.online {
+                    if output[id] != nil { output[id] = nil }
+                } else if let text = row.text, output[id] != text {
+                    output[id] = text
                 }
-                let validKeys = Set(switchableSlotSequence() + [lockedSlot, "full_screen"])
-                if !slotSnapshots.keys.allSatisfy(validKeys.contains) {
-                    slotSnapshots = slotSnapshots.filter { validKeys.contains($0.key) }
+                return RemoteAgentSlot(slot: row.slot, name: row.name, online: row.online, manualOnly: false,
+                                       activeOutput: active, collapseWhenOffline: row.collapse_when_offline ?? false,
+                                       state: row.state)
+            }
+            if slots != updated { slots = updated }
+            for slot in slots where slot.activeOutput {
+                switch dispatchStatus[slot.slot] {
+                case .review, .submitted: dispatchStatus[slot.slot] = .running
+                default: break
                 }
             }
             if let ce = pkt.control_enabled, ce != controlEnabled { controlEnabled = ce }
             updateWindowStatus(pkt)
-            if hasDecodedFirstFrame, previousRows != dispatches || previousControl != controlEnabled || Date().timeIntervalSince(lastActivityUpdate) > 90 {
+            if !studioReady, case .viewOnly = stage {
+                studioReady = true
+                autoReconnectAttempts = 0
+                isSilentReconnecting = false
+                diagnostic.stage = "工作室已连接"
+                diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
+                finishSelection()
+                syncLiveActivity()
+            } else if studioReady, previousRows != dispatches || previousControl != controlEnabled || Date().timeIntervalSince(lastActivityUpdate) > 90 {
                 syncLiveActivity()
             }
 
@@ -1385,20 +1272,17 @@ final class RemoteClient: NSObject, ObservableObject {
                     recordTerminalError(domain: "SLProtocol", code: "invalid_selection", reason: "无法确认目标窗口，请重新连接。")
                     return
                 }
-                windowWaitStartedAt = Date()
                 expectedVer = ver
-                // The companion keeps its ACK window across display versions.
-                if let discardedSeq = invalidatePendingFrames() {
-                    sendFrameAck(seq: discardedSeq)
-                }
                 let prevName = slotDisplayName(lockedSlot)
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
                 showIslandDroplet("\(prevName) → \(newName)")
                 if let queued = pendingInitialSlot, queued != lockedSlot {
-                    selectSlot(queued, narrow: true)
+                    selectSlot(queued)
+                } else {
+                    finishSelection()
                 }
-            } else if !hasDecodedFirstFrame || pkt.slot == nil {
+            } else if pkt.slot == nil {
                 recordTerminalError(domain: "SLProtocol", code: "select_failed", reason: Self.mapReason(pkt.reason ?? "select_failed"))
             } else {
                 windowWaitStartedAt = nil
@@ -1412,7 +1296,7 @@ final class RemoteClient: NSObject, ObservableObject {
             if let ce = pkt.control_enabled { controlEnabled = ce }
             showActionFeedback(controlEnabled ? "电脑端已开启受控模式" : "电脑端已切回只读模式")
             updateWindowStatus(pkt)
-            if hasDecodedFirstFrame { syncLiveActivity() }
+            if studioReady { syncLiveActivity() }
 
         case "clipboard_sync":
             markValidProtocolResponse(ws, gen: gen)
@@ -1438,6 +1322,7 @@ final class RemoteClient: NSObject, ObservableObject {
             defer { syncLiveActivity() }
             markValidProtocolResponse(ws, gen: gen)
             if pkt.ok == true {
+                if paste.source == .draft { appendLine(paste.text, slot: paste.slot, sent: true) }
                 if paste.enter && pkt.auto_enter_applied != true {
                     dispatchStatus[paste.slot] = .uncertain
                     showActionFeedback("已粘贴，未回车。已保留草稿，请核对电脑，勿重复粘贴。")
@@ -1481,20 +1366,6 @@ final class RemoteClient: NSObject, ObservableObject {
                 requestWindowList()
             }
 
-        case "frame":
-            guard case .viewOnly = stage,
-                  let sid = pkt.sid, sid == expectedSid,
-                  let expVer = expectedVer, let ver = pkt.ver else { return }
-            if ver != expVer {
-                recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
-                return
-            }
-            guard let seq = pkt.seq, seq > frameSeq else { return }
-            guard let b64 = pkt.data, let imgData = Data(base64Encoded: b64),
-                  let image = UIImage(data: imgData),
-                  let decoded = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return }
-            applyDecodedFrame(image: decoded, fullSize: image.size, hqStill: pkt.hq ?? false, seq: seq, ws: ws, gen: gen)
-
         case "stopped":
             guard let reason = pkt.reason, !reason.isEmpty else { return }
             if reason == "revoked" { needsRepair = true }
@@ -1514,247 +1385,14 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    @discardableResult
-    private func invalidatePendingFrames() -> Int? {
-        let receivedSeq = pendingFrames.highestQueuedSeq
-        frameDecodeGeneration &+= 1
-        frameDecodeTask?.cancel()
-        frameDecodeTask = nil
-        pendingFrames.removeAll()
-        return receivedSeq > frameSeq ? receivedSeq : nil
-    }
-
-    private func enqueueBinaryFrame(_ data: Data, ws: URLSessionWebSocketTask, gen: UInt64) {
-        guard case .viewOnly = stage, data.count >= 28 else { return }
-        func u16(_ off: Int) -> Int { (Int(data[off]) << 8) | Int(data[off + 1]) }
-        func u32(_ off: Int) -> Int { (Int(data[off]) << 24) | (Int(data[off + 1]) << 16) | (Int(data[off + 2]) << 8) | Int(data[off + 3]) }
-
-        let flags = data[4]
-        let ver = u16(5)
-        let seq = u32(7)
-        let fullW = u16(11)
-        let fullH = u16(13)
-        let x = u16(15)
-        let y = u16(17)
-        let tw = u16(19)
-        let th = u16(21)
-        let sidLen = Int(data[23])
-        guard data.count > 24 + sidLen else { return }
-        let sidData = data.subdata(in: 24..<(24 + sidLen))
-        guard let sid = String(data: sidData, encoding: .utf8), sid == expectedSid else { return }
-        guard let expVer = expectedVer else { return }
-        if ver != expVer {
-            recordTerminalError(domain: "SLDisplay", code: "ver_changed", reason: "电脑显示区域已变化，请重连。")
-            return
+    private func finishSelection() {
+        guard studioReady, selectingSlot == nil else { return }
+        windowWaitStartedAt = nil
+        pendingInitialSlot = nil
+        if pendingPullClipboard {
+            pendingPullClipboard = false
+            pullClipboardFromComputer()
         }
-        let fullSize = CGSize(width: fullW, height: fullH)
-        let rect = flags & 1 == 0 ? CGRect(x: x, y: y, width: tw, height: th) : nil
-        let payloadStart = 24 + sidLen
-        let item = QueuedRemoteFrame(
-            ver: ver,
-            seq: seq,
-            payload: .binary(data: data, payloadStart: payloadStart, fullSize: fullSize, rect: rect, hqStill: flags & 2 != 0)
-        )
-        if pendingFrames.enqueue(item, minSeq: frameSeq) {
-            startFrameDecodeLoopIfNeeded(ws: ws, gen: gen)
-        }
-    }
-
-    private func startFrameDecodeLoopIfNeeded(ws: URLSessionWebSocketTask, gen: UInt64) {
-        guard frameDecodeTask == nil, !pendingFrames.isEmpty else { return }
-        let decodeGen = frameDecodeGeneration
-        let compositor = tileCompositor
-        frameDecodeTask = Task { [weak self] in
-            defer {
-                if let self, self.frameDecodeGeneration == decodeGen {
-                    self.frameDecodeTask = nil
-                    if self.connectionGeneration == gen, self.task === ws, !self.pendingFrames.isEmpty {
-                        self.startFrameDecodeLoopIfNeeded(ws: ws, gen: gen)
-                    }
-                }
-            }
-            while !Task.isCancelled {
-                guard let self,
-                      self.connectionGeneration == gen,
-                      self.task === ws,
-                      self.frameDecodeGeneration == decodeGen else { return }
-                guard let item = self.pendingFrames.popNext() else { return }
-                guard self.expectedVer == item.ver, item.seq > self.frameSeq else { continue }
-                let base = self.frameImage
-                let baseToken = self.frameCompositorToken
-                let lockedSlot = self.lockedSlot
-                let currentHQStill = self.isHighQualityStill
-
-                let decoded: (image: UIImage, fullSize: CGSize, hqStill: Bool, token: UInt64, decodeMs: Double)? = await Task.detached(priority: .userInitiated) {
-                    let t0 = CFAbsoluteTimeGetCurrent()
-                    switch item.payload {
-                    case .binary(let data, let payloadStart, let fullSize, let rect, let hqStill):
-                        let upgradeStill = lockedSlot == "full_screen" && currentHQStill && hqStill
-                        let slice = data[payloadStart..<data.count]
-                        guard let result = Self.renderFrameWithCompositor(
-                            slice,
-                            size: fullSize,
-                            rect: rect,
-                            base: base,
-                            upgradeStill: upgradeStill,
-                            compositor: compositor,
-                            baseToken: baseToken
-                        ) else { return nil }
-                        let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-                        return (result.image, fullSize, hqStill, result.token, dtMs)
-                    case .legacyJSON(let b64, let hqStill):
-                        guard let imgData = Data(base64Encoded: b64),
-                              let image = UIImage(data: imgData),
-                              let rendered = Self.renderFrame(imgData, size: image.size, rect: nil, base: nil) else { return nil }
-                        compositor.markFullFrame()
-                        let dtMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-                        return (rendered, image.size, hqStill, 0, dtMs)
-                    }
-                }.value
-
-                guard self.connectionGeneration == gen,
-                      self.task === ws,
-                      self.frameDecodeGeneration == decodeGen,
-                      self.expectedVer == item.ver else { return }
-                guard let decoded else {
-                    if case .binary = item.payload {
-                        self.recordTerminalError(domain: "SLDisplay", code: "invalid_frame", reason: "画面尺寸或增量帧无效，请重连。")
-                        return
-                    }
-                    continue
-                }
-                self.lastDecodeMs = decoded.decodeMs
-                self.applyDecodedFrame(
-                    image: decoded.image,
-                    fullSize: decoded.fullSize,
-                    hqStill: decoded.hqStill,
-                    seq: item.seq,
-                    ws: ws,
-                    gen: gen,
-                    compositorToken: decoded.token
-                )
-            }
-        }
-    }
-
-    nonisolated private static func renderFrame(_ bytes: Data, size: CGSize, rect: CGRect?, base: UIImage?, upgradeStill: Bool = false) -> UIImage? {
-        renderFrameWithCompositor(bytes, size: size, rect: rect, base: base, upgradeStill: upgradeStill, compositor: nil, baseToken: 0)?.image
-    }
-
-    nonisolated private static func renderFrameWithCompositor(
-        _ bytes: Data,
-        size: CGSize,
-        rect: CGRect?,
-        base: UIImage?,
-        upgradeStill: Bool = false,
-        compositor: RemoteTileCompositor?,
-        baseToken: UInt64
-    ) -> (image: UIImage, token: UInt64, reusedCanvas: Bool)? {
-        guard size.width > 0, size.height > 0, size.width <= 8192, size.height <= 8192,
-              size.width * size.height <= 16_777_216 else { return nil }
-        let bounds = CGRect(origin: .zero, size: size)
-        if let rect {
-            guard let base, !rect.isEmpty, bounds.contains(rect) else { return nil }
-            if base.size != size {
-                // SLF2 follows a downscaled still with native tiles. The shorter edge rounds to a whole pixel.
-                let scale = max(base.size.width, base.size.height) / max(size.width, size.height)
-                guard upgradeStill, scale < 1,
-                      abs(size.width * scale - base.size.width) <= 0.5,
-                      abs(size.height * scale - base.size.height) <= 0.5 else { return nil }
-            }
-        }
-        let expected = rect?.size ?? size
-        let srcOpts = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(bytes as CFData, srcOpts),
-              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = info[kCGImagePropertyPixelWidth] as? Int, width == Int(expected.width),
-              let height = info[kCGImagePropertyPixelHeight] as? Int, height == Int(expected.height),
-              let decoded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-        else { return nil }
-        guard let rect, let base else {
-            compositor?.markFullFrame()
-            return (UIImage(cgImage: decoded), 0, false)
-        }
-        let activeCompositor = compositor ?? RemoteTileCompositor()
-        return activeCompositor.composite(tile: decoded, rect: rect, fullSize: size, base: base, baseToken: baseToken)
-    }
-
-    private func applyDecodedFrame(
-        image: UIImage,
-        fullSize: CGSize,
-        hqStill: Bool,
-        seq: Int,
-        ws: URLSessionWebSocketTask,
-        gen: UInt64,
-        compositorToken: UInt64 = 0
-    ) {
-        markValidProtocolResponse(ws, gen: gen)
-        // A new socket can stream the desktop before acknowledging the requested window.
-        if let target = pendingInitialSlot, target != lockedSlot || selectingSlot != nil {
-            sendFrameAck(seq: seq)
-            return
-        }
-        frameImage = image
-        frameCompositorToken = compositorToken
-        frameSurface.setImage(image)
-        frameSeq = seq
-        sendFrameAck(seq: seq)
-        if frameSize != fullSize { frameSize = fullSize }
-        if isHighQualityStill != hqStill { isHighQualityStill = hqStill }
-
-        let now = Date()
-        frameTimestamps.append(now)
-        refreshFps(at: now)
-
-        if !hasDecodedFirstFrame {
-            hasDecodedFirstFrame = true
-            autoReconnectAttempts = 0
-            if selectingSlot == nil { windowWaitStartedAt = nil }
-            pendingInitialSlot = nil
-            if pendingPullClipboard {
-                pendingPullClipboard = false
-                pullClipboardFromComputer()
-            }
-            if isSilentReconnecting { showIslandDroplet("已恢复 · \(slotDisplayName(lockedSlot))") }
-            isSilentReconnecting = false
-            cachedBackgroundFrame = nil
-            let state = isInputReady ? "可控操作" : "只读查看中"
-            diagnostic.stage = "已连接（\(state)）"
-            diagnostic.elapsedMs = Int(now.timeIntervalSince(connectStartedAt) * 1000)
-            UIAccessibility.post(notification: .announcement, argument: diagnostic.stage)
-            syncLiveActivity()
-        }
-    }
-
-    private func refreshFps(at now: Date) {
-        frameTimestamps.removeAll { now.timeIntervalSince($0) > 2.0 }
-        guard let latest = frameTimestamps.last else {
-            if currentFps != 0 { currentFps = 0 }
-            lastFpsPublishAt = now
-            return
-        }
-        if now.timeIntervalSince(latest) > 1.5 {
-            if currentFps != 0 { currentFps = 0 }
-            lastFpsPublishAt = now
-            return
-        }
-        if frameTimestamps.count >= 2, let first = frameTimestamps.first {
-            let span = max(0.25, now.timeIntervalSince(first))
-            let fps = Double(frameTimestamps.count - 1) / span
-            if currentFps == 0 || now.timeIntervalSince(lastFpsPublishAt) >= 0.25 {
-                if abs(fps - currentFps) >= 0.4 || currentFps == 0 {
-                    currentFps = fps
-                }
-                lastFpsPublishAt = now
-            }
-        }
-    }
-
-    private func sendFrameAck(seq: Int) {
-        var ack: [String: Any] = ["type": "frame_ack", "seq": seq]
-        if let rttMs { ack["rtt_ms"] = rttMs }
-        if lastDecodeMs > 0 { ack["decode_ms"] = round(lastDecodeMs * 10) / 10 }
-        sendJSON(ack)
     }
 
     private func recordTerminalError(domain: String, code: String, reason: String) {
@@ -1776,7 +1414,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 fpBytes: fpBytes,
                 code: activeCode,
                 pairToken: nil,
-                preserveCachedFrame: isSilentReconnecting
+                preserveStudio: isSilentReconnecting
             )
             return
         }
@@ -1790,7 +1428,7 @@ final class RemoteClient: NSObject, ObservableObject {
             let attempt = autoReconnectAttempts
             rememberResumeWindow()
             isSilentReconnecting = true
-            clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
+            clearSession(endLiveActivity: false, preserveStudio: true)
             pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot
             showIslandDroplet("网络波动，自动重连中（\(attempt)/2）")
             autoReconnectTask?.cancel()
@@ -1809,7 +1447,6 @@ final class RemoteClient: NSObject, ObservableObject {
         hasTerminalError = true
         pendingFallbackEndpoints.removeAll()
         isSilentReconnecting = false
-        cachedBackgroundFrame = nil
         diagnostic.errorDomain = domain
         diagnostic.errorCode = code
         diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
@@ -1817,9 +1454,9 @@ final class RemoteClient: NSObject, ObservableObject {
             ? "连接中途断开（-1005），自动重连未恢复，请点重试或确认电脑伴随服务在线。"
             : reason
         let canRetrySameHost = trustedHost != nil && !needsRepair
-        if canRetrySameHost, hasDecodedFirstFrame { rememberResumeWindow() }
+        if canRetrySameHost, studioReady { rememberResumeWindow() }
         if canRetrySameHost { pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot }
-        clearFrameAndSocket(endLiveActivity: !canRetrySameHost)
+        clearSession(endLiveActivity: !canRetrySameHost)
         if canRetrySameHost {
             let host = expectedHost.isEmpty ? (trustedHost?.host ?? "Windows 电脑") : expectedHost
             LiveActivityManager.shared.update(hostName: host, phase: .connecting, connectionState: "连接中断，可重试", taskProgress: 0.2, statusDetail: "点击重试连接", slotId: pendingInitialSlot ?? "full_screen", retry: true, isConnected: false, staleAfter: 300)
@@ -1843,7 +1480,7 @@ final class RemoteClient: NSObject, ObservableObject {
         if let ws = task {
             ws.send(.string("{\"type\":\"stop\"}")) { _ in }
         }
-        clearFrameAndSocket()
+        clearSession()
         hasTerminalError = false
         if case .disconnected = nextStage {
             diagnostic = RemoteDiagnostic()
@@ -1859,21 +1496,8 @@ final class RemoteClient: NSObject, ObservableObject {
         return slots.first(where: { $0.slot == slot })?.name ?? slot
     }
 
-    func switchableSlotSequence() -> [String] {
-        let online = slots.filter { $0.online }.map(\.slot)
-        return (online.isEmpty ? slots.filter { !$0.collapseWhenOffline }.map(\.slot) : online) + ["full_screen"]
-    }
-
-    func adjacentSlot(direction: Int) -> String? {
-        let seq = switchableSlotSequence()
-        guard seq.count > 1 else { return nil }
-        guard let idx = seq.firstIndex(of: lockedSlot) else { return seq.first }
-        let next = (idx + direction + seq.count) % seq.count
-        return seq[next]
-    }
-
     func requestWindowList() {
-        sendJSON(["type": "window_list_req"])
+        sendJSON(["type": "window_list_req", "text_slot": studioAgent.rawValue])
     }
 
     private func updateWindowStatus(_ packet: RemotePacket) {
@@ -1888,7 +1512,6 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func updateWindow(slot: String, manualOnly: Bool?) {
         if slot != lockedSlot {
-            resetFrame()
             lockedSlot = slot
             lockedManualOnly = false
         }
@@ -1896,50 +1519,30 @@ final class RemoteClient: NSObject, ObservableObject {
         if manual != lockedManualOnly { lockedManualOnly = manual }
     }
 
-    func selectSlot(_ slot: String, narrow: Bool = true) {
+    func selectSlot(_ slot: String) {
+        guard let id = StudioAgentID(rawValue: slot), id != .muse else { return }
         guard case .viewOnly = stage, slot != lockedSlot, selectingSlot == nil,
-              hasDecodedFirstFrame || slot == pendingInitialSlot, !isInBackground, resumePingAt == nil else { return }
+              studioReady || slot == pendingInitialSlot, !isInBackground, resumePingAt == nil else { return }
         selectingSlot = slot
         windowWaitStartedAt = Date()
-        if let img = frameImage {
-            slotSnapshots[lockedSlot] = img
-        }
-        sendJSON([
-            "type": "select_window",
-            "slot": slot,
-            "narrow": narrow,
-        ])
-    }
-
-    func sendPointer(action: String, nx: CGFloat = 0.5, ny: CGFloat = 0.5, deltaY: Int = 0, key: String = "") {
-        guard let ver = inputVersion() else { return }
-        if lockedManualOnly && action == "key" && key == "enter" {
-            showActionFeedback(Self.mapReason("manual_only_no_enter"))
-            return
-        }
-        var body: [String: Any] = [
-            "type": "pointer_event",
-            "ver": ver,
-            "action": action,
-            "nx": Double(max(0, min(1, nx))),
-            "ny": Double(max(0, min(1, ny))),
-        ]
-        if deltaY != 0 { body["delta_y"] = deltaY }
-        if !key.isEmpty { body["key"] = key }
-        sendJSON(body)
+        sendJSON(["type": "select_window", "slot": slot, "narrow": false])
     }
 
     func applyDeepLink(slot: String?, pullClipboard: Bool) {
         let clean = slot?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let target = (clean?.isEmpty == false) ? clean : nil
+        if let target, target != "full_screen" {
+            guard let id = StudioAgentID(rawValue: target), id != .muse else { return }
+            studioAgent = id
+        }
         if case .viewOnly = stage {
-            if let target, target != lockedSlot || selectingSlot != nil {
+            if let target, target != "full_screen", target != lockedSlot || selectingSlot != nil {
                 pendingPullClipboard = pullClipboard
                 pendingInitialSlot = target
                 resumeTargetSlot = target == "full_screen" ? nil : target
                 selectSlot(target)
             } else if pullClipboard {
-                if selectingSlot == nil, hasDecodedFirstFrame, !isInBackground, resumePingAt == nil {
+                if selectingSlot == nil, studioReady, !isInBackground, resumePingAt == nil {
                     pullClipboardFromComputer()
                 } else {
                     pendingPullClipboard = true
@@ -1947,7 +1550,7 @@ final class RemoteClient: NSObject, ObservableObject {
             }
             return
         }
-        pendingInitialSlot = target
+        pendingInitialSlot = target == "full_screen" ? nil : target
         if let target {
             resumeTargetSlot = target == "full_screen" ? nil : target
         }
@@ -1960,9 +1563,9 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func pullClipboardFromComputer() {
-        guard case .viewOnly = stage, hasDecodedFirstFrame, selectingSlot == nil,
+        guard case .viewOnly = stage, studioReady, selectingSlot == nil,
               !isInBackground, resumePingAt == nil else {
-            showActionFeedback("请等待目标窗口画面就绪")
+            showActionFeedback("请等待工作室连接就绪")
             return
         }
         sendJSON(["type": "clipboard_pull"])
@@ -1975,7 +1578,7 @@ final class RemoteClient: NSObject, ObservableObject {
     var isSelectingWindow: Bool { selectingSlot != nil }
     var isResumingProbe: Bool { resumePingAt != nil }
     var isViewReady: Bool {
-        guard case .viewOnly = stage, !isInBackground, resumePingAt == nil, selectingSlot == nil, hasDecodedFirstFrame else {
+        guard case .viewOnly = stage, !isInBackground, resumePingAt == nil, selectingSlot == nil, studioReady else {
             return false
         }
         return true
@@ -1990,7 +1593,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func inputVersion() -> Int? {
         guard isViewReady else {
-            showActionFeedback("请等待目标窗口画面就绪")
+            showActionFeedback("请等待工作室连接就绪")
             return nil
         }
         guard controlEnabled else {
@@ -2037,7 +1640,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func sendInstruction(_ text: String, source: PasteSource, autoEnter: Bool, sourceText: String? = nil) {
-        guard !text.isEmpty, let ver = inputVersion() else { return }
+        guard !lockedManualOnly, !text.isEmpty, let ver = inputVersion() else { return }
         guard dispatchStatus[lockedSlot] != .uncertain else {
             showActionFeedback("请先核对电脑上的输入，再决定是否重发。")
             return
@@ -2099,6 +1702,24 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    func notifyUser(_ text: String) {
+        showActionFeedback(text)
+    }
+
+    func requestStageOrientation(landscape: Bool) {
+        let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let windowScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
+            showActionFeedback("当前窗口不支持手动旋转")
+            return
+        }
+        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] error in
+            Task { @MainActor in
+                self?.showActionFeedback("未能切换方向：\(error.localizedDescription)")
+            }
+        }
+    }
+
     private func showActionFeedback(_ text: String) {
         feedbackTask?.cancel()
         actionFeedback = text
@@ -2109,7 +1730,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
-    private func clearFrameAndSocket(endLiveActivity: Bool = true, preserveCachedFrame: Bool = false) {
+    private func clearSession(endLiveActivity: Bool = true, preserveStudio: Bool = false) {
         if endLiveActivity {
             LiveActivityManager.shared.endAll()
         }
@@ -2128,21 +1749,22 @@ final class RemoteClient: NSObject, ObservableObject {
         task = nil
         session?.invalidateAndCancel()
         session = nil
-        resetFrame()
+        studioReady = false
         rttMs = nil
         selectingSlot = nil
         if let paste = pendingPaste { dispatchStatus[paste.slot] = .uncertain }
         pendingPaste = nil
         resumePingAt = nil
         windowWaitStartedAt = nil
-        if !preserveCachedFrame {
+        if !preserveStudio {
             inputPaused = false
             slots = RemoteAgentSlot.defaults
-            cachedBackgroundFrame = nil
             lockedSlot = "full_screen"
             lockedManualOnly = false
             if endLiveActivity { dispatchStatus.removeAll() }
-            slotSnapshots.removeAll()
+            output.removeAll()
+            history.removeAll()
+            studioStatus = nil
         }
         controlEnabled = false
         clipboardPayload = nil
@@ -2150,22 +1772,6 @@ final class RemoteClient: NSObject, ObservableObject {
         actionFeedback = nil
         expectedSid = nil
         expectedVer = nil
-    }
-
-    private func resetFrame() {
-        invalidatePendingFrames()
-        tileCompositor.reset()
-        frameImage = nil
-        frameCompositorToken = 0
-        frameSurface.setImage(nil)
-        frameSize = .zero
-        frameSeq = 0
-        currentFps = 0
-        lastFpsPublishAt = .distantPast
-        lastDecodeMs = 0
-        isHighQualityStill = false
-        frameTimestamps.removeAll()
-        hasDecodedFirstFrame = false
     }
 
     private static func randomNonce() -> String {
@@ -2237,13 +1843,13 @@ final class RemoteClient: NSObject, ObservableObject {
 #if DEBUG && targetEnvironment(simulator)
 extension RemoteClient {
     static func checkRemoteProtocol() {
-        let lan = "wss://192.168.1.10:47831/ws"
+        let lan = "wss://192.0.2.10:47831/ws"
         let wan = "wss://edge.example.com:47831/ws"
-        let primary = "wss://100.64.1.2:47831/ws"
-        precondition(normalizeEndpointInput(" 192.168.1.10 ") == lan)
+        let primary = "wss://198.51.100.2:47831/ws"
+        precondition(normalizeEndpointInput(" 192.0.2.10 ") == lan)
         precondition(normalizeEndpointInput("wss://edge.example.com/ws") == wan)
         for bad in ["127.0.0.1", "127.1", "0.0.0.0", "224.1.2.3", "bad..example", "user@edge.example.com",
-                    "wss://edge.example.com:443/ws", wan + "?token=x", wan + "#fragment", wan + "/ws"] {
+                    "wss://edge.example.com:443/ws", wan + "?test=1", wan + "#fragment", wan + "/ws"] {
             precondition(normalizeEndpointInput(bad) == nil, bad)
         }
         var host = TrustedHostRecord(host: "test", ep: primary, lanEp: lan, wanEp: wan, fp: "", pairedAt: 1)
@@ -2266,22 +1872,12 @@ extension RemoteClient {
         precondition(orderedCandidates(for: migratedHost, preferDirect: false).first?.url.absoluteString == defaultRelayEndpoint)
         host.lanEp = primary
         precondition(orderedCandidates(for: host, preferDirect: true).map { $0.url.absoluteString } == [primary, wan])
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let size = CGSize(width: 8, height: 8)
-        let base = UIGraphicsImageRenderer(size: size, format: format).image { _ in }
-        let tile = CGRect(x: 4, y: 4, width: 4, height: 4)
-        let bytes = UIGraphicsImageRenderer(size: tile.size, format: format).jpegData(withCompressionQuality: 1) { _ in }
-        precondition(renderFrame(bytes, size: tile.size, rect: nil, base: nil)?.size == tile.size)
-        precondition(renderFrame(bytes, size: size, rect: tile, base: base)?.size == size)
-        let preview = UIGraphicsImageRenderer(size: tile.size, format: format).image { _ in }
-        precondition(renderFrame(bytes, size: size, rect: tile, base: preview, upgradeStill: true)?.size == size)
-        precondition(renderFrame(bytes, size: size, rect: tile, base: preview) == nil)
-        precondition(renderFrame(bytes, size: CGSize(width: 12, height: 8), rect: tile, base: preview, upgradeStill: true) == nil)
-        precondition(renderFrame(bytes, size: size, rect: tile, base: nil) == nil)
-        precondition(renderFrame(bytes, size: size, rect: tile.offsetBy(dx: 1, dy: 0), base: base) == nil)
-        precondition(renderFrame(bytes, size: size, rect: nil, base: nil) == nil)
-        precondition(renderFrame(bytes, size: CGSize(width: 65535, height: 65535), rect: nil, base: nil) == nil)
+        for skin in StudioCharacterSkin.defaultSkins.values {
+            for pose in ["idle", "walk_l", "walk_r", skin.actionFrameSuffix, "messy"] {
+                precondition(UIImage(named: "\(skin.skinID)_\(pose)") != nil)
+            }
+        }
+        precondition(UIImage(named: "studio_bg") != nil)
         let client = RemoteClient()
         let ws = URLSession.shared.webSocketTask(with: URL(string: primary)!)
         client.stage = .connecting(host: "test")
@@ -2293,7 +1889,7 @@ extension RemoteClient {
         client.stage = .viewOnly(host: "test", code: "")
         client.expectedVer = 7
         client.controlEnabled = true
-        client.hasDecodedFirstFrame = true
+        client.studioReady = true
         precondition(client.inputVersion() == 7)
         client.hasReceivedServerResponse = true
         client.resumePingAt = Date(timeIntervalSince1970: 2)
@@ -2348,33 +1944,19 @@ extension RemoteClient {
         client.sendDraft()
         let last = client.pendingPaste!
         let pasted = receipt(last.id, last.digest, entered: true)
-        client.frameImage = base
         client.selectSlot("gemini")
+        precondition(client.selectingSlot == nil)
+        client.selectSlot("codex")
         client.rememberResumeWindow()
-        precondition(client.resumeTargetSlot == "gemini" && client.cachedBackgroundFrame == nil)
-        client.selectingSlot = nil
-        client.resetFrame()
-        client.pendingInitialSlot = "gemini"
-        client.selectSlot("gemini")
-        client.applyDecodedFrame(image: base, fullSize: size, hqStill: false, seq: 1, ws: ws, gen: 0)
-        precondition(client.frameImage == nil && !client.hasDecodedFirstFrame)
-        client.handleMessage(.string(#"{"type":"window_selected","slot":"codex","ok":true,"ver":8}"#), ws: ws, gen: 0)
-        precondition(client.selectingSlot == "gemini" && client.inputVersion() == nil)
-        client.handleMessage(.string(#"{"type":"window_selected","slot":"gemini","ok":true,"ver":9,"manual_only":false}"#), ws: ws, gen: 0)
-        precondition(client.lockedManualOnly && !client.hasDecodedFirstFrame && client.inputVersion() == nil)
-        precondition(client.commandDraft.isEmpty)
-        client.commandDraft = "gemini draft"
+        precondition(client.resumeTargetSlot == "codex")
+        client.handleMessage(.string(#"{"type":"window_selected","slot":"dsh","ok":true,"ver":8}"#), ws: ws, gen: 0)
+        precondition(client.selectingSlot == "codex" && client.inputVersion() == nil)
+        client.handleMessage(.string(#"{"type":"window_selected","slot":"codex","ok":true,"ver":9}"#), ws: ws, gen: 0)
+        precondition(client.inputVersion() == 9 && client.commandDraft.isEmpty)
+        client.commandDraft = "codex draft"
         client.handleMessage(pasted, ws: ws, gen: 0)
-        precondition(client.commandDraft == "gemini draft" && client.drafts["full_screen"] == nil)
-        client.handleMessage(.string(#"{"type":"pong"}"#), ws: ws, gen: 0)
-        precondition(client.failIfWindowTimedOut(at: Date().addingTimeInterval(13)))
-        precondition(client.diagnostic.errorCode == "first_frame_timeout" && client.task == nil)
-        client.updateWindow(slot: "codex", manualOnly: false)
-        precondition(!client.lockedManualOnly)
-        client.slotSnapshots["codex"] = base
-        client.cachedBackgroundFrame = base
-        client.releaseCachedFrames()
-        precondition(client.slotSnapshots.isEmpty && client.cachedBackgroundFrame == nil)
+        precondition(client.commandDraft == "codex draft" && client.drafts["full_screen"] == nil)
+        precondition(!client.failIfWindowTimedOut(at: Date().addingTimeInterval(13)))
         client.pendingPullClipboard = true
         client.pendingInitialSlot = "gemini"
         client.cancelToDisconnected()
@@ -2384,7 +1966,7 @@ extension RemoteClient {
         client.task = ws
         client.expectedVer = 11
         client.controlEnabled = true
-        client.hasDecodedFirstFrame = true
+        client.studioReady = true
         client.lockedSlot = "full_screen"
         client.pullClipboardFromComputer()
         precondition(client.pendingPaste == nil)
@@ -2401,41 +1983,17 @@ extension RemoteClient {
         precondition(client.pendingPaste != nil && client.clipboardPayload != nil)
         client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"slot":"full_screen","pasted":true,"sha256":"\#(prefixedSha)"}"#), ws: ws, gen: 0)
         precondition(client.pendingPaste == nil && client.clipboardPayload == nil)
-        client.hasDecodedFirstFrame = false
+        client.studioReady = false
         client.applyDeepLink(slot: "dsh", pullClipboard: true)
         precondition(client.selectingSlot == "dsh" && client.pendingPullClipboard)
-        client.hasDecodedFirstFrame = true
+        client.studioReady = true
         client.handleMessage(.string(#"{"type":"window_selected","slot":"dsh","ok":false,"reason":"window_not_found"}"#), ws: ws, gen: 0)
         precondition(client.selectingSlot == nil && !client.pendingPullClipboard && client.pendingPaste == nil)
-        // #10: 5-orb and 6-orb >= 16pt net clearance, screen bounds, deadzone cancel, mirrored endpoints
-        let allSix = RemoteAgentSlot.defaults.map {
-            RemoteAgentSlot(slot: $0.slot, name: $0.name, online: true, manualOnly: $0.manualOnly, activeOutput: false, collapseWhenOffline: false)
-        } + [RemoteAgentSlot(slot: "full_screen", name: "全屏", online: true, manualOnly: false, activeOutput: false, collapseWhenOffline: false)]
-        for entries in [Array(allSix.prefix(5)), allSix] {
-            for mirrored in [false, true] {
-                let anchorX: CGFloat = mirrored ? 45 : (393 - 45)
-                let offs = entries.indices.map {
-                    RemoteArcOrbSwitcher.satelliteOffset(index: $0, total: entries.count, containerWidth: 393, mirrored: mirrored)
-                }
-                for i in 0..<(offs.count - 1) {
-                    let chord = hypot(offs[i + 1].width - offs[i].width, offs[i + 1].height - offs[i].height)
-                    precondition(chord - RemoteArcOrbSwitcher.orbDiameter - 1 >= 16.0)
-                }
-                for off in offs {
-                    let cx = anchorX + off.width
-                    precondition(cx - RemoteArcOrbSwitcher.orbDiameter / 2 >= 14 && cx + RemoteArcOrbSwitcher.orbDiameter / 2 <= 393 - 14)
-                    precondition(off.height <= 1.0)
-                }
-                precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: CGSize(width: 10, height: -10), entries: entries, containerWidth: 393, mirrored: mirrored) == nil)
-                precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: offs.first!, entries: entries, containerWidth: 393, mirrored: mirrored) == entries.first?.slot)
-                precondition(RemoteArcOrbSwitcher.hitTestSlot(translation: offs.last!, entries: entries, containerWidth: 393, mirrored: mirrored) == entries.last?.slot)
-            }
-        }
         // #13: Separate current slot vs completed slot and widget snapshot freshness
         client.stage = .viewOnly(host: "test", code: "")
         client.expectedHost = "test"
         client.lockedSlot = "antigravity"
-        client.hasDecodedFirstFrame = true
+        client.studioReady = true
         client.handleMessage(.string(#"{"type":"agent_idle_done","slot":"dsh"}"#), ws: ws, gen: 0)
         precondition(client.lockedSlot == "antigravity" && client.dispatchStatus["dsh"] == .review)
         let now = Date()
@@ -2463,19 +2021,34 @@ extension RemoteClient {
         let legacyJSON = #"{"hostName":"old","activeAgent":"反重力","activeSlot":"antigravity","statusDetail":"18ms","onlineCount":1,"updatedAt":1000}"#
         let decodedLegacy = try? JSONDecoder().decode(SLWidgetSnapshot.self, from: Data(legacyJSON.utf8))
         precondition(decodedLegacy?.hostName == "old" && decodedLegacy?.isLive(at: now) == false)
-        // #15: Stale FPS decays to 0 when static
-        client.frameTimestamps = [now.addingTimeInterval(-0.4), now.addingTimeInterval(-0.2), now]
-        client.refreshFps(at: now)
-        precondition(client.currentFps > 0)
-        client.refreshFps(at: now.addingTimeInterval(2.1))
-        precondition(client.currentFps == 0)
-        client.hasReceivedServerResponse = false
         client.autoReconnectAttempts = 2
-        client.markValidProtocolResponse(ws, gen: 0)
-        precondition(client.autoReconnectAttempts == 2)
-        client.hasDecodedFirstFrame = false
-        client.applyDecodedFrame(image: base, fullSize: size, hqStill: false, seq: 10, ws: ws, gen: 0)
-        precondition(client.autoReconnectAttempts == 0)
+        client.studioReady = false
+        client.handleMessage(.string(#"{"type":"frame","seq":5}"#), ws: ws, gen: 0)
+        precondition(!client.studioReady)
+        let snapshot = #"{"type":"window_list","slots":[{"slot":"codex","name":"Codex","online":true,"text":"hello","active_output":true},{"slot":"dsh","name":"DSH","online":true,"state":"overworked"},{"slot":"antigravity","name":"A","online":true},{"slot":"doubao","name":"D","online":false},{"slot":"gemini","name":"Gemini","online":true,"text":"blocked"}]}"#
+        client.handleMessage(.string(snapshot), ws: ws, gen: 0)
+        precondition(client.studioReady && client.autoReconnectAttempts == 0)
+        precondition(client.slots.count == 4 && client.output == [.codex: "hello"])
+        precondition(client.agentStates[.codex] == .streaming())
+        precondition(client.agentStates[.dsh] == .overworked())
+        precondition(client.agentStates[.doubao] == .resting)
+        precondition(client.agentStates[.antigravity] == .idle)
+        client.dispatchStatus["antigravity"] = .submitted
+        precondition(client.agentStates[.antigravity] == .thinking())
+        precondition(client.agentStates[.muse]?.isWorking == true)
+        // Studio 2.0: studio_status live/demo sync, 5 anchors, draft-only guard
+        precondition(StudioCharacterSkin.defaultSkins[.muse]?.workAnchor == CGPoint(x: 0.21, y: 0.37))
+        precondition(StudioCharacterSkin.defaultSkins[.antigravity]?.workAnchor == CGPoint(x: 0.35, y: 0.32))
+        precondition(StudioCharacterSkin.defaultSkins[.codex]?.workAnchor == CGPoint(x: 0.51, y: 0.46))
+        precondition(StudioCharacterSkin.defaultSkins[.dsh]?.workAnchor == CGPoint(x: 0.64, y: 0.33))
+        precondition(StudioCharacterSkin.defaultSkins[.doubao]?.workAnchor == CGPoint(x: 0.87, y: 0.29))
+        client.handleMessage(.string(#"{"type":"studio_status","ticket":"SL-Studio-2.0","stage":"coding","agent":"antigravity","alive":true,"last_poll":"14:20:00","demo":false,"ts":1798266000}"#), ws: ws, gen: 0)
+        precondition(client.studioStatus?.ticket == "SL-Studio-2.0" && client.studioStatus?.alive == true && !client.isStudioDemoMode)
+        precondition(client.agentStates[.antigravity]?.isWorking == true && client.agentStates[.codex] == .resting)
+        client.handleMessage(.string(#"{"type":"studio_status","ticket":"DEMO","stage":"demo","agent":"codex","alive":false,"last_poll":1798266005,"demo":true}"#), ws: ws, gen: 0)
+        precondition(client.isStudioDemoMode && client.agentStates[.codex]?.isWorking == true && client.agentStates[.antigravity] == .resting)
+        client.writeDraftOnly("仅写草稿不回车", for: "dsh")
+        precondition(client.commandDraft == "仅写草稿不回车" && client.pendingPaste == nil)
         // P2-01: deep-link slot survives background suspend resume and resume-probe reconnect
         client.cancelToDisconnected()
         client.pendingSaveRecord = TrustedHostRecord(host: "test", ep: primary, fp: "", pairedAt: 1)
@@ -2507,104 +2080,22 @@ extension RemoteClient {
         client.expectedVer = 12
         client.controlEnabled = true
         client.updateWindow(slot: "gemini", manualOnly: false)
-        client.hasDecodedFirstFrame = true
+        client.studioReady = true
         client.commandDraft = "听写草稿"
         client.sendDraft()
-        precondition(client.pendingPaste?.enter == false)
-        client.clearFrameAndSocket(endLiveActivity: false, preserveCachedFrame: true)
-        precondition(client.dispatchStatus["gemini"] == .uncertain && client.pendingPaste == nil)
+        precondition(client.pendingPaste == nil)
+        client.updateWindow(slot: "codex", manualOnly: false)
+        client.commandDraft = "听写草稿"
+        client.sendDraft()
+        precondition(client.pendingPaste?.enter == true)
+        client.clearSession(endLiveActivity: false, preserveStudio: true)
+        precondition(client.dispatchStatus["codex"] == .uncertain && client.pendingPaste == nil)
         precondition(client.commandDraft == "听写草稿")
         client.cancelToDisconnected()
-        // P1-2: decode queue drops superseded full frames, preserves ordered tiles, and rejects stale seqs
-        var decodeQueue = RemoteFrameDecodeQueue()
-        let fullPayload = QueuedRemoteFramePayload.binary(data: Data(), payloadStart: 0, fullSize: size, rect: nil, hqStill: false)
-        let tilePayload = QueuedRemoteFramePayload.binary(data: Data(), payloadStart: 0, fullSize: size, rect: tile, hqStill: true)
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 1, payload: fullPayload), minSeq: 0))
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 2, payload: fullPayload), minSeq: 0))
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 3, payload: fullPayload), minSeq: 0))
-        precondition(decodeQueue.items.map(\.seq) == [3] && decodeQueue.droppedCount == 2)
-        precondition(!decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 2, payload: fullPayload), minSeq: 0))
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 4, payload: tilePayload), minSeq: 0))
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 5, payload: tilePayload), minSeq: 0))
-        precondition(decodeQueue.items.map(\.seq) == [3, 4, 5])
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 1, seq: 6, payload: fullPayload), minSeq: 0))
-        precondition(decodeQueue.items.map(\.seq) == [6] && decodeQueue.droppedCount == 5)
-        precondition(decodeQueue.popNext()?.seq == 6 && decodeQueue.items.isEmpty)
-        // A popped frame may still be decoding when window_selected arrives.
-        client.pendingFrames = decodeQueue
-        precondition(client.invalidatePendingFrames() == 6)
-        precondition(client.invalidatePendingFrames() == nil)
-        decodeQueue.removeAll()
-        precondition(decodeQueue.enqueue(QueuedRemoteFrame(ver: 2, seq: 1, payload: fullPayload), minSeq: 0))
-
-        // P1-2: RemoteTelemetry isolates FPS/RTT publications from RemoteClient.objectWillChange
-        client.stage = .viewOnly(host: "test", code: "")
-        client.hasReceivedServerResponse = true
-        var clientPubCount = 0
-        var telemetryPubCount = 0
-        let c1 = client.objectWillChange.sink { _ in clientPubCount += 1 }
-        let c2 = client.telemetry.objectWillChange.sink { _ in telemetryPubCount += 1 }
-        client.handleTextOrFrameMessage(.string(#"{"type":"pong","ts":1}"#), ws: ws, gen: 0)
-        precondition(client.rttMs != nil && telemetryPubCount == 1 && clientPubCount == 0)
-        client.currentFps = 30
-        client.frameTimestamps = [now.addingTimeInterval(-0.2), now]
-        client.refreshFps(at: now.addingTimeInterval(0.3))
-        precondition(clientPubCount == 0 && telemetryPubCount >= 2)
-        c1.cancel()
-        c2.cancel()
-
-        // P1-2: RemoteTileCompositor reuses CGContext across sequential tiles and maps top-left SLF2 rects accurately
-        func solidJPEG(_ color: UIColor, size s: CGSize) -> Data {
-            UIGraphicsImageRenderer(size: s, format: format).jpegData(withCompressionQuality: 1) { ctx in
-                color.setFill()
-                ctx.fill(CGRect(origin: .zero, size: s))
-            }
-        }
-        func sampleRGB(_ img: UIImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
-            guard let cg = img.cgImage else { return (0, 0, 0) }
-            var px: [UInt8] = [0, 0, 0, 0]
-            let cs = CGColorSpaceCreateDeviceRGB()
-            let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-            ctx.draw(cg, in: CGRect(x: -x, y: -(cg.height - 1 - y), width: cg.width, height: cg.height))
-            return (px[0], px[1], px[2])
-        }
-        let redBase = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            UIColor.red.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-        }
-        let blueTileBytes = solidJPEG(.blue, size: tile.size)
-        let greenTileBytes = solidJPEG(.green, size: tile.size)
-        let compositor = RemoteTileCompositor()
-        let firstComp = renderFrameWithCompositor(blueTileBytes, size: size, rect: CGRect(x: 4, y: 4, width: 4, height: 4), base: redBase, compositor: compositor, baseToken: 0)!
-        precondition(!firstComp.reusedCanvas && firstComp.token != 0)
-        let pTL1 = sampleRGB(firstComp.image, x: 1, y: 1)
-        let pBR1 = sampleRGB(firstComp.image, x: 6, y: 6)
-        precondition(pTL1.r > 200 && pTL1.b < 40 && pBR1.b > 200 && pBR1.r < 40)
-        let secondComp = renderFrameWithCompositor(greenTileBytes, size: size, rect: CGRect(x: 0, y: 0, width: 4, height: 4), base: firstComp.image, compositor: compositor, baseToken: firstComp.token)!
-        precondition(secondComp.reusedCanvas && secondComp.token != firstComp.token)
-        let pTL2 = sampleRGB(secondComp.image, x: 1, y: 1)
-        let pBL2 = sampleRGB(secondComp.image, x: 1, y: 6)
-        let pBR2 = sampleRGB(secondComp.image, x: 6, y: 6)
-        precondition(pTL2.g > 200 && pTL2.r < 40 && pBL2.r > 200 && pBR2.b > 200)
-        let afterFull = renderFrameWithCompositor(blueTileBytes, size: size, rect: CGRect(x: 4, y: 4, width: 4, height: 4), base: redBase, compositor: compositor, baseToken: 0)!
-        precondition(!afterFull.reusedCanvas)
-
         ws.cancel()
     }
 
     func loadDebugDemoWorkbench() {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        let size = CGSize(width: 720, height: 1280)
-        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
-            let colors = [UIColor(red: 0.11, green: 0.15, blue: 0.21, alpha: 1).cgColor,
-                          UIColor(red: 0.06, green: 0.09, blue: 0.13, alpha: 1).cgColor] as CFArray
-            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                ctx.cgContext.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-            }
-            UIColor(white: 1, alpha: 0.12).setFill()
-            UIBezierPath(roundedRect: CGRect(x: 40, y: 120, width: 640, height: 960), cornerRadius: 24).fill()
-        }
         expectedHost = "Sim-PC"
         slots = RemoteAgentSlot.defaults.map {
             RemoteAgentSlot(slot: $0.slot, name: $0.name, online: true, manualOnly: $0.manualOnly, activeOutput: $0.slot == "antigravity", collapseWhenOffline: false)
@@ -2618,12 +2109,9 @@ extension RemoteClient {
             lockedSlot = "antigravity"
         }
         controlEnabled = true
-        hasDecodedFirstFrame = true
-        frameImage = img
-        frameSurface.setImage(img)
-        frameSize = size
-        rttMs = 14
-        currentFps = 24
+        studioReady = true
+        studioAgent = StudioAgentID(rawValue: lockedSlot) ?? .muse
+        output[studioAgent] = "模拟器演示 · 等待下一条指令"
         stage = .viewOnly(host: "Sim-PC", code: "")
     }
 }
@@ -2695,21 +2183,14 @@ struct RemoteView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var client: RemoteClient
-    @State private var zoom: CGFloat = 1.0
-    @State private var pan: CGSize = .zero
-    @State private var dragStartPan: CGSize = .zero
-    @State private var pinchStartZoom: CGFloat = 1.0
-    @State private var pinchStartPan: CGSize = .zero
     @State private var confirmForget = false
-    @State private var orbExpanded = false
-    @State private var ghostSnapshot: UIImage?
-    @State private var ghostSplit: CGFloat = 0.5
-    @State private var swipeDragX: CGFloat = 0
-    @State private var swipeNeighborSlot: String?
-    @State private var showComposer = false
+    @State private var showBoard = false
+    @State private var showLog = false
+    @State private var previewStudio = false
+    @State private var inspectedAgent: StudioAgentID?
+    @State private var agentDraftInput = ""
     @AppStorage("slReviewAlerts") private var reviewAlerts = false
     @State private var alertPermissionDenied = false
     @State private var reviewSlot: String?
@@ -2717,7 +2198,6 @@ struct RemoteView: View {
     @State private var pasteOnly = false
     @State private var keyboardVisible = false
     @FocusState private var inputFocused: Bool
-    @State private var lastScrollDragY: CGFloat = 0
     @State private var showDualAddressSheet = false
     @State private var lanAddressInput = ""
     @State private var wanAddressInput = ""
@@ -2726,8 +2206,7 @@ struct RemoteView: View {
     private var pageBg: Color { scheme == .dark ? Color(red: 0.067, green: 0.090, blue: 0.125) : Color(red: 0.980, green: 0.976, blue: 0.965) }
     private var mainText: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
     private var subText: Color { scheme == .dark ? Color(red: 0.576, green: 0.639, blue: 0.706) : Color(red: 0.310, green: 0.353, blue: 0.400) }
-    private var primaryBtnBg: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
-    private var stageBg: Color { Color(red: 0.043, green: 0.063, blue: 0.086) }
+    private var stageBg: Color { pageBg }
     private var viewOnlyAccent: Color { scheme == .dark ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.290, green: 0.396, blue: 0.486) }
     private var waitAccent: Color { scheme == .dark ? Color(red: 0.769, green: 0.643, blue: 0.424) : Color(red: 0.561, green: 0.435, blue: 0.212) }
     private var dangerAccent: Color { scheme == .dark ? Color(red: 0.886, green: 0.573, blue: 0.553) : Color(red: 0.659, green: 0.259, blue: 0.239) }
@@ -2740,7 +2219,7 @@ struct RemoteView: View {
             case .viewOnly(let host, _):
                 workbenchView(host: host)
             case .connecting(let host):
-                if client.isSilentReconnecting, client.cachedBackgroundFrame != nil {
+                if client.isSilentReconnecting {
                     workbenchView(host: host)
                 } else {
                     statusCardView(
@@ -2770,7 +2249,7 @@ struct RemoteView: View {
                     icon: "lock.desktopcomputer",
                     accent: waitAccent,
                     title: statusTitle,
-                    subtitle: "已完成设备身份认证，当前未传输任何桌面画面。R2 不支持远程解锁；电脑桌面解锁后将自动显示画面。",
+                    subtitle: "已完成设备身份认证，当前未传输任何桌面画面。R2 不支持远程解锁；电脑桌面解锁后将自动进入工作室。",
                     actionTitle: "断开连接",
                     isPrimaryAction: false
                 ) { client.disconnect(reason: "已主动断开连接") }
@@ -2781,7 +2260,7 @@ struct RemoteView: View {
                     icon: "wifi.slash",
                     accent: viewOnlyAccent,
                     title: "已结束本次查看",
-                    subtitle: reason + " 已清除最后一帧。" + (canSaveRetry ? "\n本机信任待保存，点击下方重试保存，无需重新扫码。" : ""),
+                    subtitle: reason + (canSaveRetry ? "\n本机信任待保存，点击下方重试保存，无需重新扫码。" : ""),
                     actionTitle: canSaveRetry ? "重试保存本机信任" : (client.trustedHost != nil && !client.needsRepair ? "连接我的电脑" : "配对电脑"),
                     isPrimaryAction: true
                 ) {
@@ -2805,7 +2284,7 @@ struct RemoteView: View {
                     else { client.beginPairScan() }
                 }
             default:
-                homeEntryView
+                if previewStudio { workbenchView(host: "离线预览") } else { homeEntryView }
             }
         }
         .onChange(of: client.lockedSlot) { _, slot in
@@ -2820,32 +2299,20 @@ struct RemoteView: View {
             if client.isSilentReconnecting { return }
             switch newStage {
             case .disconnected, .scanning, .ended, .failed:
-                resetViewport()
+                inputFocused = false
             default:
                 break
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            client.releaseCachedFrames()
+        .onChange(of: client.studioAgent) { _, agent in
+            inputFocused = false
+            if reviewSlot != agent.rawValue { reviewSlot = nil }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardVisible = true
-            orbExpanded = false
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardVisible = false
-        }
-        .onChange(of: orbExpanded) { _, expanded in
-            if expanded {
-                showComposer = false
-                inputFocused = false
-            }
-        }
-        .onChange(of: showComposer) { _, open in
-            if open { orbExpanded = false }
-        }
-        .onChange(of: inputFocused) { _, focused in
-            if focused { orbExpanded = false }
         }
         .onChange(of: scenePhase) { _, phase in
             client.handleScenePhaseChange(phase)
@@ -2854,12 +2321,12 @@ struct RemoteView: View {
             #if DEBUG && targetEnvironment(simulator)
             if let demo = ProcessInfo.processInfo.environment["SL_CHECK_REMOTE_DEMO"] {
                 client.loadDebugDemoWorkbench()
-                if demo == "orb" { orbExpanded = true }
+                if demo == "orb" { showBoard = true }
                 if demo == "review" {
                     client.commandDraft = "请整理本轮测试结果，标出还需要我确认的项目。"
                     reviewSlot = client.lockedSlot
                 }
-                if demo == "receipts" { showComposer = true }
+                if demo == "receipts" { showLog = true }
                 return
             }
             #endif
@@ -2884,7 +2351,7 @@ struct RemoteView: View {
             NavigationStack {
                 Form {
                     Section {
-                        TextField("例如 192.168.1.10", text: $lanAddressInput)
+                        TextField("电脑的局域网 IP 或完整地址", text: $lanAddressInput)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -2992,22 +2459,6 @@ struct RemoteView: View {
         })
     }
 
-    private func resetViewport() {
-        zoom = 1.0; pan = .zero; dragStartPan = .zero
-        pinchStartZoom = 1.0; pinchStartPan = .zero
-        orbExpanded = false; ghostSnapshot = nil
-        swipeDragX = 0; swipeNeighborSlot = nil
-        showComposer = false; lastScrollDragY = 0
-    }
-
-    private func clampPan(_ proposed: CGSize, container: CGSize, imageSize: CGSize, zoom: CGFloat) -> CGSize {
-        let iw = max(imageSize.width, 1), ih = max(imageSize.height, 1)
-        let fit = min(container.width / iw, container.height / ih)
-        let maxX = max(0, (iw * fit * zoom - container.width) / 2)
-        let maxY = max(0, (ih * fit * zoom - container.height) / 2)
-        return CGSize(width: min(maxX, max(-maxX, proposed.width)), height: min(maxY, max(-maxY, proposed.height)))
-    }
-
     private func statusCardView(
         navTitle: String,
         icon: String,
@@ -3046,7 +2497,7 @@ struct RemoteView: View {
                         .font(.system(size: 25, weight: .medium))
                         .foregroundStyle(accent)
                         .frame(width: 56, height: 56)
-                        .slGlass(in: RoundedRectangle(cornerRadius: 16), tint: accent.opacity(0.14))
+                        .slGlass(in: RoundedRectangle(cornerRadius: 16))
                         .accessibilityHidden(true)
                     Text(title).font(.title3.bold()).foregroundStyle(mainText).multilineTextAlignment(.center)
                     Text(subtitle).font(.subheadline).foregroundStyle(subText).multilineTextAlignment(.center).padding(.horizontal, 28)
@@ -3081,7 +2532,9 @@ struct RemoteView: View {
                         .padding(.horizontal, 16).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 54)
                 }
                 .slGlassButton(prominent: isPrimaryAction)
-                .tint(primaryBtnBg)
+                if case .disconnected = client.stage {
+                    Button("预览 SL 工作室") { previewStudio = true }.frame(minHeight: 44)
+                }
 
                 if let secondaryTitle, let secondaryAction {
                     Button(secondaryTitle, action: secondaryAction)
@@ -3129,6 +2582,20 @@ struct RemoteView: View {
         }.preferredColorScheme(.dark)
     }
 
+    private var workbenchBackdrop: some View {
+        GeometryReader { bounds in
+            Image("Still.jpg")
+                .resizable().scaledToFill()
+                .frame(width: bounds.size.width, height: bounds.size.height, alignment: .bottom)
+                .clipped()
+                .opacity(scheme == .dark ? 0.4 : 0.14)
+        }
+        .background(stageBg)
+        .ignoresSafeArea(.container)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private var inputBar: some View {
         SLGlassGroup(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
@@ -3142,7 +2609,7 @@ struct RemoteView: View {
                             Text("电脑 \(clip.charCount)字").font(.caption2.weight(.semibold)).lineLimit(1)
                         }
                     }
-                    .slGlassButton()
+                    .buttonStyle(.plain)
                     .contextMenu {
                         Button("粘贴电脑剪贴板", systemImage: "doc.on.clipboard.fill") {
                             client.pasteComputerClipboard(autoEnter: false)
@@ -3169,9 +2636,9 @@ struct RemoteView: View {
                     } label: {
                         Image(systemName: "doc.on.clipboard")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                             .frame(width: 44, height: 44)
-                            .slGlass(in: Circle(), style: .remote, interactive: true)
+                            .slGlass(in: Circle(), style: .home, interactive: true)
                     }
                     .accessibilityLabel("剪贴板取回与粘贴")
                 }
@@ -3185,15 +2652,14 @@ struct RemoteView: View {
                             client.lockedManualOnly
                                 ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
                                 : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…"
-                        ).foregroundStyle(Color.white.opacity(0.68)),
+                        ).foregroundStyle(.secondary),
                         axis: .vertical
                     )
                     .accessibilityIdentifier("remote-draft")
                     .focused($inputFocused)
                     .lineLimit(1...3)
                     .font(.subheadline)
-                    .foregroundStyle(.white)
-                    .tint(.white)
+                    .foregroundStyle(.primary)
                     .submitLabel(.done)
                     .onSubmit { inputFocused = false }
                     .padding(.leading, 12)
@@ -3207,18 +2673,16 @@ struct RemoteView: View {
                             .frame(width: 22, height: 22)
                     }
                     .buttonBorderShape(.circle)
-                    .slGlassButton(prominent: true)
-                    .tint(viewOnlyAccent)
+                    .buttonStyle(.plain)
                     .disabled(client.commandDraft.isEmpty)
                     .accessibilityLabel("核对草稿和目标窗口")
                     .accessibilityIdentifier("review-draft")
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .remote, interactive: true)
+                .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .home, interactive: true)
 
                 Button {
                     inputFocused = true
-                    showComposer = false
                 } label: {
                     Image(systemName: "mic")
                         .frame(width: 24, height: 24)
@@ -3227,21 +2691,6 @@ struct RemoteView: View {
                 .slGlassButton()
                 .accessibilityLabel("语音草稿，使用键盘听写")
 
-                // Right: Compact tools toggle (quick keys / scroll / compare)
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) {
-                        showComposer.toggle()
-                    }
-                } label: {
-                    Image(systemName: showComposer ? "chevron.down" : "slider.horizontal.3")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonBorderShape(.circle)
-                .slGlassButton(prominent: showComposer)
-                .tint(viewOnlyAccent)
-                .accessibilityLabel("快捷按键与滚屏")
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .padding(.horizontal, 12).padding(.bottom, 2)
@@ -3254,23 +2703,22 @@ struct RemoteView: View {
                 .font(.footnote)
             if status == .uncertain || status == .rejected {
                 Button("已核对") { client.resolveDispatch(as: nil) }
-                    .slGlassButton()
+                    .buttonStyle(.plain)
             } else if status != .sending && status != .done {
                 Menu("更新状态") {
                     Button("标为进行中") { client.resolveDispatch(as: .running) }
                     Button("确认已完成") { client.resolveDispatch(as: .done) }
                 }
-                .slGlassButton()
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 14).frame(minHeight: 32)
-        .slGlass(in: Capsule(), style: .remote, interactive: status.needsAttention)
+        .slGlass(in: Capsule(), style: .home, interactive: status.needsAttention)
     }
 
     private func reviewDraft(pasteOnly: Bool) {
         self.pasteOnly = pasteOnly
         inputFocused = false
-        showComposer = false
         reviewSlot = client.lockedSlot
     }
 
@@ -3289,343 +2737,597 @@ struct RemoteView: View {
                     Button("继续编辑") {
                         reviewSlot = nil
                         inputFocused = true
-                    }.slGlassButton()
+                    }.buttonStyle(.plain)
                     Spacer()
                     Button(manual ? "确认仅粘贴" : "确认发送并回车") {
                         client.sendDraft(autoEnter: !manual)
                         reviewSlot = nil
                     }
-                    .slGlassButton(prominent: true)
+                    .buttonStyle(.plain)
                     .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending || client.dispatchStatus[client.lockedSlot] == .uncertain)
                 }
             }
         }
         .padding(16)
-        .slGlass(in: RoundedRectangle(cornerRadius: 26), style: .remote)
+        .slGlass(in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 12)
     }
 
     private func workbenchView(host: String) -> some View {
-        GeometryReader { proxy in
-            let outerWidth = proxy.size.width
-            let imgSize = client.frameSize == .zero ? ((client.frameImage ?? client.cachedBackgroundFrame)?.size ?? CGSize(width: 1280, height: 720)) : client.frameSize
-            let swipeProgress = min(1.0, abs(swipeDragX) / max(120, outerWidth * 0.45))
-            let canvasScale: CGFloat = reduceMotion ? 1.0 : (1.0 - 0.06 * swipeProgress)
-            let canvasCorner: CGFloat = reduceMotion ? 0 : (36.0 * swipeProgress)
+        GeometryReader { viewport in
+            // 内层保留完整安全区，外层提供键盘上方可用的高度。
+            GeometryReader { room in
+                let size = room.size
+                let landscape = size.width > size.height
+                let hideStage = !landscape && keyboardVisible
 
-            GeometryReader { canvasProxy in
-                let container = canvasProxy.size
-                ZStack {
-                    stageBg.ignoresSafeArea()
-
-                // Adjacent Agent cached snapshot sliding in during horizontal bottom-bar swipe
-                if let neighbor = swipeNeighborSlot, abs(swipeDragX) > 4 {
-                    let dir: CGFloat = swipeDragX < 0 ? 1 : -1
-                    Group {
-                        if let snap = client.slotSnapshots[neighbor] {
-                            Image(uiImage: snap).resizable().aspectRatio(contentMode: .fit)
-                        } else {
-                            VStack(spacing: 10) {
-                                Image(systemName: "rectangle.stack").font(.title2).foregroundStyle(.white.opacity(0.6))
-                                Text(client.slotDisplayName(neighbor)).font(.headline).foregroundStyle(.white)
-                            }
+                if landscape {
+                    ZStack {
+                        studioStage(fillsContainer: true, allowsZoom: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .slGlass(in: RoundedRectangle(cornerRadius: 36), style: .remote)
-                        }
-                    }
-                    .frame(width: container.width, height: container.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
-                    .scaleEffect(0.94)
-                    .offset(x: dir * (container.width + 18) + swipeDragX)
-                    .allowsHitTesting(false)
-                }
+                            .ignoresSafeArea()
 
-                // Active workspace stream canvas (GPU-backed CALayer avoids 30-60Hz SwiftUI diff)
-                ZStack {
-                    if client.hasDecodedFirstFrame || client.cachedBackgroundFrame != nil {
-                        RemoteFrameCanvasView(
-                            surface: client.frameSurface,
-                            fallbackImage: client.cachedBackgroundFrame
-                        )
-                        .frame(width: container.width, height: container.height)
-                        .scaleEffect(zoom).offset(pan)
-                        .contentShape(Rectangle())
-                        .accessibilityLabel("电脑实时画面")
-                        .accessibilityValue(String(format: "缩放 %.1f 倍", zoom))
-                            .onTapGesture { loc in
-                                guard client.isInputReady, ghostSnapshot == nil, !orbExpanded else { return }
-                                let fit = min(container.width / max(imgSize.width, 1), container.height / max(imgSize.height, 1))
-                                let dispW = imgSize.width * fit * zoom
-                                let dispH = imgSize.height * fit * zoom
-                                let left = (container.width - dispW) / 2 + pan.width
-                                let top = (container.height - dispH) / 2 + pan.height
-                                let nx = (loc.x - left) / max(1, dispW)
-                                let ny = (loc.y - top) / max(1, dispH)
-                                guard (0...1).contains(nx), (0...1).contains(ny) else { return }
-                                client.sendPointer(action: "click", nx: nx, ny: ny)
+                        VStack(spacing: 0) {
+                            landscapeHeader(host: host)
+                            Spacer(minLength: 0)
+                            if let message = client.actionFeedback ?? client.transitionBanner {
+                                Text(message)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .padding(.bottom, 6)
                             }
-                            .gesture(
-                                DragGesture()
-                                    .onChanged { value in
-                                        if zoom <= 1.01, client.isInputReady, client.lockedSlot != "full_screen", ghostSnapshot == nil {
-                                            let dy = value.translation.height - lastScrollDragY
-                                            if abs(dy) >= 28 {
-                                                let steps = Int(dy / 28)
-                                                lastScrollDragY += CGFloat(steps) * 28
-                                                client.sendPointer(action: "scroll", nx: 0.5, ny: 0.5, deltaY: steps * 120)
-                                            }
-                                        } else {
-                                            pan = clampPan(CGSize(width: dragStartPan.width + value.translation.width, height: dragStartPan.height + value.translation.height), container: container, imageSize: imgSize, zoom: zoom)
-                                        }
-                                    }
-                                    .onEnded { _ in
-                                        lastScrollDragY = 0
-                                        dragStartPan = pan
-                                        pinchStartPan = pan
-                                    }
-                            )
-                                .simultaneousGesture(
-                                MagnifyGesture()
-                                    .onChanged { value in
-                                        guard ghostSnapshot == nil else { return }
-                                        let newZoom = min(5.0, max(1.0, pinchStartZoom * value.magnification))
-                                        let ratio = newZoom / max(pinchStartZoom, 0.01)
-                                        let anchorOffset = CGSize(width: (value.startAnchor.x - 0.5) * container.width, height: (value.startAnchor.y - 0.5) * container.height)
-                                        let anchoredPan = CGSize(width: pinchStartPan.width * ratio - anchorOffset.width * (ratio - 1), height: pinchStartPan.height * ratio - anchorOffset.height * (ratio - 1))
-                                        zoom = newZoom
-                                        pan = clampPan(anchoredPan, container: container, imageSize: imgSize, zoom: newZoom)
-                                    }
-                                    .onEnded { _ in pinchStartZoom = zoom; pinchStartPan = pan; dragStartPan = pan }
-                            )
-                    } else {
-                        ProgressView("正在接收首帧…").tint(.white).foregroundStyle(Color(red: 0.910, green: 0.933, blue: 0.957))
-                    }
-                }
-                .frame(width: container.width, height: container.height)
-                .clipShape(RoundedRectangle(cornerRadius: canvasCorner, style: .continuous))
-                .scaleEffect(canvasScale)
-                .offset(x: swipeDragX)
-                .blur(radius: orbExpanded && !reduceMotion ? 5 : 0)
-
-                // Ghost Compare (Before / Live single-finger light curtain)
-                if let snap = ghostSnapshot {
-                    RemoteGhostCompareOverlay(snapshot: snap, splitRatio: $ghostSplit) {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                            ghostSnapshot = nil
+                            landscapeAgentDock
                         }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                        .padding(.bottom, 8)
                     }
-                }
-
-                // Dim backdrop when orb satellites are expanded
-                if orbExpanded {
-                    Color.black.opacity(0.24)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.8)) {
-                                orbExpanded = false
-                            }
-                        }
-                }
-
-                // Dynamic Island liquid droplet pull-out banner (0 elements when idle)
-                VStack {
-                    RemoteIslandDroplet(
-                        text: client.transitionBanner,
-                        reduceMotion: reduceMotion
-                    )
-                    .padding(.top, 2)
-                    if let fb = client.actionFeedback {
-                        Text(fb)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 8) {
+                        studioHeader(host: host, landscape: false)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .slGlass(in: Capsule(), style: .clear)
-                            .transition(.opacity)
-                    }
-                    Spacer()
-                }
-                .allowsHitTesting(false)
 
-                // Primary switcher A: bottom-right liquid orb (hidden cleanly when keyboard/tool strip/compare active)
-                let hideOrb = keyboardVisible || inputFocused || showComposer || ghostSnapshot != nil
-                if !hideOrb {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            RemoteArcOrbSwitcher(
-                                slots: client.slots,
-                                currentSlot: client.lockedSlot,
-                                isAnyOutputting: client.slots.contains(where: \.activeOutput),
-                                reduceMotion: reduceMotion,
-                                containerWidth: container.width,
-                                isExpanded: $orbExpanded
-                            ) { chosenSlot in
-                                client.selectSlot(chosenSlot, narrow: true)
-                            }
+                        if !hideStage {
+                            studioStage(fillsContainer: false, allowsZoom: true)
+                                .frame(width: size.width, height: size.width * 9 / 16)
+                            portraitPartnerStatusCard
+                                .padding(.horizontal, 12)
                         }
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 16)
+
+                        studioPanel(compact: false)
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                     }
+                    .frame(width: size.width, height: viewport.size.height, alignment: .top)
                 }
-                }
-                .frame(width: container.width, height: container.height).clipped()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .top) {
-                HStack(spacing: 8) {
-                    let workbenchWaitAccent = Color(red: 0.769, green: 0.643, blue: 0.424)
-                    let statusState: (icon: String, label: String, a11y: String, accent: Color) = {
-                        if client.isSilentReconnecting || client.isResumingProbe {
-                            return ("arrow.triangle.2.circlepath", "重连中", "当前状态：正在恢复连接", workbenchWaitAccent)
-                        }
-                        if client.isSelectingWindow {
-                            return ("arrow.left.arrow.right", "切窗中", "当前状态：正在切换窗口", workbenchWaitAccent)
-                        }
-                        if !client.isViewReady {
-                            return ("clock", "等待首帧", "当前状态：正在等待画面首帧", workbenchWaitAccent)
-                        }
-                        if client.isInputReady {
-                            return ("cursorarrow.click", "可控", "当前状态：可控", Color(red: 0.494, green: 0.608, blue: 0.710))
-                        }
-                        return ("eye", "只看", "当前状态：仅可查看", Color(red: 0.494, green: 0.608, blue: 0.710))
-                    }()
-                    HStack(spacing: 5) {
-                        Image(systemName: statusState.icon)
-                            .font(.caption.weight(.semibold))
-                        Text(statusState.label)
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(statusState.accent)
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .fixedSize(horizontal: true, vertical: false).layoutPriority(1)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(statusState.a11y)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+        }
+        .background(pageBg.ignoresSafeArea())
+        .sheet(isPresented: $showBoard) {
+            studioBoard.presentationDetents([.medium, .large])
+        }
+        .sheet(item: $inspectedAgent) { agent in
+            agentDetailSheet(for: agent)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        .onChange(of: showBoard) { _, open in
+            if open { inputFocused = false }
+        }
+    }
 
-                    Text(client.slotDisplayName(client.lockedSlot))
-                        .font(.caption.weight(.semibold)).foregroundStyle(.white)
-                        .lineLimit(1).truncationMode(.tail).layoutPriority(0)
-                    if client.hasDecodedFirstFrame {
-                        RemoteTelemetryLabel(telemetry: client.telemetry, isHighQualityStill: client.isHighQualityStill)
-                    }
-                    Spacer(minLength: 4)
-                    Button { client.disconnect() } label: {
-                        Text("结束").font(.caption.weight(.semibold)).foregroundStyle(Color(red: 0.886, green: 0.573, blue: 0.553))
-                    }.slGlassButton().fixedSize(horizontal: true, vertical: false).layoutPriority(1)
+    private func requestOrientation(landscape: Bool) {
+        client.requestStageOrientation(landscape: landscape)
+    }
+
+    private var activeStudioStatus: StudioStatusSnapshot {
+        previewStudio ? .offlineDemo : client.effectiveStudioStatus
+    }
+
+    private var isStudioDemoDisplay: Bool {
+        previewStudio || client.isStudioDemoMode
+    }
+
+    private func seatName(for agent: StudioAgentID) -> String {
+        switch agent {
+        case .muse: return "白板区"
+        case .antigravity: return "前左桌"
+        case .codex: return "主大屏"
+        case .dsh: return "前右桌"
+        case .doubao: return "咖啡吧"
+        }
+    }
+
+    private func partnerDutyLabel(for agent: StudioAgentID) -> String {
+        let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
+        let state = states[agent] ?? .idle
+        if isStudioDemoDisplay {
+            return state.isWorking ? "演示在岗" : "演示休息"
+        }
+        switch state {
+        case .thinking(let s), .streaming(let s):
+            return s.map { "在岗 · \($0)" } ?? "在岗"
+        case .overworked(let s):
+            return s.map { "过劳 · \($0)" } ?? "过劳"
+        case .resting:
+            return "休息中"
+        case .idle:
+            return "待命"
+        }
+    }
+
+    private func landscapeHeader(host: String) -> some View {
+        let status = activeStudioStatus
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text("SL 工作室").font(.subheadline.weight(.semibold))
+                Text(isStudioDemoDisplay ? "离线演示" : host)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !status.ticket.isEmpty {
+                    Text("· \(status.ticket)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 10).frame(minHeight: 36)
-                .slGlass(in: Capsule(), style: .clear)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .padding(.horizontal, 12).padding(.top, 4)
             }
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 6) {
-                    if client.inputPaused && client.controlEnabled && client.isViewReady {
-                        Button("恢复操控") { client.resumeInput() }
-                            .frame(minHeight: 44)
-                            .slGlassButton(prominent: true)
-                    }
-                    if let status = client.dispatchStatus[client.lockedSlot] {
-                        receiptBar(status)
-                    }
-                    if inputFocused {
-                        Text("轻点键盘麦克风听写 · 核对后再发送")
-                            .font(.caption).padding(.horizontal, 12).padding(.vertical, 6)
-                            .slGlass(in: Capsule(), style: .remote)
-                    }
-                    if reviewingDraft {
-                        draftReview
-                    } else if showComposer {
-                        Button {
-                            if reviewAlerts {
-                                reviewAlerts = false
-                                SLNotifications.clearReviews()
-                            } else {
-                                Task {
-                                    reviewAlerts = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
-                                    alertPermissionDenied = !reviewAlerts
-                                }
-                            }
-                        } label: {
-                            Label(reviewAlerts ? "关闭待查看通知" : "开启待查看通知", systemImage: reviewAlerts ? "bell.fill" : "bell")
-                                .font(.footnote)
-                        }
-                        .slGlassButton()
-                        RemoteCommandComposerBar(
-                            manualOnly: client.lockedManualOnly,
-                            hasDraft: !client.commandDraft.isEmpty,
-                            canGhostCompare: client.frameImage != nil,
-                            onPasteOnly: {
-                                reviewDraft(pasteOnly: true)
-                            },
-                            onSafeKey: { key in
-                                client.sendPointer(action: "key", key: key)
-                            },
-                            onScroll: { dy in
-                                client.sendPointer(action: "scroll", nx: 0.5, ny: 0.5, deltaY: dy)
-                            },
-                            onGhostCompare: {
-                                if let img = client.frameImage {
-                                    ghostSnapshot = img
-                                    ghostSplit = 0.5
-                                    showComposer = false
-                                    orbExpanded = false
-                                    inputFocused = false
-                                }
-                            },
-                            onClose: {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                                    showComposer = false
-                                }
-                            }
-                        )
-                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(.ultraThinMaterial, in: Capsule())
 
-                    if !reviewingDraft { inputBar }
+            Spacer(minLength: 4)
 
-                    // Bottom horizontal swipe rail for one-hand adjacent slot switching
-                    if ghostSnapshot == nil && !inputFocused && !keyboardVisible && !reviewingDraft {
+            HStack(spacing: 2) {
+                Button {
+                    requestOrientation(landscape: false)
+                } label: {
+                    Image(systemName: "rectangle.portrait.rotate")
+                        .font(.subheadline.weight(.medium))
+                        .frame(width: 40, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换竖屏")
+                .accessibilityIdentifier("studio-orientation-toggle")
+
+                Button {
+                    showBoard = true
+                } label: {
+                    Image(systemName: "list.bullet.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(width: 40, height: 36)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看白板工单进度")
+
+                studioOverflowMenu
+
+                Button(previewStudio ? "返回" : "结束") {
+                    if previewStudio { previewStudio = false } else { client.disconnect() }
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 36)
+                .buttonStyle(.plain)
+            }
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+    }
+
+    private var landscapeAgentDock: some View {
+        let status = activeStudioStatus
+        let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
+        return HStack(spacing: 4) {
+            ForEach(StudioAgentID.allCases) { id in
+                let selected = client.studioAgent == id
+                let onDuty = (status.activeAgent == id) || (states[id]?.isWorking == true)
+                Button {
+                    client.studioAgent = id
+                    showLog = false
+                    openAgentCard(id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(onDuty ? Color.orange : Color.secondary.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                        Text(id.title)
+                            .font(.caption.weight(selected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 36)
+                    .background(
                         Capsule()
-                            .fill(Color.white.opacity(client.isViewReady && client.switchableSlotSequence().count > 1 ? 0.30 : 0.12))
-                            .frame(width: 40, height: 4)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 22)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 12)
-                                    .onChanged { val in
-                                        guard !orbExpanded, zoom <= 1.01, client.isViewReady,
-                                              client.switchableSlotSequence().count > 1 else { return }
-                                        let dx = val.translation.width
-                                        let dy = val.translation.height
-                                        if swipeNeighborSlot == nil && abs(dx) <= abs(dy) * 1.4 { return }
-                                        swipeNeighborSlot = client.adjacentSlot(direction: dx < 0 ? 1 : -1)
-                                        swipeDragX = dx
-                                    }
-                                    .onEnded { val in
-                                        let neighbor = swipeNeighborSlot
-                                        let dx = val.translation.width
-                                        let predX = val.predictedEndTranslation.width
-                                        let commit = neighbor != nil && (abs(dx) >= outerWidth * 0.28 || abs(predX) >= outerWidth * 0.42)
-                                        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.9)) {
-                                            swipeDragX = 0
-                                            swipeNeighborSlot = nil
-                                        }
-                                        if commit, let neighbor {
-                                            client.selectSlot(neighbor, narrow: true)
-                                        }
-                                    }
-                            )
-                            .accessibilityLabel("底部横滑切换窗口")
-                            .accessibilityHint("左右滑动切换到相邻 Agent 窗口")
+                            .fill(selected ? Color.primary.opacity(0.14) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(id.title)，\(partnerDutyLabel(for: id))")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .slGlass(in: Capsule(), style: .home, interactive: true)
+        .accessibilityIdentifier("studio-agent-dock")
+    }
+
+    private var portraitPartnerStatusCard: some View {
+        let agent = client.studioAgent
+        let status = activeStudioStatus
+        let dutyText = partnerDutyLabel(for: agent)
+        return Button {
+            openAgentCard(agent)
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill((status.activeAgent == agent) ? Color.orange : Color.secondary.opacity(0.4))
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(agent.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(mainText)
+                        Text(seatName(for: agent))
+                            .font(.caption2)
+                            .foregroundStyle(subText)
+                        Text(dutyText)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(isStudioDemoDisplay ? waitAccent : viewOnlyAccent)
                     }
+                    Text("\(status.ticket) · \(status.stage)")
+                        .font(.caption)
+                        .foregroundStyle(subText)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(isStudioDemoDisplay ? "演示态" : (status.alive ? "在线" : "哨兵离线"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(isStudioDemoDisplay ? waitAccent : (status.alive ? .green : subText))
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("studio-partner-card")
+    }
+
+    private func openAgentCard(_ id: StudioAgentID) {
+        inputFocused = false
+        showBoard = false
+        client.studioAgent = id
+        agentDraftInput = client.draftText(for: id.rawValue)
+        inspectedAgent = id
+    }
+
+    private func agentDetailSheet(for agent: StudioAgentID) -> some View {
+        let status = activeStudioStatus
+        let slot = agent.rawValue
+        let canSwitchSlot = !previewStudio && client.controlEnabled && agent != .muse && client.lockedSlot != slot
+        return NavigationStack {
+            Form {
+                Section("伙伴状态") {
+                    LabeledContent("伙伴", value: agent.title)
+                    LabeledContent("工位", value: seatName(for: agent))
+                    LabeledContent("状态", value: partnerDutyLabel(for: agent))
+                    LabeledContent("当前单号", value: "\(status.ticket) · \(status.stage)")
+                }
+
+                Section("窗口切换") {
+                    Button {
+                        client.studioAgent = agent
+                        showLog = false
+                        if canSwitchSlot {
+                            client.selectSlot(slot)
+                        }
+                        inspectedAgent = nil
+                    } label: {
+                        Label(
+                            canSwitchSlot ? "切换到 \(agent.title) 输入窗口" : "聚焦 \(agent.title)（只读/查看）",
+                            systemImage: "macwindow"
+                        )
+                    }
+                    if !canSwitchSlot {
+                        Text(previewStudio
+                             ? "离线演示态：仅切换工作室聚焦，不连接电脑窗口。"
+                             : (agent == .muse
+                                ? "Muse 为看板总控，不直接锁定终端窗口。"
+                                : (client.lockedSlot == slot
+                                   ? "当前已锁定 \(agent.title) 窗口。"
+                                   : "当前为只读模式：开启电脑端操控后可切换输入窗口。")))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section {
+                    TextField("输入给 \(agent.title) 的草稿…", text: $agentDraftInput, axis: .vertical)
+                        .lineLimit(2...4)
+                    Button {
+                        client.writeDraftOnly(agentDraftInput, for: slot)
+                        inspectedAgent = nil
+                    } label: {
+                        Label("写入草稿（永不自动回车）", systemImage: "square.and.pencil")
+                    }
+                    .disabled(agentDraftInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } header: {
+                    Text("安全草稿")
+                } footer: {
+                    Text("仅写入本地草稿箱（commandDraft），遵守手动确认保护，永不自动发送或回车。")
+                }
+            }
+            .navigationTitle(agent.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("关闭") { inspectedAgent = nil }
                 }
             }
         }
-        .background(stageBg.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+    }
+
+    private var studioOverflowMenu: some View {
+        Menu {
+            Button("白板工单进度", systemImage: "list.bullet.rectangle") { showBoard = true }
+            Button("刷新在线状态", systemImage: "arrow.clockwise") { client.requestWindowList() }
+                .disabled(previewStudio)
+            Button(reviewAlerts ? "关闭待查看通知" : "开启待查看通知", systemImage: "bell") {
+                if reviewAlerts {
+                    reviewAlerts = false
+                    SLNotifications.clearReviews()
+                } else {
+                    Task {
+                        reviewAlerts = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
+                        alertPermissionDenied = !reviewAlerts
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").frame(width: 40, height: 36)
+        }
+        .accessibilityLabel("工作室菜单")
+    }
+
+    private func studioHeader(host: String, landscape: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text("SL 工作室").font(.headline)
+            Text(isStudioDemoDisplay ? "离线演示" : host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Spacer()
+            Button {
+                requestOrientation(landscape: !landscape)
+            } label: {
+                Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
+            .accessibilityIdentifier("studio-orientation-toggle")
+            studioOverflowMenu
+            Button(previewStudio ? "返回" : "结束") {
+                if previewStudio { previewStudio = false } else { client.disconnect() }
+            }.frame(minHeight: 44)
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func studioStage(fillsContainer: Bool, allowsZoom: Bool) -> some View {
+        SLStudioStageView(selectedAgent: $client.studioAgent,
+                          agentStates: previewStudio ? client.studioDemoAgentStates : client.agentStates,
+                          showDemo: !fillsContainer,
+                          fillsContainer: fillsContainer,
+                          allowsZoom: allowsZoom) { target in
+            switch target {
+            case .whiteboard: showBoard = true
+            case .computer(let id):
+                inputFocused = false
+                showBoard = false
+                client.studioAgent = id
+                showLog = true
+            case .agent(let id):
+                openAgentCard(id)
+            case .coffeeMachine:
+                if !previewStudio { client.requestWindowList() }
+            case .beanbag: break
+            }
+        }
+    }
+
+    private func studioPanel(compact: Bool) -> some View {
+        let agent = client.studioAgent
+        return VStack(spacing: compact ? 0 : 6) {
+            if !compact {
+                HStack {
+                    Menu {
+                        ForEach(StudioAgentID.allCases) { id in
+                            Button(id.title) {
+                                client.studioAgent = id
+                                showLog = false
+                            }
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Label(agent.title, systemImage: "chevron.down").font(.headline)
+                            if !previewStudio, let slot = client.slots.first(where: { $0.slot == agent.rawValue }) {
+                                Text(slot.onlineStatus).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .lineLimit(1).frame(minHeight: 44)
+                    }
+                    Spacer()
+                    Picker("频道", selection: $showLog) {
+                        Text("对话").tag(false)
+                        Text("执行日志").tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 180)
+                }
+                .padding(.horizontal, 6)
+            }
+
+            studioFeed
+            if let message = client.actionFeedback ?? client.transitionBanner {
+                Text(message).font(.footnote).foregroundStyle(.secondary)
+            }
+            studioControls
+                .padding(.vertical, compact ? 0 : 6)
+                .background { workbenchBackdrop }
+                .layoutPriority(1)
+        }
+    }
+
+    private var studioBoard: some View {
+        let status = activeStudioStatus
+        return NavigationStack {
+            List {
+                Section {
+                    LabeledContent("单号", value: status.ticket)
+                    LabeledContent("阶段", value: status.stage)
+                    LabeledContent("在岗伙伴", value: status.activeAgentTitle)
+                    LabeledContent("哨兵状态", value: isStudioDemoDisplay ? "离线演示" : (status.alive ? "运行中" : "未在线"))
+                    LabeledContent("最近轮询", value: status.lastPollDisplay)
+                } header: {
+                    Text(isStudioDemoDisplay ? "白板工单进度（离线演示态）" : "白板工单进度")
+                } footer: {
+                    if isStudioDemoDisplay {
+                        Text("当前处于离线演示态（未连接实时哨兵或伴随端返回 demo=true），展示占位进度，不代表实时任务状态。")
+                    }
+                }
+
+                Section("成员在线状态") {
+                    boardRows
+                }
+            }
+            .navigationTitle("白板 · 工单进度")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showBoard = false }
+                }
+            }
+        }
+    }
+
+    private var boardRows: some View {
+        ForEach(client.slots.filter { StudioAgentID(rawValue: $0.slot) != nil }) { slot in
+            Button {
+                client.studioAgent = StudioAgentID(rawValue: slot.slot) ?? .muse
+                showBoard = false
+                showLog = false
+            } label: {
+                HStack {
+                    Text(slot.name).font(.body.weight(.medium))
+                    Spacer()
+                    if let status = client.dispatchStatus[slot.slot] {
+                        Text(status.rawValue)
+                    }
+                    Text(slot.onlineStatus)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
+
+    private var studioFeed: some View {
+        let id = client.studioAgent
+        let lines = client.history[id] ?? []
+        let output = client.output[id] ?? ""
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if id == .muse {
+                        Text(showLog ? "派单记录" : "选择成员，查看对话与派单状态").font(.subheadline).foregroundStyle(.secondary)
+                        if showLog {
+                            ForEach(StudioAgentID.allCases.filter { $0 != .muse }) { member in
+                                ForEach((client.history[member] ?? []).filter { !$0.sent }) { line in
+                                    Text(verbatim: "\(member.title) · \(line.text)")
+                                }
+                            }
+                            if client.history.isEmpty { Text("暂无派单记录") }
+                        } else {
+                            boardRows
+                        }
+                    } else {
+                        ForEach(lines.filter { showLog || $0.sent }) { line in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(line.sent ? "我" : id.title)
+                                    Text(line.time, style: .time)
+                                }.font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: line.text)
+                            }
+                        }
+                        Text(showLog ? "\(id.title) · 实时终端" : "\(id.title) · 当前窗口文字")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if !output.isEmpty {
+                            Text(verbatim: output)
+                        } else {
+                            Text(previewStudio ? "连接电脑后显示实时文字" : "暂无可读文字")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .font(showLog ? .callout.monospaced() : .body)
+                .textSelection(.enabled)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: output) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: lines.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+        }
+        .id(id)
+    }
+
+    @ViewBuilder
+    private var studioControls: some View {
+        let agent = client.studioAgent
+        let slot = agent.rawValue
+        VStack(spacing: 6) {
+            if previewStudio {
+                Text("离线预览 · 点演示模拟加班，点咖啡机恢复").font(.footnote)
+            } else if !client.isViewReady {
+                Text(client.isSelectingWindow ? "正在确认输入目标…" : "正在同步工作室…")
+            } else if agent == .muse {
+                Button("查看派单状态") { showBoard = true }.slGlassButton()
+            } else if client.slots.first(where: { $0.slot == slot })?.online != true {
+                Text("\(agent.title) 离线").font(.footnote)
+            } else if client.lockedSlot != slot {
+                if client.controlEnabled {
+                    Button("连接 \(agent.title) 输入") { client.selectSlot(slot) }.slGlassButton()
+                } else {
+                    Text("只读 · 在电脑端开启操控后可输入").font(.footnote)
+                }
+            } else {
+                if let status = client.dispatchStatus[slot] { receiptBar(status) }
+                if client.inputPaused && client.controlEnabled {
+                    Button("恢复操控") { client.resumeInput() }.slGlassButton()
+                } else if !client.controlEnabled || client.lockedManualOnly {
+                    Text("只读").font(.footnote)
+                } else if reviewingDraft {
+                    draftReview
+                } else {
+                    inputBar
+                }
+            }
+        }.frame(maxWidth: .infinity, minHeight: 44)
     }
 }
 

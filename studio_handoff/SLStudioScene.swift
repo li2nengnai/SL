@@ -92,17 +92,9 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "Muse",
             actionFrameSuffix: "work",
             heightRatio: 0.265,
-            workAnchor: CGPoint(x: 0.16, y: 0.27),
-            patrolXRange: 0.08...0.34
-        ),
-        .codex: StudioCharacterSkin(
-            agentID: .codex,
-            skinID: "codex",
-            displayName: "Codex",
-            actionFrameSuffix: "work",
-            heightRatio: 0.255,
-            workAnchor: CGPoint(x: 0.34, y: 0.16),
-            patrolXRange: 0.22...0.48
+            // Top-left (0.21, 0.63) -> SpriteKit bottom-left (0.21, 0.37)
+            workAnchor: CGPoint(x: 0.21, y: 0.37),
+            patrolXRange: 0.15...0.26
         ),
         .antigravity: StudioCharacterSkin(
             agentID: .antigravity,
@@ -110,8 +102,19 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "反重力",
             actionFrameSuffix: "work",
             heightRatio: 0.250,
-            workAnchor: CGPoint(x: 0.50, y: 0.16),
-            patrolXRange: 0.36...0.64
+            // Top-left (0.35, 0.68) -> SpriteKit bottom-left (0.35, 0.32)
+            workAnchor: CGPoint(x: 0.35, y: 0.32),
+            patrolXRange: 0.29...0.41
+        ),
+        .codex: StudioCharacterSkin(
+            agentID: .codex,
+            skinID: "codex",
+            displayName: "Codex",
+            actionFrameSuffix: "work",
+            heightRatio: 0.255,
+            // Top-left (0.51, 0.54) -> SpriteKit bottom-left (0.51, 0.46)
+            workAnchor: CGPoint(x: 0.51, y: 0.46),
+            patrolXRange: 0.45...0.56
         ),
         .dsh: StudioCharacterSkin(
             agentID: .dsh,
@@ -119,8 +122,9 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "DSH",
             actionFrameSuffix: "work",
             heightRatio: 0.260,
-            workAnchor: CGPoint(x: 0.66, y: 0.16),
-            patrolXRange: 0.54...0.78
+            // Top-left (0.64, 0.67) -> SpriteKit bottom-left (0.64, 0.33)
+            workAnchor: CGPoint(x: 0.64, y: 0.33),
+            patrolXRange: 0.59...0.71
         ),
         .doubao: StudioCharacterSkin(
             agentID: .doubao,
@@ -128,8 +132,9 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "豆包",
             actionFrameSuffix: "nap",
             heightRatio: 0.245,
-            workAnchor: CGPoint(x: 0.91, y: 0.30),
-            patrolXRange: 0.72...0.92,
+            // Top-left (0.87, 0.71) -> SpriteKit bottom-left (0.87, 0.29)
+            workAnchor: CGPoint(x: 0.87, y: 0.29),
+            patrolXRange: 0.81...0.93,
             prefersBeanbagOnRest: true
         )
     ]
@@ -222,6 +227,7 @@ private final class StudioAgentActor {
     let skin: StudioCharacterSkin
     let container: SKNode
     let sprite: SKSpriteNode
+    let activeAura: SKShapeNode
     let selectionRing: SKShapeNode
     let bubbleNode: SKNode
     let bubbleBg: SKShapeNode
@@ -245,6 +251,15 @@ private final class StudioAgentActor {
         self.sprite = SKSpriteNode(texture: idleTex, color: .clear, size: CGSize(width: side, height: side))
         self.sprite.anchorPoint = CGPoint(x: 0.5, y: 0.0)
         self.sprite.name = "agent_\(skin.agentID.rawValue)"
+
+        // Warm active-duty aura under the feet when on duty
+        let auraRect = CGRect(x: -side * 0.36, y: -7, width: side * 0.72, height: 20)
+        self.activeAura = SKShapeNode(ellipseIn: auraRect)
+        self.activeAura.fillColor = UIColor(red: 0.86, green: 0.62, blue: 0.20, alpha: 0.22)
+        self.activeAura.strokeColor = UIColor(red: 0.78, green: 0.50, blue: 0.12, alpha: 0.85)
+        self.activeAura.lineWidth = 2.0
+        self.activeAura.zPosition = -2
+        self.activeAura.isHidden = true
 
         // Subtle monochrome selection ellipse under the feet
         let ringRect = CGRect(x: -side * 0.30, y: -4, width: side * 0.60, height: 14)
@@ -275,9 +290,25 @@ private final class StudioAgentActor {
         self.bubbleNode.addChild(bubbleBg)
         self.bubbleNode.addChild(bubbleLabel)
 
+        self.container.addChild(activeAura)
         self.container.addChild(selectionRing)
         self.container.addChild(sprite)
         self.container.addChild(bubbleNode)
+    }
+
+    func setActiveHighlight(_ active: Bool) {
+        activeAura.removeAction(forKey: "aura_pulse")
+        activeAura.isHidden = !active
+        guard active else {
+            activeAura.alpha = 1.0
+            activeAura.setScale(1.0)
+            return
+        }
+        let pulse = SKAction.repeatForever(.sequence([
+            .group([.scale(to: 1.08, duration: 0.7), .fadeAlpha(to: 0.95, duration: 0.7)]),
+            .group([.scale(to: 0.96, duration: 0.7), .fadeAlpha(to: 0.45, duration: 0.7)])
+        ]))
+        activeAura.run(pulse, withKey: "aura_pulse")
     }
 
     func showBubble(_ text: String?, autoHideAfter delay: TimeInterval? = nil) {
@@ -328,6 +359,13 @@ public final class SLStudioScene: SKScene {
     /// Callback fired whenever the user taps a character, whiteboard, computer, coffee machine, or beanbag
     public var onInteract: ((StudioInteractiveTarget) -> Void)?
 
+    /// Fill container edge-to-edge (landscape full-bleed) vs aspect-fit (portrait)
+    public var fillsContainer: Bool = false {
+        didSet {
+            scaleMode = fillsContainer ? .aspectFill : .aspectFit
+        }
+    }
+
     private var skins: [StudioAgentID: StudioCharacterSkin]
     private var actors: [StudioAgentID: StudioAgentActor] = [:]
     private var hotspotNodes: [(spec: StudioHotspotSpec, node: SKShapeNode)] = []
@@ -336,13 +374,14 @@ public final class SLStudioScene: SKScene {
     private var selectedAgent: StudioAgentID = .muse
     private var latestStates: [StudioAgentID: StudioAgentWorkState] = [:]
     private var demonstratingOverwork = false
+    private var isCoffeeBreakActive = false
     private var lastUpdateTime: TimeInterval = 0
 
     // Calibrated normalized rects for `studio_bg.png` (origin: bottom-left)
     private let hotspotSpecs: [StudioHotspotSpec] = [
         StudioHotspotSpec(target: .whiteboard, normalizedRect: CGRect(x: 0.03, y: 0.40, width: 0.17, height: 0.35)),
-        StudioHotspotSpec(target: .computer(.codex), normalizedRect: CGRect(x: 0.31, y: 0.35, width: 0.13, height: 0.19)),
-        StudioHotspotSpec(target: .computer(.antigravity), normalizedRect: CGRect(x: 0.45, y: 0.35, width: 0.13, height: 0.19)),
+        StudioHotspotSpec(target: .computer(.antigravity), normalizedRect: CGRect(x: 0.31, y: 0.35, width: 0.13, height: 0.19)),
+        StudioHotspotSpec(target: .computer(.codex), normalizedRect: CGRect(x: 0.45, y: 0.35, width: 0.13, height: 0.19)),
         StudioHotspotSpec(target: .computer(.dsh), normalizedRect: CGRect(x: 0.59, y: 0.35, width: 0.12, height: 0.21)),
         StudioHotspotSpec(target: .coffeeMachine, normalizedRect: CGRect(x: 0.79, y: 0.49, width: 0.08, height: 0.17)),
         StudioHotspotSpec(target: .beanbag, normalizedRect: CGRect(x: 0.89, y: 0.32, width: 0.09, height: 0.13))
@@ -350,8 +389,8 @@ public final class SLStudioScene: SKScene {
 
     // Screen cursor anchor points for the 3 central computers
     private let computerScreenAnchors: [StudioAgentID: CGPoint] = [
-        .codex: CGPoint(x: 0.388, y: 0.445),
-        .antigravity: CGPoint(x: 0.495, y: 0.442),
+        .antigravity: CGPoint(x: 0.388, y: 0.445),
+        .codex: CGPoint(x: 0.495, y: 0.442),
         .dsh: CGPoint(x: 0.630, y: 0.478)
     ]
 
@@ -418,26 +457,24 @@ public final class SLStudioScene: SKScene {
     }
 
     private func setupAgents() {
-        let initialWalkX: [StudioAgentID: CGFloat] = [
-            .muse: 0.17,
-            .codex: 0.33,
-            .antigravity: 0.50,
-            .dsh: 0.67,
-            .doubao: 0.85
-        ]
-
         for id in StudioAgentID.allCases {
             guard let skin = skins[id] else { continue }
             let actor = StudioAgentActor(skin: skin, stageSize: size)
-            let startX = initialWalkX[id] ?? 0.5
-            let startY = CGFloat.random(in: walkwayYRange)
-            actor.container.position = denormalize(CGPoint(x: startX, y: startY))
-            actor.nextPatrolTime = TimeInterval.random(in: 1.5...4.5)
+            actor.container.position = denormalize(skin.workAnchor)
+            actor.nextPatrolTime = TimeInterval.random(in: 2.0...5.0)
             updateDepth(for: actor)
             addChild(actor.container)
             actors[id] = actor
         }
         setSelectedAgent(selectedAgent)
+    }
+
+    private func patrolPoint(for skin: StudioCharacterSkin) -> CGPoint {
+        let targetX = CGFloat.random(in: skin.patrolXRange)
+        let minY = max(walkwayYRange.lowerBound, skin.workAnchor.y - 0.045)
+        let maxY = min(0.50, skin.workAnchor.y + 0.015)
+        let targetY = minY <= maxY ? CGFloat.random(in: minY...maxY) : skin.workAnchor.y
+        return CGPoint(x: targetX, y: targetY)
     }
 
     // MARK: - Public Sync API (Called from SwiftUI / WSS Store)
@@ -451,7 +488,7 @@ public final class SLStudioScene: SKScene {
 
     public func updateAgentStates(_ states: [StudioAgentID: StudioAgentWorkState]) {
         latestStates = states
-        guard !demonstratingOverwork else { return }
+        guard !demonstratingOverwork && !isCoffeeBreakActive else { return }
         for (id, newState) in states {
             guard let actor = actors[id], actor.state != newState else { continue }
             applyState(newState, to: actor)
@@ -484,23 +521,71 @@ public final class SLStudioScene: SKScene {
         setSelectedAgent(selectedAgent)
     }
 
-    /// Coffee break: clears all messy states immediately and spawns ☕ bubbles
+    /// Coffee break: gathers all 5 characters for a cheer/hop break using existing skin textures, then returns to workstations
     public func triggerCoffeeRefresh() {
+        removeAction(forKey: "coffee_break_restore")
         demonstratingOverwork = false
-        updateAgentStates(latestStates)
-        for (_, actor) in actors {
+        isCoffeeBreakActive = true
+
+        let coffeeSpots: [StudioAgentID: CGPoint] = [
+            .muse: CGPoint(x: 0.60, y: 0.28),
+            .antigravity: CGPoint(x: 0.67, y: 0.25),
+            .codex: CGPoint(x: 0.74, y: 0.29),
+            .dsh: CGPoint(x: 0.81, y: 0.25),
+            .doubao: CGPoint(x: 0.88, y: 0.29)
+        ]
+
+        for (id, actor) in actors {
             actor.workElapsed = 0
             actor.isMessyVisualActive = false
-            actor.sprite.removeAction(forKey: "messy_jitter")
+            actor.sprite.removeAllActions()
             actor.sprite.position = .zero
-            if actor.state.isWorking || (actor.state == .resting && actor.skin.prefersBeanbagOnRest) {
-                actor.sprite.texture = StudioSkinLoader.shared.texture(named: "\(actor.skin.skinID)_\(actor.skin.actionFrameSuffix)")
-                if !actor.isWalking { setActionPose(for: actor, messy: false) }
-            } else {
-                setIdlePose(for: actor)
+            actor.sprite.zRotation = 0
+            actor.sprite.setScale(1.0)
+
+            let spot = coffeeSpots[id] ?? actor.skin.workAnchor
+            actor.showBubble("喝咖啡", autoHideAfter: 2.8)
+            move(actor: actor, toNormalized: spot) { [weak self] in
+                guard let self, self.isCoffeeBreakActive else { return }
+                actor.sprite.texture = StudioSkinLoader.shared.texture(named: "\(actor.skin.skinID)_idle")
+                actor.sprite.xScale = 1.0
+                let hop = SKAction.sequence([
+                    .group([
+                        .moveBy(x: 0, y: 14, duration: 0.16),
+                        .rotate(toAngle: 0.12, duration: 0.16),
+                        .scaleY(to: 1.08, duration: 0.16)
+                    ]),
+                    .group([
+                        .moveBy(x: 0, y: -14, duration: 0.16),
+                        .rotate(toAngle: -0.10, duration: 0.16),
+                        .scaleY(to: 0.94, duration: 0.16)
+                    ]),
+                    .group([
+                        .rotate(toAngle: 0, duration: 0.10),
+                        .scaleY(to: 1.0, duration: 0.10)
+                    ]),
+                    .wait(forDuration: 0.12)
+                ])
+                actor.sprite.run(.repeat(hop, count: 4), withKey: "coffee_cheer")
             }
-            actor.showBubble("☕ 满血!", autoHideAfter: 2.0)
         }
+
+        let restore = SKAction.sequence([
+            .wait(forDuration: 3.4),
+            .run { [weak self] in
+                guard let self else { return }
+                self.isCoffeeBreakActive = false
+                for (id, actor) in self.actors {
+                    actor.sprite.removeAction(forKey: "coffee_cheer")
+                    actor.sprite.position = .zero
+                    actor.sprite.zRotation = 0
+                    actor.sprite.setScale(1.0)
+                    let targetState = self.latestStates[id] ?? .idle
+                    self.applyState(targetState, to: actor)
+                }
+            }
+        ])
+        run(restore, withKey: "coffee_break_restore")
     }
 
     /// Debug helper: immediately pushes all working/idle agents into `*_messy` overworked form
@@ -521,6 +606,7 @@ public final class SLStudioScene: SKScene {
     private func applyState(_ newState: StudioAgentWorkState, to actor: StudioAgentActor) {
         let wasWorking = actor.state.isWorking
         actor.state = newState
+        actor.setActiveHighlight(newState.isWorking)
         updateComputerCursor(for: actor.skin.agentID, active: newState.isWorking)
 
         switch newState {
@@ -531,11 +617,8 @@ public final class SLStudioScene: SKScene {
             } else {
                 actor.showBubble(nil)
             }
-            // Gently walk back down to the foreground walkway
-            let walkTarget = CGPoint(
-                x: CGFloat.random(in: actor.skin.patrolXRange),
-                y: CGFloat.random(in: walkwayYRange)
-            )
+            // Gently walk near the character's own workstation without crossing seats
+            let walkTarget = patrolPoint(for: actor.skin)
             move(actor: actor, toNormalized: walkTarget) { [weak self] in
                 guard let self, case .idle = actor.state else { return }
                 self.setIdlePose(for: actor)
@@ -561,7 +644,7 @@ public final class SLStudioScene: SKScene {
             actor.isMessyVisualActive = false
             actor.sprite.removeAction(forKey: "messy_jitter")
             actor.sprite.position = .zero
-            let restPoint = actor.skin.prefersBeanbagOnRest ? CGPoint(x: 0.91, y: 0.30) : actor.skin.workAnchor
+            let restPoint = actor.skin.prefersBeanbagOnRest ? CGPoint(x: 0.89, y: 0.29) : actor.skin.workAnchor
             move(actor: actor, toNormalized: restPoint) { [weak self] in
                 guard let self else { return }
                 let texName = actor.skin.actionFrameSuffix == "nap"
@@ -716,7 +799,7 @@ public final class SLStudioScene: SKScene {
         let dt = lastUpdateTime == 0 ? 0 : min(currentTime - lastUpdateTime, 0.1)
         lastUpdateTime = currentTime
 
-        guard !demonstratingOverwork else { return }
+        guard !demonstratingOverwork && !isCoffeeBreakActive else { return }
         for (_, actor) in actors {
             if actor.isWalking {
                 updateDepth(for: actor)
@@ -735,13 +818,10 @@ public final class SLStudioScene: SKScene {
                     setIdlePose(for: actor)
                 }
 
-                // Autonomous idle patrol along the wooden walkway
+                // Autonomous idle patrol strictly near each character's own workstation
                 if !actor.isWalking && currentTime >= actor.nextPatrolTime {
                     actor.nextPatrolTime = currentTime + TimeInterval.random(in: 4.0...8.5)
-                    let dest = CGPoint(
-                        x: CGFloat.random(in: actor.skin.patrolXRange),
-                        y: CGFloat.random(in: walkwayYRange)
-                    )
+                    let dest = patrolPoint(for: actor.skin)
                     move(actor: actor, toNormalized: dest) { [weak self] in
                         guard let self, case .idle = actor.state else { return }
                         self.setIdlePose(for: actor)
@@ -860,71 +940,149 @@ public final class SLStudioScene: SKScene {
 public struct SLStudioStageView: View {
     @Binding public var selectedAgent: StudioAgentID
     public let agentStates: [StudioAgentID: StudioAgentWorkState]
+    public let fillsContainer: Bool
+    public let allowsZoom: Bool
     public let onInteract: (StudioInteractiveTarget) -> Void
 
     @State private var scene: SLStudioScene
+    @State private var baseScale: CGFloat = 1.0
+    @State private var pinchRatio: CGFloat = 1.0
     private let showDemo: Bool
+
+    private let minZoom: CGFloat = 1.0
+    private let maxZoom: CGFloat = 2.6
+
+    private var effectiveScale: CGFloat {
+        guard allowsZoom else { return 1.0 }
+        return min(maxZoom, max(minZoom, baseScale * pinchRatio))
+    }
 
     public init(
         selectedAgent: Binding<StudioAgentID>,
         agentStates: [StudioAgentID: StudioAgentWorkState],
         skins: [StudioAgentID: StudioCharacterSkin] = StudioCharacterSkin.defaultSkins,
         showDemo: Bool = false,
+        fillsContainer: Bool = false,
+        allowsZoom: Bool = false,
         onInteract: @escaping (StudioInteractiveTarget) -> Void
     ) {
         self._selectedAgent = selectedAgent
         self.agentStates = agentStates
         self.showDemo = showDemo
+        self.fillsContainer = fillsContainer
+        self.allowsZoom = allowsZoom
         self.onInteract = onInteract
-        self._scene = State(initialValue: SLStudioScene(skins: skins))
+        let created = SLStudioScene(skins: skins)
+        created.fillsContainer = fillsContainer
+        self._scene = State(initialValue: created)
     }
 
     public var body: some View {
-        SpriteView(
+        stageCanvas
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("SL 工作室舞台")
+            .accessibilityIdentifier("studio-stage")
+            .overlay(alignment: .topLeading) {
+                if allowsZoom && baseScale > 1.02 {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            baseScale = 1.0
+                            pinchRatio = 1.0
+                        }
+                    } label: {
+                        Text("\(String(format: "%.1f", effectiveScale))x 复位")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10).frame(minHeight: 32)
+                            .slGlass(in: Capsule(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(8)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showDemo {
+                    Menu {
+                        Button("模拟加班潦草") { scene.triggerOverworkDemo() }
+                        Button("全员喝咖啡回血") {
+                            scene.triggerCoffeeRefresh()
+                            onInteract(.coffeeMachine)
+                        }
+                    } label: {
+                        Label("演示", systemImage: "theatermasks")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .slGlass(in: Capsule(), interactive: true)
+                    }
+                    .padding(8)
+                }
+            }
+            .onAppear {
+                scene.fillsContainer = fillsContainer
+                scene.onInteract = { [selected = $selectedAgent, onInteract] target in
+                    if case .agent(let id) = target {
+                        selected.wrappedValue = id
+                    } else if case .computer(let id) = target {
+                        selected.wrappedValue = id
+                    }
+                    onInteract(target)
+                }
+                scene.setSelectedAgent(selectedAgent)
+                scene.updateAgentStates(agentStates)
+            }
+            .onDisappear { scene.onInteract = nil }
+            .onChange(of: fillsContainer) { _, fill in
+                scene.fillsContainer = fill
+                if fill {
+                    baseScale = 1.0
+                    pinchRatio = 1.0
+                }
+            }
+            .onChange(of: allowsZoom) { _, enabled in
+                if !enabled {
+                    baseScale = 1.0
+                    pinchRatio = 1.0
+                }
+            }
+            .onChange(of: selectedAgent) { _, newValue in
+                scene.setSelectedAgent(newValue)
+            }
+            .onChange(of: agentStates) { _, newStates in
+                scene.updateAgentStates(newStates)
+            }
+    }
+
+    @ViewBuilder
+    private var stageCanvas: some View {
+        let spriteView = SpriteView(
             scene: scene,
             preferredFramesPerSecond: 120,
             options: [.ignoresSiblingOrder]
         )
-        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("SL 工作室舞台")
-        .accessibilityIdentifier("studio-stage")
-        .overlay(alignment: .topTrailing) {
-            if showDemo {
-                Menu {
-                    Button("模拟加班潦草") { scene.triggerOverworkDemo() }
-                    Button("一键咖啡回血") {
-                        scene.triggerCoffeeRefresh()
-                        onInteract(.coffeeMachine)
-                    }
-                } label: {
-                    Label("演示", systemImage: "theatermasks")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12).frame(minHeight: 36)
-                        .slGlass(in: Capsule(), interactive: true)
-                }
-                .padding(8)
-            }
-        }
-        .onAppear {
-            scene.onInteract = { [selected = $selectedAgent, onInteract] target in
-                if case .agent(let id) = target {
-                    selected.wrappedValue = id
-                } else if case .computer(let id) = target {
-                    selected.wrappedValue = id
-                }
-                onInteract(target)
-            }
-            scene.setSelectedAgent(selectedAgent)
-            scene.updateAgentStates(agentStates)
-        }
-        .onDisappear { scene.onInteract = nil }
-        .onChange(of: selectedAgent) { _, newValue in
-            scene.setSelectedAgent(newValue)
-        }
-        .onChange(of: agentStates) { _, newStates in
-            scene.updateAgentStates(newStates)
+
+        if fillsContainer {
+            spriteView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+        } else if allowsZoom {
+            spriteView
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .scaleEffect(effectiveScale)
+                .clipped()
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in
+                            pinchRatio = value.magnification
+                        }
+                        .onEnded { value in
+                            let clamped = min(maxZoom, max(minZoom, baseScale * value.magnification))
+                            baseScale = clamped
+                            pinchRatio = 1.0
+                        }
+                )
+        } else {
+            spriteView
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
 }
