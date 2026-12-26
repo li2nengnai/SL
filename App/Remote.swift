@@ -232,6 +232,36 @@ private struct RemoteSlotDTO: Decodable {
     let collapse_when_offline: Bool?
 }
 
+fileprivate struct StudioLine: Identifiable {
+    let id = UUID()
+    let time = Date()
+    let text: String
+    let sent: Bool
+}
+
+fileprivate extension StudioAgentID {
+    var title: String { StudioCharacterSkin.defaultSkins[self]?.displayName ?? rawValue }
+}
+
+fileprivate extension RemoteAgentSlot {
+    var onlineStatus: String { online ? (activeOutput ? "文字更新中" : "在线") : "离线" }
+
+    func workState(_ dispatch: SLDispatch.Status?, stateOverride: String?) -> StudioAgentWorkState {
+        guard online else { return .resting }
+        switch stateOverride {
+        case "overworked": return .overworked()
+        case "streaming": return .streaming()
+        case "thinking": return .thinking()
+        case "resting": return .resting
+        case "idle": return .idle
+        default:
+            if activeOutput { return .streaming() }
+            if dispatch == .submitted || dispatch == .sending { return .thinking() }
+            return .idle
+        }
+    }
+}
+
 private struct FlexibleJSONString: Decodable {
     let value: String
 
@@ -353,7 +383,8 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var studioReady = false
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
-    @Published private(set) var history: [StudioAgentID: [StudioLine]] = [:]
+    @Published fileprivate var history: [StudioAgentID: [StudioLine]] = [:]
+    private var slotStates: [String: String] = [:]
 
     var effectiveStudioStatus: StudioStatusSnapshot {
         if case .viewOnly = stage, let status = studioStatus {
@@ -394,7 +425,7 @@ final class RemoteClient: NSObject, ObservableObject {
         var result: [StudioAgentID: StudioAgentWorkState] = [:]
         for id in StudioAgentID.allCases where id != .muse {
             let slot = slots.first { $0.slot == id.rawValue }
-            result[id] = slot?.workState(dispatchStatus[id.rawValue]) ?? .resting
+            result[id] = slot?.workState(dispatchStatus[id.rawValue], stateOverride: slotStates[id.rawValue]) ?? .resting
         }
         let working = result.values.filter(\.isWorking).count
         result[.muse] = working > 0 ? .thinking(summary: "跟进 \(working) 项") : .idle
@@ -1219,6 +1250,7 @@ final class RemoteClient: NSObject, ObservableObject {
             }
             let previousRows = dispatches
             let previousControl = controlEnabled
+            var nextSlotStates: [String: String] = [:]
             let updated = list.compactMap { row -> RemoteAgentSlot? in
                 guard let id = StudioAgentID(rawValue: row.slot), id != .muse, row.manual_only != true else { return nil }
                 let previous = slots.first { $0.slot == row.slot }
@@ -1233,10 +1265,11 @@ final class RemoteClient: NSObject, ObservableObject {
                 } else if let text = row.text, output[id] != text {
                     output[id] = text
                 }
+                if let st = row.state { nextSlotStates[row.slot] = st }
                 return RemoteAgentSlot(slot: row.slot, name: row.name, online: row.online, manualOnly: false,
-                                       activeOutput: active, collapseWhenOffline: row.collapse_when_offline ?? false,
-                                       state: row.state)
+                                       activeOutput: active, collapseWhenOffline: row.collapse_when_offline ?? false)
             }
+            if slotStates != nextSlotStates { slotStates = nextSlotStates }
             if slots != updated { slots = updated }
             for slot in slots where slot.activeOutput {
                 switch dispatchStatus[slot.slot] {
@@ -1764,6 +1797,7 @@ final class RemoteClient: NSObject, ObservableObject {
             if endLiveActivity { dispatchStatus.removeAll() }
             output.removeAll()
             history.removeAll()
+            slotStates.removeAll()
             studioStatus = nil
         }
         controlEnabled = false
