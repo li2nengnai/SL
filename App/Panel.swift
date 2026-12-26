@@ -3,6 +3,7 @@ import UIKit
 
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var client: RemoteClient
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let start: Page
@@ -572,7 +573,7 @@ struct Panel: View {
         let summary = [
             "SkyLine (S·L) \(appVersionString)",
             "空间: \(active.name) (共 \(visibleSpaces.count) 个)",
-            "宿主: \(savedHost)",
+            "宿主: \(client.trustedHost.map { RemoteClient.directEndpoint(for: $0) } ?? "未配对")",
             "直连: \(preferDirect), 后台保活: \(bgKeepAlive)",
             "画质: \(videoQuality), 静止增强: \(stillEnhance), 边缘柔化: \(edgeFrost)",
             String(format: "指针灵敏度: %.1f×, 自然滚动: %@", pointerSensitivity, naturalScroll ? "开" : "关"),
