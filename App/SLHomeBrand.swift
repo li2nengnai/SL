@@ -20,79 +20,139 @@ extension RemoteStage {
     }
 }
 
-struct SLTopFloatingIsland: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+struct SLGlassTopBar: View {
     let spaceName: String
     let stage: RemoteStage
-    let onStudio: () -> Void
-    let onSpaces: () -> Void
-    let onRemote: () -> Void
-    let onOptions: () -> Void
-    let onRecent: () -> Void
-    let onEdit: () -> Void
+    let onSpaceTap: () -> Void
+    let onStudioTap: () -> Void
+    let onRemoteTap: () -> Void
+    let onSettingsTap: () -> Void
+    let onRecentTap: () -> Void
+    let onEditDesktopTap: () -> Void
+
+    private var statusColor: Color {
+        if stage.isConnected { return .green }
+        if stage.isConnecting { return .orange }
+        return .secondary.opacity(0.6)
+    }
 
     var body: some View {
-        SLGlassGroup(spacing: 12) {
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    HStack(spacing: 4) {
-                        Text("SL").font(.custom("Georgia-BoldItalic", size: 23))
-                        Image(systemName: "circle.fill")
-                            .font(.system(size: 6))
-                            .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? Color.orange : Color.secondary)
-                            .frame(width: 6, height: 6)
-                            .symbolEffect(.pulse, options: .repeating,
-                                          isActive: stage.isConnected && !reduceMotion && scenePhase == .active)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("SL · " + stage.connectionLabel)
+        HStack(spacing: 12) {
+            leftCapsule
+            Spacer(minLength: 8)
+            rightIconCluster
+        }
+    }
+
+    @ViewBuilder
+    private var leftCapsule: some View {
+        let label = Button(action: onSpaceTap) {
+            HStack(spacing: 8) {
+                Text("SL")
+                    .font(.custom("Georgia-BoldItalic", size: 18))
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 6.5, height: 6.5)
+                    .accessibilityLabel(stage.connectionLabel)
                     .accessibilityIdentifier("home-connection")
-                    Button(action: onSpaces) {
-                        HStack(spacing: 4) {
-                            Text(spaceName).lineLimit(1).truncationMode(.tail)
-                            Image(systemName: "chevron.down").font(.caption2.bold())
-                        }
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("spaces")
-                    .accessibilityHint("切换或新建空间")
+                HStack(spacing: 3) {
+                    Text(spaceName)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .font(.system(size: 14, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 12)
-                .slGlass(in: Capsule(), style: .home, interactive: true)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("spaces")
+        .accessibilityLabel("SL · " + spaceName)
+        .accessibilityValue(stage.connectionLabel)
+        .accessibilityHint("切换或新建空间")
 
-                Spacer(minLength: 0)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            label.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            label.background(.regularMaterial, in: Capsule())
+        }
+        #else
+        label.background(.regularMaterial, in: Capsule())
+        #endif
+    }
 
-                HStack(spacing: 0) {
-                    Button(action: onStudio) {
-                        Text("工作室").frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("quick-studio")
-                    Divider().frame(height: 16)
-                    Button(action: onRemote) {
-                        Text("远程").frame(minWidth: 52, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("quick-remote")
-                    Divider().frame(height: 16)
-                    Button(action: onOptions) {
-                        Image(systemName: "slider.horizontal.3")
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("空间设置")
-                    .accessibilityIdentifier("options")
-                    .contextMenu {
-                        Button("最近打开", systemImage: "clock.arrow.circlepath", action: onRecent)
-                        Button("布置桌面", systemImage: "rectangle.3.group", action: onEdit)
-                    }
+    @ViewBuilder
+    private var rightIconCluster: some View {
+        let studioBtn = Button(action: onStudioTap) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("SL 工作室")
+        .accessibilityIdentifier("quick-studio")
+
+        let remoteBtn = Button(action: onRemoteTap) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                if stage.isConnected {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                        .offset(x: -9, y: 9)
                 }
-                .lineLimit(1).minimumScaleFactor(0.75)
-                .slGlass(in: Capsule(), style: .home, interactive: true)
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("远程电脑")
+        .accessibilityIdentifier("quick-remote")
+
+        let settingsBtn = Button(action: onSettingsTap) {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("空间设置")
+        .accessibilityIdentifier("options")
+        .contextMenu {
+            Button("最近打开", systemImage: "clock", action: onRecentTap)
+            Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
+        }
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    studioBtn.glassEffect(.regular.interactive(), in: .circle)
+                    remoteBtn.glassEffect(.regular.interactive(), in: .circle)
+                    settingsBtn.glassEffect(.regular.interactive(), in: .circle)
+                }
+            }
+        } else {
+            HStack(spacing: 8) {
+                studioBtn.background(.regularMaterial, in: Circle())
+                remoteBtn.background(.regularMaterial, in: Circle())
+                settingsBtn.background(.regularMaterial, in: Circle())
             }
         }
-        .font(.subheadline.weight(.medium))
-        .buttonStyle(SoftPress(fade: false))
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        #else
+        HStack(spacing: 8) {
+            studioBtn.background(.regularMaterial, in: Circle())
+            remoteBtn.background(.regularMaterial, in: Circle())
+            settingsBtn.background(.regularMaterial, in: Circle())
+        }
+        #endif
     }
 }
 

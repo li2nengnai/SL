@@ -95,18 +95,13 @@ struct Panel: View {
                         Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
                     }
                 }
-                #if compiler(>=6.2)
-                if #available(iOS 26.0, *) {
-                    doneItem.sharedBackgroundVisibility(.hidden)
-                } else {
-                    doneItem
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", action: close)
+                        .accessibilityIdentifier("done")
                 }
-                #else
-                doneItem
-                #endif
             }
         }
-        .slSheetSurface()
+        .slPanelSheet()
         .sheet(item: $newItem, onDismiss: {
             if let saved = pendingPin {
                 pendingPin = nil
@@ -118,11 +113,7 @@ struct Panel: View {
                     if mode == .primary { desk.data.active.primary = saved.id }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .slSheetSurface()
-            .presentationDetents([.fraction(0.92)])
-            .presentationCornerRadius(32)
-            .presentationDragIndicator(.visible)
+            .slPanelSheet()
         }
         .onChange(of: newItem != nil || showName) { _, active in
             editingTool = active
@@ -143,18 +134,6 @@ struct Panel: View {
         }
         .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("删除空间", role: .destructive) { desk.data.remove(active.id); close() }
-        }
-    }
-
-    private var doneItem: some ToolbarContent {
-        ToolbarItem(placement: .confirmationAction) {
-            Button(action: close) {
-                Text("完成").fontWeight(.semibold)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("done")
         }
     }
 
@@ -623,7 +602,6 @@ struct Panel: View {
                 .frame(minHeight: 44)
                 .background(SLPalette.sheetFill(for: scheme, reduceTransparency: reduceTransparency,
                                                 legacyOpacity: 1), in: searchShape)
-                .overlay(searchShape.strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: 0.5))
                 .clipShape(searchShape)
 
                 if mode == .library || mode == .add {

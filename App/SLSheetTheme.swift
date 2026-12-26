@@ -75,6 +75,13 @@ private struct SLSheetSurfaceModifier: ViewModifier {
 }
 
 extension View {
+    func slPanelSheet() -> some View {
+        scrollContentBackground(.hidden)
+            .presentationDetents([.fraction(0.92), .large])
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.visible)
+    }
+
     func slSheetSurface() -> some View {
         modifier(SLSheetSurfaceModifier())
     }
@@ -112,7 +119,6 @@ struct SLSheetCard<Content: View>: View {
             }
             .background(SLPalette.sheetFill(for: scheme, reduceTransparency: reduceTransparency,
                                             legacyOpacity: 0.82), in: shape)
-            .overlay(shape.strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: 0.5))
             .clipShape(shape)
             .contentShape(shape)
 

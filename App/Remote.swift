@@ -383,6 +383,8 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
     @Published private(set) var studioReady = false
+    @Published private(set) var videoDecoder: SLVideoDecoder?
+    private var wantsVideo = false
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
     @Published fileprivate var history: [StudioAgentID: [StudioLine]] = [:]
@@ -567,6 +569,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func beginPairScan() {
+        wantsVideo = false
         autoReconnectTask?.cancel()
         autoReconnectTask = nil
         autoReconnectAttempts = 0
@@ -582,7 +585,7 @@ final class RemoteClient: NSObject, ObservableObject {
         stage = .scanning
     }
 
-    func connectTrustedHost(silentResume: Bool = false) {
+    func connectTrustedHost(silentResume: Bool = false, video: Bool = false) {
         guard let rec = pendingSaveRecord ?? trustedHost,
               let fpBytes = Data(hexString: rec.fp) else {
             isSilentReconnecting = false
@@ -598,6 +601,7 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         if !silentResume {
+            wantsVideo = video
             autoReconnectTask?.cancel()
             autoReconnectTask = nil
             autoReconnectAttempts = 0
@@ -712,6 +716,7 @@ final class RemoteClient: NSObject, ObservableObject {
             isInBackground = false
             endBackgroundKeepAliveTask()
             guard wasBackground || suspendedInBackground else { return }
+            videoDecoder?.resetForForeground()
             if suspendedInBackground {
                 suspendedInBackground = false
                 guard pendingSaveRecord != nil || trustedHost != nil, !needsRepair else { return }
@@ -945,7 +950,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 "v": 2,
                 "device_id": devId,
                 "client_nonce": clientNonce,
-                "text_only": true,
+                "text_only": !wantsVideo,
             ]
         }
 
@@ -1073,6 +1078,25 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
+        if case .data(let data) = message {
+            guard wantsVideo, case .viewOnly = stage, !isInBackground, selectingSlot == nil,
+                  let sid = expectedSid, let packet = SLVideoPacket(data, sid: sid) else { return }
+            lastInboundAt = Date()
+            if videoDecoder == nil {
+                windowWaitStartedAt = nil
+                videoDecoder = SLVideoDecoder { [weak self] in
+                    guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
+                          case .viewOnly = self.stage, !self.isInBackground else { return }
+                    self.sendJSON(["type": "request_idr", "sid": sid])
+                }
+            }
+            if packet.isConfig {
+                videoDecoder?.handleAVCCConfig(packet.payload)
+            } else {
+                videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
+            }
+            return
+        }
         guard case .string(let text) = message,
               let pkt = try? JSONDecoder().decode(RemotePacket.self, from: Data(text.utf8)) else { return }
         handleDecodedPacket(pkt, ws: ws, gen: gen)
@@ -1217,9 +1241,13 @@ final class RemoteClient: NSObject, ObservableObject {
                 LiveActivityManager.shared.update(hostName: host, phase: phase, connectionState: label, taskProgress: 1.0, statusDetail: "零抓帧", isConnected: true, staleAfter: 300)
                 UIAccessibility.post(notification: .announcement, argument: label)
             } else {
-                guard pkt.text_only == true else {
+                guard pkt.text_only == true || wantsVideo else {
                     recordTerminalError(domain: "SLProtocol", code: "studio_required", reason: "请先更新电脑伴随端以支持纯文字工作室。")
                     return
+                }
+                if wantsVideo && pkt.text_only == true {
+                    wantsVideo = false
+                    showActionFeedback("电脑端已切回纯文字工作室")
                 }
                 diagnostic.stage = "同步工作室"
                 windowWaitStartedAt = Date()
@@ -1560,6 +1588,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func updateWindow(slot: String, manualOnly: Bool?) {
         if slot != lockedSlot {
+            videoDecoder = nil
             lockedSlot = slot
             lockedManualOnly = false
         }
@@ -1805,6 +1834,7 @@ final class RemoteClient: NSObject, ObservableObject {
         clipboardPayload = nil
         transitionBanner = nil
         actionFeedback = nil
+        videoDecoder = nil
         expectedSid = nil
         expectedVer = nil
     }
@@ -1878,6 +1908,15 @@ final class RemoteClient: NSObject, ObservableObject {
 #if DEBUG && targetEnvironment(simulator)
 extension RemoteClient {
     static func checkRemoteProtocol() {
+        let slv1 = Data([0x53, 0x4C, 0x56, 0x31, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0x0F, 0x42, 0x40,
+                         7, 0x80, 4, 0x38, 0, 2, 1, 0, 0x73, 0x31, 0, 0, 0, 1, 0x65])
+        let idr = SLVideoPacket(slv1, sid: "s1")
+        precondition(idr?.isIDR == true && idr?.isConfig == false && idr?.ptsUs == 1_000_000)
+        precondition(idr?.payload == Data([0, 0, 0, 1, 0x65]))
+        var config = slv1
+        config[5] = 1
+        precondition(SLVideoPacket(config, sid: "s1")?.isConfig == true)
+        precondition(SLVideoPacket(slv1, sid: "s2") == nil && SLVideoPacket(slv1.prefix(28), sid: "s1") == nil)
         let lan = "wss://192.0.2.10:47831/ws"
         let wan = "wss://edge.example.com:47831/ws"
         let primary = "wss://198.51.100.2:47831/ws"
@@ -2588,6 +2627,10 @@ struct RemoteView: View {
                 }
                 .slGlassButton(prominent: isPrimaryAction)
                 if case .disconnected = client.stage {
+                    if client.trustedHost != nil && client.pendingSaveRecord == nil {
+                        Button("连接并查看远程画面") { client.connectTrustedHost(video: true) }
+                            .frame(minHeight: 44)
+                    }
                     Button("预览 SL 工作室") { previewStudio = true }.frame(minHeight: 44)
                 }
 
@@ -3183,7 +3226,18 @@ struct RemoteView: View {
         .padding(.horizontal, 6)
     }
 
+    @ViewBuilder
     private func studioStage(fillsContainer: Bool, allowsZoom: Bool) -> some View {
+        if let decoder = client.videoDecoder, !previewStudio {
+            SLVideoView(decoder: decoder)
+                .background(Color.black)
+                .accessibilityLabel("远程电脑画面")
+        } else {
+            studioScene(fillsContainer: fillsContainer, allowsZoom: allowsZoom)
+        }
+    }
+
+    private func studioScene(fillsContainer: Bool, allowsZoom: Bool) -> some View {
         SLStudioStageView(selectedAgent: $client.studioAgent,
                           agentStates: previewStudio ? client.studioDemoAgentStates : client.agentStates,
                           showDemo: !fillsContainer,

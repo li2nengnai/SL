@@ -178,16 +178,10 @@ struct Home: View {
                 closePanel()
             }, close: closePanel, editingTool: $panelEditingTool)
             .environmentObject(remoteClient)
-            .presentationDetents([.fraction(0.92)])
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(32)
         }
         .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
             NavigationStack { ToolEditor(item: item, pinNew: false) }
-                .scrollContentBackground(.hidden)
-                .slSheetSurface()
-                .presentationDetents([.fraction(0.92)])
-                .presentationDragIndicator(.visible)
+                .slPanelSheet()
         }
         .sheet(isPresented: $graph) { GraphLab() }
         .fullScreenCover(isPresented: $studio, onDismiss: afterStudioDismiss) {
@@ -283,24 +277,23 @@ struct Home: View {
                     }
                 }
             } else {
-                HStack(spacing: 8) {
-                    SLTopFloatingIsland(
-                        spaceName: active.name,
-                        stage: remoteClient.stage,
-                        onStudio: { studio = true },
-                        onSpaces: { page = .spaces },
-                        onRemote: {
-                            if let item = desk.data.tool("remote") {
-                                launch(item)
-                            } else {
-                                remote = true
-                            }
-                        },
-                        onOptions: { page = .options },
-                        onRecent: { page = .recent },
-                        onEdit: beginEdit
-                    )
-                }
+                SLGlassTopBar(
+                    spaceName: active.name,
+                    stage: remoteClient.stage,
+                    onSpaceTap: { page = .spaces },
+                    onStudioTap: { studio = true },
+                    onRemoteTap: {
+                        if let item = desk.data.tool("remote") {
+                            launch(item)
+                        } else {
+                            remote = true
+                        }
+                    },
+                    onSettingsTap: { page = .options },
+                    onRecentTap: { page = .recent },
+                    onEditDesktopTap: beginEdit
+                )
+                .padding(.horizontal, -5)
             }
         }
         .buttonStyle(.plain)
