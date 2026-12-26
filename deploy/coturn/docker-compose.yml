@@ -1,0 +1,44 @@
+# SL TURN 服务（coturn）部署示例
+#
+# 使用前：
+#   1. 在本目录放置真实配置：cp turnserver.conf.example turnserver.conf
+#      并把其中所有 CHANGE_ME 替换为真实值（密钥、realm、ECS 公网 IP、证书路径）。
+#   2. 在 ./certs/ 放置 TLS 证书与私钥（权限 600），文件名与 turnserver.conf 一致。
+#   3. 切勿提交 turnserver.conf、certs/ 或任何真实密钥/IP。
+#
+# ECS 安全组需放行入方向端口（UDP 与 TCP 分别配置）：
+#   - 3478/UDP 和 3478/TCP   STUN/TURN 明文
+#   - 5349/UDP 和 5349/TCP   STUN/TURN over TLS
+#   - 49160-49200/UDP        relay 端口段（须与 turnserver.conf 的 min-port/max-port 一致）
+# 若安全组只放行了 TCP 3478，UDP 中继会静默失败，客户端表现为只走中继时连接超时。
+
+services:
+  coturn:
+    image: coturn/coturn:4.6.3-r3
+    container_name: sl-coturn
+    restart: unless-stopped
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "5349:5349/udp"
+      - "5349:5349/tcp"
+      # relay 端口段，须与 turnserver.conf 的 min-port/max-port 一致
+      - "49160-49200:49160-49200/udp"
+    command:
+      - "--conf=/etc/coturn/turnserver.conf"
+      - "--log-file=stdout"
+    volumes:
+      - "./turnserver.conf:/etc/coturn/turnserver.conf:ro"
+      - "./certs:/etc/coturn/certs:ro"
+    healthcheck:
+      # turnutils_stunclient 向本机 3478 发 STUN Binding 请求，能收到响应即视为存活。
+      test: ["CMD-SHELL", "turnutils_stunclient -p 3478 127.0.0.1 >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
