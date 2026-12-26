@@ -237,6 +237,26 @@ jobs:
           if missing:
               print("missing screenshots: " + ", ".join(missing), file=sys.stderr)
               sys.exit(1)
+
+          def orientation(raw):
+              pos = 8
+              while pos + 8 <= len(raw):
+                  length = struct.unpack(">I", raw[pos:pos + 4])[0]
+                  kind = raw[pos + 4:pos + 8]
+                  data = raw[pos + 8:pos + 8 + length]
+                  if kind == b"eXIf" and len(data) >= 8:
+                      endian = ">" if data[:2] == b"MM" else "<"
+                      ifd = struct.unpack(endian + "I", data[4:8])[0]
+                      count = struct.unpack(endian + "H", data[ifd:ifd + 2])[0]
+                      for i in range(count):
+                          off = ifd + 2 + i * 12
+                          if struct.unpack(endian + "H", data[off:off + 2])[0] == 0x0112:
+                              return struct.unpack(endian + "H", data[off + 8:off + 10])[0]
+                  pos += 12 + length
+                  if kind == b"IEND":
+                      break
+              return 1
+
           digests = {}
           for name in names:
               path = checks / name
@@ -245,15 +265,21 @@ jobs:
                   print(f"{name}: not a PNG", file=sys.stderr)
                   sys.exit(1)
               width, height = struct.unpack(">II", raw[16:24])
-              if (width, height) not in ((1179, 2556), (2556, 1179)):
-                  print(f"{name}: unexpected simulator size {width}x{height}", file=sys.stderr)
+              angle = orientation(raw)
+              shown = (height, width) if angle in (5, 6, 7, 8) else (width, height)
+              if name == "studio-landscape.png":
+                  allowed = ((2556, 1178), (2556, 1179))
+              else:
+                  allowed = ((1178, 2556), (1179, 2556))
+              if shown not in allowed:
+                  print(f"{name}: unexpected displayed size {shown[0]}x{shown[1]} (raw {width}x{height}, orientation={angle})", file=sys.stderr)
                   sys.exit(1)
               digests[name] = hashlib.sha256(raw).hexdigest()
               result = subprocess.run([sys.executable, "tools/check_screens.py", "--ready", str(path)])
               if result.returncode != 0:
                   print(f"{name}: blank or uniform capture", file=sys.stderr)
                   sys.exit(1)
-              print(f"OK {name}: {width}x{height} sha256={digests[name][:12]}")
+              print(f"OK {name}: displayed={shown[0]}x{shown[1]} raw={width}x{height} orientation={angle} sha256={digests[name][:12]}")
           if len(set(digests.values())) != len(names):
               print("duplicate screenshots detected (possible fallback screen)", file=sys.stderr)
               sys.exit(1)
