@@ -12,8 +12,8 @@ struct SLStudioDeskAnchor {
 enum SLStudioAnchors {
     static let muse = SLStudioDeskAnchor(x: 0.21, y: 0.63, coffeePos: CGPoint(x: 0.60, y: 0.28))
     static let antigravity = SLStudioDeskAnchor(x: 0.35, y: 0.68, coffeePos: CGPoint(x: 0.67, y: 0.25))
-    static let codex = SLStudioDeskAnchor(x: 0.51, y: 0.54, coffeePos: CGPoint(x: 0.74, y: 0.29))
-    static let dsh = SLStudioDeskAnchor(x: 0.64, y: 0.67, coffeePos: CGPoint(x: 0.81, y: 0.25))
+    static let codex = SLStudioDeskAnchor(x: 0.54, y: 0.63, coffeePos: CGPoint(x: 0.74, y: 0.29))
+    static let dsh = SLStudioDeskAnchor(x: 0.74, y: 0.65, coffeePos: CGPoint(x: 0.81, y: 0.25))
     static let doubao = SLStudioDeskAnchor(x: 0.87, y: 0.71, coffeePos: CGPoint(x: 0.88, y: 0.29))
 
     static func desk(for id: StudioAgentID) -> SLStudioDeskAnchor {

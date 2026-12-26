@@ -16,10 +16,7 @@ enum SLPalette {
 
     static func sheetFill(for scheme: ColorScheme, reduceTransparency: Bool, legacyOpacity: Double) -> Color {
         if reduceTransparency { return cardFill(for: scheme) }
-        if SLGlassStyle.usesNativeLiquidGlass {
-            return Color.clear
-        }
-        return cardFill(for: scheme).opacity(legacyOpacity)
+        return cardFill(for: scheme).opacity(scheme == .dark ? 0.28 : 0.76)
     }
 
     static func divider(for scheme: ColorScheme) -> Color {
@@ -41,8 +38,6 @@ private struct SLSheetSurfaceModifier: ViewModifier {
         let base = scheme == .dark ? SLPalette.charcoal : SLPalette.paper
         if reduceTransparency {
             content.presentationBackground(base)
-        } else if SLGlassStyle.usesNativeLiquidGlass {
-            content.scrollContentBackground(.hidden).background(Color.clear)
         } else {
             legacySheet(content, base: base)
         }
@@ -129,89 +124,5 @@ struct SLSheetCard<Content: View>: View {
                     .padding(.horizontal, 14)
             }
         }
-    }
-}
-
-struct SLPointerTestPad: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let sensitivity: Double
-
-    @State private var offset: CGSize = .zero
-    @State private var active = false
-
-    private let padHeight: CGFloat = 110
-    private let dotSize: CGFloat = 18
-    private let padShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
-    var body: some View {
-        GeometryReader { proxy in
-            let maxX = max(0, (proxy.size.width - dotSize) * 0.5 - 10)
-            let maxY = max(0, (padHeight - dotSize) * 0.5 - 10)
-            let accent = SLPalette.mistCyan(for: scheme)
-
-            ZStack {
-                padShape
-                    .fill(scheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.04))
-                padShape
-                    .strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: 0.75)
-
-                Circle()
-                    .strokeBorder(accent.opacity(0.25), lineWidth: 1)
-                    .frame(width: 26, height: 26)
-
-                Circle()
-                    .fill(accent)
-                    .frame(width: dotSize, height: dotSize)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(scheme == .dark ? 0.45 : 0.75), lineWidth: 1)
-                    )
-                    .scaleEffect(active ? 1.15 : 1.0)
-                    .offset(offset)
-
-                VStack {
-                    HStack {
-                        Text("试滑区")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(String(format: "%.1f×", sensitivity))
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(accent)
-                    }
-                    Spacer()
-                }
-                .padding(10)
-                .allowsHitTesting(false)
-            }
-            .contentShape(padShape)
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { value in
-                        active = true
-                        let dx = value.translation.width * sensitivity
-                        let dy = value.translation.height * sensitivity
-                        offset = CGSize(
-                            width: min(max(dx, -maxX), maxX),
-                            height: min(max(dy, -maxY), maxY)
-                        )
-                    }
-                    .onEnded { _ in
-                        active = false
-                        if reduceMotion {
-                            offset = .zero
-                        } else {
-                            withAnimation(.spring(duration: 0.34, bounce: 0.24)) {
-                                offset = .zero
-                            }
-                        }
-                    }
-            )
-        }
-        .frame(height: padHeight)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("指针灵敏度试滑区")
-        .accessibilityValue(String(format: "%.1f 倍", sensitivity))
     }
 }

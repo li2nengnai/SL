@@ -32,8 +32,6 @@ struct Panel: View {
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"
     @AppStorage("sl.stillEnhance") private var stillEnhance = true
     @AppStorage("sl.edgeFrost") private var edgeFrost = true
-    @AppStorage("sl.pointerSensitivity") private var pointerSensitivity = 1.0
-    @AppStorage("sl.naturalScroll") private var naturalScroll = true
     @AppStorage("sl.homeMotto") private var homeMotto = "云端常明"
     @AppStorage("sl.voicePolish") private var voicePolish = true
     @AppStorage("sl.voiceCancelHysteresis") private var voiceCancelHysteresis = true
@@ -278,36 +276,7 @@ struct Panel: View {
                         .padding(.horizontal, 16)
                 }
 
-                // 3. 触控与指针
-                SLSheetCard(header: "触控与指针") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("指针灵敏度")
-                            Spacer()
-                            Text(String(format: "%.1f×", pointerSensitivity))
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(value: $pointerSensitivity, in: 0.5...2.5, step: 0.1)
-                            .tint(SLPalette.mistCyan(for: scheme))
-                    }
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 16)
-
-                    rowDivider
-
-                    Toggle("自然滚动", isOn: $naturalScroll)
-                        .tint(Color(uiColor: .systemGreen))
-                        .frame(minHeight: 48)
-                        .padding(.horizontal, 16)
-
-                    rowDivider
-
-                    SLPointerTestPad(sensitivity: pointerSensitivity)
-                        .padding(14)
-                }
-
-                // 4. 首页与外观
+                // 3. 首页与外观
                 SLSheetCard(
                     header: "首页与外观",
                     footer: "长按云海空白处可布置桌面。长按组件可编辑内容或设为主按钮；开启系统的「减弱动态效果」后，云海保持静止。"
@@ -423,7 +392,7 @@ struct Panel: View {
                     .buttonStyle(.plain)
                 }
 
-                // 5. 语音与工作台
+                // 4. 语音与工作台
                 SLSheetCard(header: "语音与工作台") {
                     Toggle("语音润色", isOn: $voicePolish)
                         .tint(Color(uiColor: .systemGreen))
@@ -484,7 +453,7 @@ struct Panel: View {
                     }
                 }
 
-                // 6. 关于与空间管理
+                // 5. 关于与空间管理
                 SLSheetCard(header: "关于与空间管理") {
                     if showStudyModules, let backup = desk.data.tool("/import-export") {
                         Button { choose(backup) } label: {
@@ -561,7 +530,6 @@ struct Panel: View {
             "宿主: \(client.trustedHost.map { RemoteClient.directEndpoint(for: $0) } ?? "未配对")",
             "直连: \(preferDirect), 后台保活: \(bgKeepAlive)",
             "画质: \(videoQuality), 静止增强: \(stillEnhance), 边缘柔化: \(edgeFrost)",
-            String(format: "指针灵敏度: %.1f×, 自然滚动: %@", pointerSensitivity, naturalScroll ? "开" : "关"),
             "语音润色: \(voicePolish), 取消缓冲: \(voiceCancelHysteresis)"
         ].joined(separator: "\n")
         UIPasteboard.general.string = summary

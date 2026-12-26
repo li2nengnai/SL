@@ -384,7 +384,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
     @Published private(set) var studioReady = false
     @Published private(set) var videoDecoder: SLVideoDecoder?
-    private var wantsVideo = false
+    private(set) var wantsVideo = false
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
     @Published fileprivate var history: [StudioAgentID: [StudioLine]] = [:]
@@ -399,15 +399,6 @@ final class RemoteClient: NSObject, ObservableObject {
 
     var isStudioDemoMode: Bool {
         effectiveStudioStatus.isDemo
-    }
-
-    var studioDemoAgentStates: [StudioAgentID: StudioAgentWorkState] {
-        let demo = StudioStatusSnapshot.offlineDemo
-        var result: [StudioAgentID: StudioAgentWorkState] = [:]
-        for id in StudioAgentID.allCases {
-            result[id] = (id == demo.activeAgent) ? .thinking(summary: "演示在岗") : .resting
-        }
-        return result
     }
 
     var agentStates: [StudioAgentID: StudioAgentWorkState] {
@@ -700,6 +691,12 @@ final class RemoteClient: NSObject, ObservableObject {
         case .inactive: break
         case .background:
             isInBackground = true
+            if isSilentReconnecting {
+                autoReconnectTask?.cancel()
+                suspendedInBackground = true
+                clearSession(endLiveActivity: false, preserveStudio: true)
+                return
+            }
             switch stage {
             case .scanning, .connecting, .waiting:
                 cancelToDisconnected()
@@ -1060,6 +1057,8 @@ final class RemoteClient: NSObject, ObservableObject {
         guard let start = windowWaitStartedAt, now.timeIntervalSince(start) > 12 else { return false }
         if selectingSlot != nil {
             recordTerminalError(domain: "SLProtocol", code: "selection_timeout", reason: "电脑未确认目标窗口，请重新连接。")
+        } else if wantsVideo {
+            recordTerminalError(domain: "SLTimeout", code: "video_timeout", reason: "未收到远程画面，请检查电脑端视频服务。")
         } else {
             recordTerminalError(domain: "SLProtocol", code: "studio_timeout", reason: "未收到工作室状态，请重新连接。")
         }
@@ -1083,7 +1082,6 @@ final class RemoteClient: NSObject, ObservableObject {
                   let sid = expectedSid, let packet = SLVideoPacket(data, sid: sid) else { return }
             lastInboundAt = Date()
             if videoDecoder == nil {
-                windowWaitStartedAt = nil
                 videoDecoder = SLVideoDecoder { [weak self] in
                     guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
                           case .viewOnly = self.stage, !self.isInBackground else { return }
@@ -1093,6 +1091,13 @@ final class RemoteClient: NSObject, ObservableObject {
             if packet.isConfig {
                 videoDecoder?.handleAVCCConfig(packet.payload)
             } else {
+                if packet.isIDR, windowWaitStartedAt != nil {
+                    windowWaitStartedAt = nil
+                    autoReconnectAttempts = 0
+                    isSilentReconnecting = false
+                    diagnostic.stage = "远程画面已连接"
+                    syncLiveActivity()
+                }
                 videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
             }
             return
@@ -1246,14 +1251,15 @@ final class RemoteClient: NSObject, ObservableObject {
                     return
                 }
                 if wantsVideo && pkt.text_only == true {
-                    wantsVideo = false
-                    showActionFeedback("电脑端已切回纯文字工作室")
+                    recordTerminalError(domain: "SLProtocol", code: "video_unavailable", reason: "电脑端只提供文字连接，请开启远程视频后重试。")
+                    return
                 }
-                diagnostic.stage = "同步工作室"
+                diagnostic.stage = wantsVideo ? "等待远程画面" : "同步工作室"
                 windowWaitStartedAt = Date()
                 controlEnabled = pkt.control_enabled ?? false
                 updateWindow(slot: pkt.locked_slot ?? "full_screen", manualOnly: pkt.manual_only)
                 stage = .viewOnly(host: host, code: code)
+                if wantsVideo { sendJSON(["type": "request_idr", "sid": sid]) }
                 requestWindowList()
                 if let targetSlot = pendingInitialSlot, targetSlot != lockedSlot {
                     resumeTargetSlot = targetSlot
@@ -1319,9 +1325,11 @@ final class RemoteClient: NSObject, ObservableObject {
             updateWindowStatus(pkt)
             if !studioReady, case .viewOnly = stage {
                 studioReady = true
-                autoReconnectAttempts = 0
-                isSilentReconnecting = false
-                diagnostic.stage = "工作室已连接"
+                if !wantsVideo {
+                    autoReconnectAttempts = 0
+                    isSilentReconnecting = false
+                    diagnostic.stage = "工作室已连接"
+                }
                 diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
                 finishSelection()
                 syncLiveActivity()
@@ -1458,7 +1466,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     private func finishSelection() {
         guard studioReady, selectingSlot == nil else { return }
-        windowWaitStartedAt = nil
+        if !wantsVideo { windowWaitStartedAt = nil }
         pendingInitialSlot = nil
         if pendingPullClipboard {
             pendingPullClipboard = false
@@ -1480,7 +1488,8 @@ final class RemoteClient: NSObject, ObservableObject {
             connectTrustedHost(silentResume: true)
             return
         }
-        if (transportFailure || domain == "SLTimeout"),
+        let retryable = transportFailure || domain == "SLTimeout"
+        if retryable,
            !hasReceivedServerResponse, !isPairingFlow, !needsRepair, !pendingFallbackEndpoints.isEmpty, let fpBytes = activeFpBytes {
             let next = pendingFallbackEndpoints.removeFirst()
             activeRouteLabel = next.label
@@ -1498,7 +1507,7 @@ final class RemoteClient: NSObject, ObservableObject {
             suspendSocketForBackground()
             return
         }
-        if hasReceivedServerResponse, !isInBackground, transportFailure, !isPairingFlow, !needsRepair,
+        if hasReceivedServerResponse || isSilentReconnecting, !isInBackground, retryable, !isPairingFlow, !needsRepair,
            (pendingSaveRecord != nil || trustedHost != nil), autoReconnectAttempts < 2 {
             autoReconnectAttempts += 1
             let attempt = autoReconnectAttempts
@@ -1958,6 +1967,24 @@ extension RemoteClient {
         precondition(UIImage(named: "studio_bg") != nil)
         let client = RemoteClient()
         let ws = URLSession.shared.webSocketTask(with: URL(string: primary)!)
+        let video = RemoteClient()
+        video.pendingSaveRecord = oldHost
+        video.wantsVideo = true
+        video.stage = .viewOnly(host: "test", code: "")
+        video.expectedSid = "s1"
+        video.hasReceivedServerResponse = true
+        video.windowWaitStartedAt = Date()
+        video.handleMessage(.string(#"{"type":"window_list","slots":[]}"#), ws: ws, gen: 0)
+        precondition(video.windowWaitStartedAt != nil && video.videoDecoder == nil)
+        video.handleMessage(.data(slv1), ws: ws, gen: 0)
+        precondition(video.videoDecoder != nil && video.windowWaitStartedAt == nil)
+        video.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "lost")
+        precondition(video.isSilentReconnecting && video.autoReconnectAttempts == 1 && video.wantsVideo)
+        video.hasReceivedServerResponse = false
+        video.recordTerminalError(domain: "SLTimeout", code: "initial_10s", reason: "lost")
+        precondition(video.autoReconnectAttempts == 2 && video.wantsVideo)
+        video.cancelToDisconnected()
+        precondition(!video.isSilentReconnecting && video.autoReconnectTask == nil)
         client.stage = .connecting(host: "test")
         client.handleMessage(.string(#"{"type":"control_mode","control_enabled":true}"#), ws: ws, gen: 0)
         precondition(!client.controlEnabled && !client.hasReceivedServerResponse)
@@ -2117,8 +2144,8 @@ extension RemoteClient {
         // Studio 2.0: studio_status live/demo sync, 5 anchors, draft-only guard
         precondition(StudioCharacterSkin.defaultSkins[.muse]?.workAnchor == CGPoint(x: 0.21, y: 0.37))
         precondition(StudioCharacterSkin.defaultSkins[.antigravity]?.workAnchor == CGPoint(x: 0.35, y: 0.32))
-        precondition(StudioCharacterSkin.defaultSkins[.codex]?.workAnchor == CGPoint(x: 0.51, y: 0.46))
-        precondition(StudioCharacterSkin.defaultSkins[.dsh]?.workAnchor == CGPoint(x: 0.64, y: 0.33))
+        precondition(StudioCharacterSkin.defaultSkins[.codex]?.workAnchor == CGPoint(x: 0.54, y: 0.37))
+        precondition(StudioCharacterSkin.defaultSkins[.dsh]?.workAnchor == CGPoint(x: 0.74, y: 0.35))
         precondition(StudioCharacterSkin.defaultSkins[.doubao]?.workAnchor == CGPoint(x: 0.87, y: 0.29))
         client.handleMessage(.string(#"{"type":"studio_status","ticket":"SL-Studio-2.0","stage":"coding","agent":"antigravity","alive":true,"last_poll":"14:20:00","demo":false,"ts":1798266000}"#), ws: ws, gen: 0)
         precondition(client.studioStatus?.ticket == "SL-Studio-2.0" && client.studioStatus?.alive == true && !client.isStudioDemoMode)
@@ -2281,7 +2308,6 @@ struct RemoteView: View {
     @State private var confirmForget = false
     @State private var showBoard = false
     @State private var showLog = false
-    @State private var previewStudio = false
     @State private var inspectedAgent: StudioAgentID?
     @State private var agentDraftInput = ""
     @AppStorage("slReviewAlerts") private var reviewAlerts = false
@@ -2310,10 +2336,10 @@ struct RemoteView: View {
             case .scanning:
                 scannerView
             case .viewOnly(let host, _):
-                workbenchView(host: host)
+                connectedView(host: host)
             case .connecting(let host):
                 if client.isSilentReconnecting {
-                    workbenchView(host: host)
+                    connectedView(host: host)
                 } else {
                     statusCardView(
                         navTitle: "连接我的电脑",
@@ -2342,7 +2368,7 @@ struct RemoteView: View {
                     icon: "lock.desktopcomputer",
                     accent: waitAccent,
                     title: statusTitle,
-                    subtitle: "已完成设备身份认证，当前未传输任何桌面画面。R2 不支持远程解锁；电脑桌面解锁后将自动进入工作室。",
+                    subtitle: client.wantsVideo ? "电脑解锁后将自动进入远程画面。" : "电脑解锁后将自动进入工作室。",
                     actionTitle: "断开连接",
                     isPrimaryAction: false
                 ) { client.disconnect(reason: "已主动断开连接") }
@@ -2358,7 +2384,7 @@ struct RemoteView: View {
                     isPrimaryAction: true
                 ) {
                     if canSaveRetry { client.retrySaveTrustedHost() }
-                    else if client.trustedHost != nil && !client.needsRepair { client.connectTrustedHost() }
+                    else if client.trustedHost != nil && !client.needsRepair { client.connectTrustedHost(video: client.wantsVideo) }
                     else { client.beginPairScan() }
                 }
             case .failed(let reason):
@@ -2373,11 +2399,11 @@ struct RemoteView: View {
                     isPrimaryAction: true
                 ) {
                     if canSaveRetry { client.retrySaveTrustedHost() }
-                    else if client.trustedHost != nil && !client.needsRepair { client.connectTrustedHost() }
+                    else if client.trustedHost != nil && !client.needsRepair { client.connectTrustedHost(video: client.wantsVideo) }
                     else { client.beginPairScan() }
                 }
             default:
-                if previewStudio { workbenchView(host: "离线预览") } else { homeEntryView }
+                homeEntryView
             }
         }
         .onChange(of: client.lockedSlot) { _, slot in
@@ -2626,12 +2652,9 @@ struct RemoteView: View {
                         .padding(.horizontal, 16).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 54)
                 }
                 .slGlassButton(prominent: isPrimaryAction)
-                if case .disconnected = client.stage {
-                    if client.trustedHost != nil && client.pendingSaveRecord == nil {
-                        Button("连接并查看远程画面") { client.connectTrustedHost(video: true) }
-                            .frame(minHeight: 44)
-                    }
-                    Button("预览 SL 工作室") { previewStudio = true }.frame(minHeight: 44)
+                if case .disconnected = client.stage, client.trustedHost != nil, client.pendingSaveRecord == nil {
+                    Button("连接并查看远程画面") { client.connectTrustedHost(video: true) }
+                        .frame(minHeight: 44)
                 }
 
                 if let secondaryTitle, let secondaryAction {
@@ -2851,6 +2874,31 @@ struct RemoteView: View {
         .padding(.horizontal, 12)
     }
 
+    @ViewBuilder
+    private func connectedView(host: String) -> some View {
+        if client.wantsVideo {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let decoder = client.videoDecoder {
+                    SLVideoView(decoder: decoder)
+                        .accessibilityLabel("远程电脑画面")
+                        .accessibilityIdentifier("remote-video")
+                } else {
+                    ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                Button("结束") { client.cancelToDisconnected() }
+                    .frame(minWidth: 60, minHeight: 44)
+                    .slGlass(in: Capsule(), style: .remote, interactive: true)
+                    .padding(.horizontal, 12)
+            }
+            .environment(\.colorScheme, .dark)
+        } else {
+            workbenchView(host: host)
+        }
+    }
+
     private func workbenchView(host: String) -> some View {
         GeometryReader { viewport in
             // 内层保留完整安全区，外层提供键盘上方可用的高度。
@@ -2861,7 +2909,7 @@ struct RemoteView: View {
 
                 if landscape {
                     ZStack {
-                        studioStage(fillsContainer: true, allowsZoom: false)
+                        studioScene(fillsContainer: true, allowsZoom: false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .ignoresSafeArea()
 
@@ -2890,7 +2938,7 @@ struct RemoteView: View {
                             .padding(.horizontal, 12)
 
                         if !hideStage {
-                            studioStage(fillsContainer: false, allowsZoom: true)
+                            studioScene(fillsContainer: false, allowsZoom: true)
                                 .frame(width: size.width, height: size.width * 9 / 16)
                             portraitPartnerStatusCard
                                 .padding(.horizontal, 12)
@@ -2924,14 +2972,6 @@ struct RemoteView: View {
         SLOrientationLocker.request(landscape: landscape) { client.notifyUser($0) }
     }
 
-    private var activeStudioStatus: StudioStatusSnapshot {
-        previewStudio ? .offlineDemo : client.effectiveStudioStatus
-    }
-
-    private var isStudioDemoDisplay: Bool {
-        previewStudio || client.isStudioDemoMode
-    }
-
     private func seatName(for agent: StudioAgentID) -> String {
         switch agent {
         case .muse: return "白板区"
@@ -2943,9 +2983,9 @@ struct RemoteView: View {
     }
 
     private func partnerDutyLabel(for agent: StudioAgentID) -> String {
-        let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
+        let states = client.agentStates
         let state = states[agent] ?? .idle
-        if isStudioDemoDisplay {
+        if client.isStudioDemoMode {
             return state.isWorking ? "演示在岗" : "演示休息"
         }
         switch state {
@@ -2961,11 +3001,11 @@ struct RemoteView: View {
     }
 
     private func landscapeHeader(host: String) -> some View {
-        let status = activeStudioStatus
+        let status = client.effectiveStudioStatus
         return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Text("SL 工作室").font(.subheadline.weight(.semibold))
-                Text(isStudioDemoDisplay ? "离线演示" : host)
+                Text(client.isStudioDemoMode ? "离线演示" : host)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -3006,20 +3046,18 @@ struct RemoteView: View {
 
                 studioOverflowMenu
 
-                Button(previewStudio ? "返回" : "结束") {
-                    if previewStudio { previewStudio = false } else { client.disconnect() }
-                }
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
-                .frame(minHeight: 44)
-                .buttonStyle(.plain)
+                Button("结束") { client.disconnect() }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 44)
+                    .buttonStyle(.plain)
             }
             .slGlass(in: Capsule(), style: .home)
         }
     }
 
     private var landscapeAgentDock: some View {
-        let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
+        let states = client.agentStates
         return HStack(spacing: 4) {
             ForEach(StudioAgentID.allCases) { id in
                 let selected = client.studioAgent == id
@@ -3057,9 +3095,9 @@ struct RemoteView: View {
 
     private var portraitPartnerStatusCard: some View {
         let agent = client.studioAgent
-        let status = activeStudioStatus
+        let status = client.effectiveStudioStatus
         let dutyText = partnerDutyLabel(for: agent)
-        let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
+        let states = client.agentStates
         return Button {
             openAgentCard(agent)
         } label: {
@@ -3077,7 +3115,7 @@ struct RemoteView: View {
                             .foregroundStyle(subText)
                         Text(dutyText)
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(isStudioDemoDisplay ? waitAccent : viewOnlyAccent)
+                            .foregroundStyle(client.isStudioDemoMode ? waitAccent : viewOnlyAccent)
                     }
                     Text("\(status.ticket) · \(status.stage)")
                         .font(.caption)
@@ -3085,9 +3123,9 @@ struct RemoteView: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                Text(isStudioDemoDisplay ? "演示态" : (status.alive ? "在线" : "哨兵离线"))
+                Text(client.isStudioDemoMode ? "演示态" : (status.alive ? "在线" : "哨兵离线"))
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(isStudioDemoDisplay ? waitAccent : (status.alive ? .green : subText))
+                    .foregroundStyle(client.isStudioDemoMode ? waitAccent : (status.alive ? .green : subText))
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -3117,9 +3155,9 @@ struct RemoteView: View {
     }
 
     private func agentDetailSheet(for agent: StudioAgentID) -> some View {
-        let status = activeStudioStatus
+        let status = client.effectiveStudioStatus
         let slot = agent.rawValue
-        let canSwitchSlot = !previewStudio && client.controlEnabled && agent != .muse && client.lockedSlot != slot
+        let canSwitchSlot = client.controlEnabled && agent != .muse && client.lockedSlot != slot
         return NavigationStack {
             Form {
                 Section("伙伴状态") {
@@ -3144,13 +3182,11 @@ struct RemoteView: View {
                         )
                     }
                     if !canSwitchSlot {
-                        Text(previewStudio
-                             ? "离线演示态：仅切换工作室聚焦，不连接电脑窗口。"
-                             : (agent == .muse
-                                ? "Muse 为看板总控，不直接锁定终端窗口。"
-                                : (client.lockedSlot == slot
-                                   ? "当前已锁定 \(agent.title) 窗口。"
-                                   : "当前为只读模式：开启电脑端操控后可切换输入窗口。")))
+                        Text(agent == .muse
+                             ? "Muse 为看板总控，不直接锁定终端窗口。"
+                             : (client.lockedSlot == slot
+                                ? "当前已锁定 \(agent.title) 窗口。"
+                                : "当前为只读模式：开启电脑端操控后可切换输入窗口。"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     }
@@ -3186,7 +3222,6 @@ struct RemoteView: View {
         Menu {
             Button("白板工单进度", systemImage: "list.bullet.rectangle") { showBoard = true }
             Button("刷新在线状态", systemImage: "arrow.clockwise") { client.requestWindowList() }
-                .disabled(previewStudio)
             Button(reviewAlerts ? "关闭待查看通知" : "开启待查看通知", systemImage: "bell") {
                 if reviewAlerts {
                     reviewAlerts = false
@@ -3207,7 +3242,7 @@ struct RemoteView: View {
     private func studioHeader(host: String, landscape: Bool) -> some View {
         HStack(spacing: 6) {
             Text("SL 工作室").font(.headline)
-            Text(isStudioDemoDisplay ? "离线演示" : host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(client.isStudioDemoMode ? "离线演示" : host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             Button {
                 requestOrientation(landscape: !landscape)
@@ -3219,27 +3254,14 @@ struct RemoteView: View {
             .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
             .accessibilityIdentifier("studio-orientation-toggle")
             studioOverflowMenu
-            Button(previewStudio ? "返回" : "结束") {
-                if previewStudio { previewStudio = false } else { client.disconnect() }
-            }.frame(minHeight: 44)
+            Button("结束") { client.disconnect() }.frame(minHeight: 44)
         }
         .padding(.horizontal, 6)
     }
 
-    @ViewBuilder
-    private func studioStage(fillsContainer: Bool, allowsZoom: Bool) -> some View {
-        if let decoder = client.videoDecoder, !previewStudio {
-            SLVideoView(decoder: decoder)
-                .background(Color.black)
-                .accessibilityLabel("远程电脑画面")
-        } else {
-            studioScene(fillsContainer: fillsContainer, allowsZoom: allowsZoom)
-        }
-    }
-
     private func studioScene(fillsContainer: Bool, allowsZoom: Bool) -> some View {
         SLStudioStageView(selectedAgent: $client.studioAgent,
-                          agentStates: previewStudio ? client.studioDemoAgentStates : client.agentStates,
+                          agentStates: client.agentStates,
                           showDemo: !fillsContainer,
                           fillsContainer: fillsContainer,
                           allowsZoom: allowsZoom) { target in
@@ -3253,7 +3275,7 @@ struct RemoteView: View {
             case .agent(let id):
                 openAgentCard(id)
             case .coffeeMachine:
-                if !previewStudio { client.requestWindowList() }
+                client.requestWindowList()
             case .beanbag: break
             }
         }
@@ -3274,7 +3296,7 @@ struct RemoteView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 1) {
                             Label(agent.title, systemImage: "chevron.down").font(.headline)
-                            if !previewStudio, let slot = client.slots.first(where: { $0.slot == agent.rawValue }) {
+                            if let slot = client.slots.first(where: { $0.slot == agent.rawValue }) {
                                 Text(slot.onlineStatus).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -3301,19 +3323,19 @@ struct RemoteView: View {
     }
 
     private var studioBoard: some View {
-        let status = activeStudioStatus
+        let status = client.effectiveStudioStatus
         return NavigationStack {
             List {
                 Section {
                     LabeledContent("单号", value: status.ticket)
                     LabeledContent("阶段", value: status.stage)
                     LabeledContent("在岗伙伴", value: status.activeAgentTitle)
-                    LabeledContent("哨兵状态", value: isStudioDemoDisplay ? "离线演示" : (status.alive ? "运行中" : "未在线"))
+                    LabeledContent("哨兵状态", value: client.isStudioDemoMode ? "离线演示" : (status.alive ? "运行中" : "未在线"))
                     LabeledContent("最近轮询", value: status.lastPollDisplay)
                 } header: {
-                    Text(isStudioDemoDisplay ? "白板工单进度（离线演示态）" : "白板工单进度")
+                    Text(client.isStudioDemoMode ? "白板工单进度（离线演示态）" : "白板工单进度")
                 } footer: {
-                    if isStudioDemoDisplay {
+                    if client.isStudioDemoMode {
                         Text("当前处于离线演示态（未连接实时哨兵或伴随端返回 demo=true），展示占位进度，不代表实时任务状态。")
                     }
                 }
@@ -3388,7 +3410,7 @@ struct RemoteView: View {
                         if !output.isEmpty {
                             Text(verbatim: output)
                         } else {
-                            Text(previewStudio ? "连接电脑后显示实时文字" : "暂无可读文字")
+                            Text("暂无可读文字")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -3411,9 +3433,7 @@ struct RemoteView: View {
         let agent = client.studioAgent
         let slot = agent.rawValue
         VStack(spacing: 6) {
-            if previewStudio {
-                Text("离线预览 · 点演示模拟加班，点咖啡机恢复").font(.footnote)
-            } else if !client.isViewReady {
+            if !client.isViewReady {
                 Text(client.isSelectingWindow ? "正在确认输入目标…" : "正在同步工作室…")
             } else if agent == .muse {
                 Button("查看派单状态") { showBoard = true }.slGlassButton()
