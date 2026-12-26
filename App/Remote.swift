@@ -384,6 +384,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
     @Published private(set) var studioReady = false
     @Published private(set) var videoDecoder: SLVideoDecoder?
+    @Published private(set) var videoJPEG: UIImage?
     private(set) var wantsVideo = false
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
@@ -957,6 +958,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 "device_id": devId,
                 "client_nonce": clientNonce,
                 "text_only": !wantsVideo,
+                "bin_frames": wantsVideo,
             ]
         }
 
@@ -1085,29 +1087,64 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    private func decodeSLF2(_ data: Data, sid: String) -> UIImage? {
+        guard data.count > 24, data.starts(with: "SLF2".utf8), let version = expectedVer else { return nil }
+        let start = data.startIndex
+        func u16(_ offset: Int) -> Int {
+            Int(data[start + offset]) << 8 | Int(data[start + offset + 1])
+        }
+        let sidLength = Int(data[start + 23])
+        guard u16(5) == (version & 0xffff), data.count > 24 + sidLength,
+              data.dropFirst(24).prefix(sidLength).elementsEqual(sid.utf8) else { return nil }
+        let size = CGSize(width: u16(11), height: u16(13))
+        let bounds = CGRect(origin: .zero, size: size)
+        let rect = CGRect(x: u16(15), y: u16(17), width: u16(19), height: u16(21))
+        guard size.width * size.height <= 16_777_216, !rect.isEmpty, bounds.contains(rect),
+              let image = UIImage(data: data.dropFirst(24 + sidLength)), image.size == rect.size else { return nil }
+        if data[start + 4] & 1 != 0 { return rect == bounds ? image : nil }
+
+        // Native-resolution still tiles follow a scaled full frame.
+        guard let base = videoJPEG else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            base.draw(in: bounds)
+            image.draw(in: rect)
+        }
+    }
+
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
         if case .data(let data) = message {
             guard wantsVideo, case .viewOnly = stage, !isInBackground, selectingSlot == nil,
-                  let sid = expectedSid, let packet = SLVideoPacket(data, sid: sid) else { return }
-            lastInboundAt = Date()
-            if videoDecoder == nil {
-                videoDecoder = SLVideoDecoder { [weak self] in
-                    guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
-                          case .viewOnly = self.stage, !self.isInBackground else { return }
-                    self.sendJSON(["type": "request_idr", "sid": sid])
+                  let sid = expectedSid else { return }
+            if let packet = SLVideoPacket(data, sid: sid) {
+                if videoDecoder == nil {
+                    videoJPEG = nil
+                    videoDecoder = SLVideoDecoder { [weak self] in
+                        guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
+                              case .viewOnly = self.stage, !self.isInBackground else { return }
+                        self.sendJSON(["type": "request_idr", "sid": sid])
+                    }
                 }
-            }
-            if packet.isConfig {
-                videoDecoder?.handleAVCCConfig(packet.payload)
+                if packet.isConfig {
+                    videoDecoder?.handleAVCCConfig(packet.payload)
+                } else {
+                    videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
+                }
+            } else if let image = decodeSLF2(data, sid: sid) {
+                if videoDecoder != nil { videoDecoder = nil }
+                videoJPEG = image
             } else {
-                if packet.isIDR, windowWaitStartedAt != nil {
-                    windowWaitStartedAt = nil
-                    autoReconnectAttempts = 0
-                    isSilentReconnecting = false
-                    diagnostic.stage = "远程画面已连接"
-                    syncLiveActivity()
-                }
-                videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
+                return
+            }
+            lastInboundAt = Date()
+            if windowWaitStartedAt != nil {
+                windowWaitStartedAt = nil
+                autoReconnectAttempts = 0
+                isSilentReconnecting = false
+                diagnostic.stage = "远程画面已连接"
+                syncLiveActivity()
             }
             return
         }
@@ -1607,6 +1644,7 @@ final class RemoteClient: NSObject, ObservableObject {
     private func updateWindow(slot: String, manualOnly: Bool?) {
         if slot != lockedSlot {
             videoDecoder = nil
+            videoJPEG = nil
             lockedSlot = slot
             lockedManualOnly = false
         }
@@ -1853,6 +1891,7 @@ final class RemoteClient: NSObject, ObservableObject {
         transitionBanner = nil
         actionFeedback = nil
         videoDecoder = nil
+        videoJPEG = nil
         expectedSid = nil
         expectedVer = nil
     }
@@ -1981,12 +2020,24 @@ extension RemoteClient {
         video.wantsVideo = true
         video.stage = .viewOnly(host: "test", code: "")
         video.expectedSid = "s1"
+        video.expectedVer = 7
         video.hasReceivedServerResponse = true
         video.windowWaitStartedAt = Date()
         video.handleMessage(.string(#"{"type":"window_list","slots":[]}"#), ws: ws, gen: 0)
         precondition(video.windowWaitStartedAt != nil && video.videoDecoder == nil)
+        video.handleMessage(.data(config), ws: ws, gen: 0)
+        precondition(video.windowWaitStartedAt == nil)
         video.handleMessage(.data(slv1), ws: ws, gen: 0)
         precondition(video.videoDecoder != nil && video.windowWaitStartedAt == nil)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 4, height: 4)
+        var jpeg = Data([83, 76, 70, 50, 1, 0, 7, 0, 0, 0, 1, 0, 4, 0, 4, 0, 0, 0, 0, 0, 4, 0, 4, 2, 115, 49])
+        jpeg.append(UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 1) { _ in })
+        video.windowWaitStartedAt = Date()
+        precondition(video.decodeSLF2(jpeg, sid: "s2") == nil)
+        video.handleMessage(.data(jpeg), ws: ws, gen: 0)
+        precondition(video.videoJPEG?.size == size && video.videoDecoder == nil && video.windowWaitStartedAt == nil)
         video.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "lost")
         precondition(video.isSilentReconnecting && video.autoReconnectAttempts == 1 && video.wantsVideo)
         video.hasReceivedServerResponse = false
@@ -2890,6 +2941,10 @@ struct RemoteView: View {
                 Color.black.ignoresSafeArea()
                 if let decoder = client.videoDecoder {
                     SLVideoView(decoder: decoder)
+                        .accessibilityLabel("远程电脑画面")
+                        .accessibilityIdentifier("remote-video")
+                } else if let image = client.videoJPEG {
+                    Image(uiImage: image).resizable().scaledToFit()
                         .accessibilityLabel("远程电脑画面")
                         .accessibilityIdentifier("remote-video")
                 } else {

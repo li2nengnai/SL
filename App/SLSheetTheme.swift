@@ -72,6 +72,7 @@ private struct SLSheetSurfaceModifier: ViewModifier {
 extension View {
     func slPanelSheet() -> some View {
         scrollContentBackground(.hidden)
+            .slSheetSurface()
             .presentationDetents([.fraction(0.92), .large])
             .presentationContentInteraction(.scrolls)
             .presentationDragIndicator(.visible)

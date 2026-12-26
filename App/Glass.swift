@@ -7,14 +7,7 @@ enum SLGlassStyle {
     case remote
     case clear
 
-    static var usesNativeLiquidGlass: Bool {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            return true
-        }
-        #endif
-        return false
-    }
+    static let usesNativeLiquidGlass = false
 }
 
 struct SLGlassGroup<Content: View>: View {
@@ -44,8 +37,6 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
     let style: SLGlassStyle
-    let tint: Color?
-    let interactive: Bool
 
     private var opaqueFill: Color {
         switch style {
@@ -84,28 +75,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            if isReducedDemo {
-                content.background(opaqueFill, in: shape)
-            } else {
-                switch (style, interactive) {
-                case (.clear, true):
-                    content.glassEffect(.clear.interactive(), in: shape)
-                case (.clear, false):
-                    content.glassEffect(.clear, in: shape)
-                case (_, true):
-                    content.glassEffect(.regular.interactive(), in: shape)
-                case (_, false):
-                    content.glassEffect(.regular, in: shape)
-                }
-            }
-        } else {
-            legacyBody(content)
-        }
-        #else
         legacyBody(content)
-        #endif
     }
 
     @ViewBuilder
@@ -149,22 +119,23 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
 }
 
+private struct SLGlassButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(prominent ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Capsule())
+            .slGlass(in: Capsule(), style: .home)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
 extension View {
-    @ViewBuilder
     func slGlassButton(prominent: Bool = false) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            if prominent {
-                buttonStyle(.glassProminent)
-            } else {
-                buttonStyle(.glass)
-            }
-        } else {
-            buttonStyle(.bordered)
-        }
-        #else
-        buttonStyle(.bordered)
-        #endif
+        buttonStyle(SLGlassButtonStyle(prominent: prominent))
     }
 
     func slGlass<S: InsettableShape>(
@@ -173,7 +144,7 @@ extension View {
         tint: Color? = nil,
         interactive: Bool = false
     ) -> some View {
-        modifier(SLGlassModifier(shape: shape, style: style, tint: tint, interactive: interactive))
+        modifier(SLGlassModifier(shape: shape, style: style))
     }
 
     @ViewBuilder

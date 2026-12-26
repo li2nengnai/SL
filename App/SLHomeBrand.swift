@@ -44,9 +44,8 @@ struct SLGlassTopBar: View {
         }
     }
 
-    @ViewBuilder
     private var leftCapsule: some View {
-        let label = Button(action: onSpaceTap) {
+        Button(action: onSpaceTap) {
             HStack(spacing: 8) {
                 Text("SL")
                     .font(.custom("Georgia-BoldItalic", size: 18))
@@ -74,16 +73,7 @@ struct SLGlassTopBar: View {
         .accessibilityLabel("SL · " + spaceName)
         .accessibilityValue(stage.connectionLabel)
         .accessibilityHint("切换或新建空间")
-
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            label.glassEffect(.regular.interactive(), in: .capsule)
-        } else {
-            label.background(.regularMaterial, in: Capsule())
-        }
-        #else
-        label.background(.regularMaterial, in: Capsule())
-        #endif
+        .slGlass(in: Capsule(), style: .home)
     }
 
     @ViewBuilder
@@ -130,29 +120,11 @@ struct SLGlassTopBar: View {
             Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
         }
 
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    studioBtn.glassEffect(.regular.interactive(), in: .circle)
-                    remoteBtn.glassEffect(.regular.interactive(), in: .circle)
-                    settingsBtn.glassEffect(.regular.interactive(), in: .circle)
-                }
-            }
-        } else {
-            HStack(spacing: 8) {
-                studioBtn.background(.regularMaterial, in: Circle())
-                remoteBtn.background(.regularMaterial, in: Circle())
-                settingsBtn.background(.regularMaterial, in: Circle())
-            }
-        }
-        #else
         HStack(spacing: 8) {
-            studioBtn.background(.regularMaterial, in: Circle())
-            remoteBtn.background(.regularMaterial, in: Circle())
-            settingsBtn.background(.regularMaterial, in: Circle())
+            studioBtn.slGlass(in: Circle(), style: .home)
+            remoteBtn.slGlass(in: Circle(), style: .home)
+            settingsBtn.slGlass(in: Circle(), style: .home)
         }
-        #endif
     }
 }
 
