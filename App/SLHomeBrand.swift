@@ -24,50 +24,60 @@ struct SLTopFloatingIsland: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     let spaceName: String
-    let isMakeActive: Bool
     let stage: RemoteStage
     let onStudio: () -> Void
     let onSpaces: () -> Void
-    let onMake: () -> Void
     let onRemote: () -> Void
     let onOptions: () -> Void
     let onRecent: () -> Void
     let onEdit: () -> Void
 
     var body: some View {
-        VStack(spacing: 4) {
-            SLGlassGroup(spacing: 10) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 7) {
-                        Text("SL").font(.custom("Georgia-BoldItalic", size: 27))
+        SLGlassGroup(spacing: 12) {
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Text("SL").font(.custom("Georgia-BoldItalic", size: 23))
                         Image(systemName: "circle.fill")
                             .font(.system(size: 6))
                             .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? Color.orange : Color.secondary)
+                            .frame(width: 6, height: 6)
                             .symbolEffect(.pulse, options: .repeating,
                                           isActive: stage.isConnected && !reduceMotion && scenePhase == .active)
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("SL · " + stage.connectionLabel)
                     .accessibilityIdentifier("home-connection")
-                    Spacer(minLength: 0)
-                    HStack(spacing: 0) {
-                        Button(action: onStudio) {
-                            Text("工作室").frame(minWidth: 68, minHeight: 44).contentShape(Rectangle())
+                    Button(action: onSpaces) {
+                        HStack(spacing: 4) {
+                            Text(spaceName).lineLimit(1).truncationMode(.tail)
+                            Image(systemName: "chevron.down").font(.caption2.bold())
                         }
-                            .accessibilityIdentifier("quick-studio")
-                        Divider().frame(height: 16)
-                        Button(action: onRemote) {
-                            Text("远程").frame(minWidth: 56, minHeight: 44).contentShape(Rectangle())
-                        }
-                            .accessibilityIdentifier("quick-remote")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .font(.subheadline.weight(.medium))
-                    .slGlass(in: Capsule(), style: .home, interactive: true)
+                    .accessibilityIdentifier("spaces")
+                    .accessibilityHint("切换或新建空间")
+                }
+                .padding(.horizontal, 12)
+                .slGlass(in: Capsule(), style: .home, interactive: true)
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 0) {
+                    Button(action: onStudio) {
+                        Text("工作室").frame(minWidth: 64, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("quick-studio")
+                    Divider().frame(height: 16)
+                    Button(action: onRemote) {
+                        Text("远程").frame(minWidth: 52, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("quick-remote")
+                    Divider().frame(height: 16)
                     Button(action: onOptions) {
                         Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 17, weight: .medium))
-                            .frame(width: 44, height: 44)
-                            .slGlass(in: Circle(), style: .home, interactive: true)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("空间设置")
                     .accessibilityIdentifier("options")
@@ -76,30 +86,12 @@ struct SLTopFloatingIsland: View {
                         Button("布置桌面", systemImage: "rectangle.3.group", action: onEdit)
                     }
                 }
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .slGlass(in: Capsule(), style: .home, interactive: true)
             }
-            HStack {
-                Button(action: onSpaces) {
-                    HStack(spacing: 6) {
-                        Text(spaceName).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.bold))
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("spaces")
-                .accessibilityHint("切换或新建空间")
-                Spacer()
-                Button(action: onMake) {
-                    Label("创作", systemImage: "plus")
-                        .fontWeight(isMakeActive ? .semibold : .regular)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityIdentifier("quick-make")
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
         }
-        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+        .font(.subheadline.weight(.medium))
+        .buttonStyle(SoftPress(fade: false))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
@@ -197,7 +189,7 @@ struct SLHorizonBrandView: View {
                 }
             }
 
-            ZStack(alignment: .leading) {
+            ZStack(alignment: .topLeading) {
                 LinearGradient(
                     stops: [
                         .init(color: brandInk.opacity(scheme == .dark ? 0.56 : 0.44), location: 0.0),
@@ -209,6 +201,16 @@ struct SLHorizonBrandView: View {
                 )
                 .frame(width: rulerWidth, height: rulerHeight)
 
+                Canvas { context, size in
+                    for tick in 0...20 {
+                        let x = size.width * CGFloat(tick) / 20
+                        let height: CGFloat = tick.isMultiple(of: 5) ? 6 : 3
+                        context.fill(Path(CGRect(x: x, y: 0, width: 0.75, height: height)),
+                                     with: .color(brandInk.opacity(0.55)))
+                    }
+                }
+                .frame(width: rulerWidth, height: 6)
+
                 if shouldAnimate {
                     LinearGradient(
                         colors: [.clear, sweepHighlight, .clear],
@@ -219,7 +221,7 @@ struct SLHorizonBrandView: View {
                     .offset(x: -sweepBandWidth + sweepProgress * (rulerWidth + sweepBandWidth))
                 }
             }
-            .frame(width: rulerWidth, height: rulerHeight, alignment: .leading)
+            .frame(width: rulerWidth, height: 6, alignment: .leading)
             .mask(
                 LinearGradient(
                     stops: [
@@ -230,7 +232,7 @@ struct SLHorizonBrandView: View {
                     startPoint: .leading,
                     endPoint: .trailing
                 )
-                .frame(width: rulerWidth, height: rulerHeight)
+                .frame(width: rulerWidth, height: 6)
             )
         }
         .frame(maxWidth: maxWidth, alignment: .leading)

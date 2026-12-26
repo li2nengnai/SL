@@ -92,8 +92,7 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "Muse",
             actionFrameSuffix: "work",
             heightRatio: 0.265,
-            // Top-left (0.21, 0.63) -> SpriteKit bottom-left (0.21, 0.37)
-            workAnchor: CGPoint(x: 0.21, y: 0.37),
+            workAnchor: SLStudioAnchors.muse.workPosition,
             patrolXRange: 0.15...0.26
         ),
         .antigravity: StudioCharacterSkin(
@@ -102,8 +101,7 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "反重力",
             actionFrameSuffix: "work",
             heightRatio: 0.250,
-            // Top-left (0.35, 0.68) -> SpriteKit bottom-left (0.35, 0.32)
-            workAnchor: CGPoint(x: 0.35, y: 0.32),
+            workAnchor: SLStudioAnchors.antigravity.workPosition,
             patrolXRange: 0.29...0.41
         ),
         .codex: StudioCharacterSkin(
@@ -112,8 +110,7 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "Codex",
             actionFrameSuffix: "work",
             heightRatio: 0.255,
-            // Top-left (0.51, 0.54) -> SpriteKit bottom-left (0.51, 0.46)
-            workAnchor: CGPoint(x: 0.51, y: 0.46),
+            workAnchor: SLStudioAnchors.codex.workPosition,
             patrolXRange: 0.45...0.56
         ),
         .dsh: StudioCharacterSkin(
@@ -122,8 +119,7 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "DSH",
             actionFrameSuffix: "work",
             heightRatio: 0.260,
-            // Top-left (0.64, 0.67) -> SpriteKit bottom-left (0.64, 0.33)
-            workAnchor: CGPoint(x: 0.64, y: 0.33),
+            workAnchor: SLStudioAnchors.dsh.workPosition,
             patrolXRange: 0.59...0.71
         ),
         .doubao: StudioCharacterSkin(
@@ -132,8 +128,7 @@ public struct StudioCharacterSkin: Sendable {
             displayName: "豆包",
             actionFrameSuffix: "nap",
             heightRatio: 0.245,
-            // Top-left (0.87, 0.71) -> SpriteKit bottom-left (0.87, 0.29)
-            workAnchor: CGPoint(x: 0.87, y: 0.29),
+            workAnchor: SLStudioAnchors.doubao.workPosition,
             patrolXRange: 0.81...0.93,
             prefersBeanbagOnRest: true
         )
@@ -527,14 +522,6 @@ public final class SLStudioScene: SKScene {
         demonstratingOverwork = false
         isCoffeeBreakActive = true
 
-        let coffeeSpots: [StudioAgentID: CGPoint] = [
-            .muse: CGPoint(x: 0.60, y: 0.28),
-            .antigravity: CGPoint(x: 0.67, y: 0.25),
-            .codex: CGPoint(x: 0.74, y: 0.29),
-            .dsh: CGPoint(x: 0.81, y: 0.25),
-            .doubao: CGPoint(x: 0.88, y: 0.29)
-        ]
-
         for (id, actor) in actors {
             actor.workElapsed = 0
             actor.isMessyVisualActive = false
@@ -543,7 +530,7 @@ public final class SLStudioScene: SKScene {
             actor.sprite.zRotation = 0
             actor.sprite.setScale(1.0)
 
-            let spot = coffeeSpots[id] ?? actor.skin.workAnchor
+            let spot = SLStudioAnchors.desk(for: id).coffeePos
             actor.showBubble("喝咖啡", autoHideAfter: 2.8)
             move(actor: actor, toNormalized: spot) { [weak self] in
                 guard let self, self.isCoffeeBreakActive else { return }
@@ -992,7 +979,7 @@ public struct SLStudioStageView: View {
                     } label: {
                         Text("\(String(format: "%.1f", effectiveScale))x 复位")
                             .font(.caption.weight(.medium))
-                            .padding(.horizontal, 10).frame(minHeight: 32)
+                            .padding(.horizontal, 10).frame(minHeight: 44)
                             .slGlass(in: Capsule(), interactive: true)
                     }
                     .buttonStyle(.plain)
@@ -1010,7 +997,7 @@ public struct SLStudioStageView: View {
                     } label: {
                         Label("演示", systemImage: "theatermasks")
                             .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .padding(.horizontal, 12).frame(minHeight: 44)
                             .slGlass(in: Capsule(), interactive: true)
                     }
                     .padding(8)

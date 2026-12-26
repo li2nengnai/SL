@@ -25,8 +25,8 @@ struct Panel: View {
     @State private var allStudyTools = false
     @State private var copiedSummary = false
 
-    @AppStorage("sl.showStudyModules") private var showStudyModules = false
-    @AppStorage("sl.showMathLab") private var showMathLab = false
+    private let showStudyModules = false
+    private let showMathLab = false
     @AppStorage("sl.preferDirect") private var preferDirect = false
     @AppStorage("sl.bgKeepAlive") private var bgKeepAlive = true
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"

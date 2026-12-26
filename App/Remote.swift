@@ -239,7 +239,7 @@ fileprivate struct StudioLine: Identifiable {
     let sent: Bool
 }
 
-fileprivate extension StudioAgentID {
+extension StudioAgentID {
     var title: String { StudioCharacterSkin.defaultSkins[self]?.displayName ?? rawValue }
 }
 
@@ -283,6 +283,7 @@ struct StudioStatusSnapshot: Equatable {
     let ticket: String
     let stage: String
     let activeAgent: StudioAgentID?
+    var agents: [String: String] = [:]
     let rawAgent: String
     let alive: Bool
     let lastPoll: String
@@ -366,6 +367,7 @@ private struct RemotePacket: Decodable {
     let ticket: String?
     let stage: String?
     let agent: String?
+    let agents: [String: String]?
     let alive: Bool?
     let last_poll: FlexibleJSONString?
     let demo: Bool?
@@ -414,7 +416,11 @@ final class RemoteClient: NSObject, ObservableObject {
                 : (status.stage.isEmpty ? "在岗" : status.stage)
             var result: [StudioAgentID: StudioAgentWorkState] = [:]
             for id in StudioAgentID.allCases {
-                if id == active {
+                if !status.isDemo && !status.alive {
+                    result[id] = .resting
+                } else if let work = status.agents[id.rawValue] {
+                    result[id] = work.isEmpty ? .resting : .streaming(summary: work)
+                } else if id == active {
                     result[id] = status.isDemo ? .thinking(summary: summary) : .streaming(summary: summary)
                 } else {
                     result[id] = .resting
@@ -578,7 +584,7 @@ final class RemoteClient: NSObject, ObservableObject {
 
     func connectTrustedHost(silentResume: Bool = false) {
         guard let rec = pendingSaveRecord ?? trustedHost,
-              let fpBytes = Data(hexString: rec.fp), fpBytes.count == 32 else {
+              let fpBytes = Data(hexString: rec.fp) else {
             isSilentReconnecting = false
             needsRepair = true
             recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑记录无效，请重新配对。")
@@ -605,7 +611,6 @@ final class RemoteClient: NSObject, ObservableObject {
         startConnection(
             url: first.url,
             host: rec.host,
-            fpHex: rec.fp,
             fpBytes: fpBytes,
             code: "已配对",
             pairToken: nil,
@@ -674,7 +679,8 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private static func orderedCandidates(for rec: TrustedHostRecord, preferDirect: Bool? = nil) -> [(url: URL, label: String)] {
-        let direct = preferDirect ?? (UserDefaults.standard.object(forKey: "sl.preferDirect") as? Bool ?? false)
+        let prefersDirect = preferDirect ?? UserDefaults.standard.bool(forKey: "sl.preferDirect")
+        let direct = prefersDirect && !shouldPromoteRelay(rec, connectedEndpoint: defaultRelayEndpoint)
         let routes = [(directEndpoint(for: rec), "直连"), (rec.wanEp ?? defaultRelayEndpoint, "ECS 中转")]
         var seen = Set<String>()
         let ordered = (direct ? routes : Array(routes.reversed())) + [(rec.ep, "备用地址")]
@@ -853,7 +859,7 @@ final class RemoteClient: NSObject, ObservableObject {
               invite.v == 2,
               invite.mode == "pair",
               !invite.tok.isEmpty,
-              let fpBytes = Data(hexString: invite.fp), fpBytes.count == 32,
+              let fpBytes = Data(hexString: invite.fp),
               let url = URL(string: invite.ep),
               Self.isValidRemoteEndpoint(url) else {
             reportFailure("配对二维码格式无效或版本不受支持。", domain: "SLPair", code: "invalid_qr")
@@ -868,15 +874,15 @@ final class RemoteClient: NSObject, ObservableObject {
         let hostName = invite.host.isEmpty ? (url.host ?? "Windows 电脑") : invite.host
         let endpoint = Self.pairingEndpoint(url)
         activeRouteLabel = endpoint.absoluteString == Self.defaultRelayEndpoint ? "ECS 中转" : "直连"
-        startConnection(url: endpoint, host: hostName, fpHex: invite.fp, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
+        startConnection(url: endpoint, host: hostName, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
     }
 
-    private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?, preserveStudio: Bool = false) {
+    private func startConnection(url: URL, host: String, fpBytes: Data, code: String, pairToken: String?, preserveStudio: Bool = false) {
         clearSession(endLiveActivity: false, preserveStudio: preserveStudio)
         connectionGeneration &+= 1
         let gen = connectionGeneration
         expectedHost = host
-        expectedFpHex = fpHex
+        expectedFpHex = fpBytes.pinHex
         pendingRecordEndpoint = url.absoluteString
         activeCode = code
         connectStartedAt = Date()
@@ -898,7 +904,10 @@ final class RemoteClient: NSObject, ObservableObject {
         let config = URLSessionConfiguration.ephemeral
         config.waitsForConnectivity = false
         config.timeoutIntervalForRequest = 12
-        let delegate = PinningDelegate(expectedFingerprint: fpBytes)
+        let delegate = PinningDelegate(expectedFingerprint: fpBytes) { [weak self] actual in
+            guard let self, self.connectionGeneration == gen else { return }
+            self.rejectFingerprint(actual)
+        }
         let urlSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         let ws = urlSession.webSocketTask(with: url)
         self.session = urlSession
@@ -1117,9 +1126,9 @@ final class RemoteClient: NSObject, ObservableObject {
             guard !isPairingFlow, !sentProof, case .connecting = stage,
                   let serverNonce = pkt.nonce, !serverNonce.isEmpty else { return }
             markValidProtocolResponse(ws, gen: gen)
-            guard pkt.host_fp == expectedFpHex else {
-                needsRepair = true
-                recordTerminalError(domain: "SLAuth", code: "host_mismatch", reason: "电脑身份指纹不匹配，需重新配对。")
+            let actual = Data(hexString: pkt.host_fp ?? "")?.pinHex
+            guard actual == expectedFpHex else {
+                rejectFingerprint(actual ?? "无效")
                 return
             }
             guard case .success(let devId) = RemoteKeychain.deviceIdResult(),
@@ -1235,6 +1244,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 ticket: ticket.isEmpty ? (isDemo ? "DEMO-STUDIO" : "待命") : ticket,
                 stage: stageText.isEmpty ? (isDemo ? "离线演示态" : "待命") : stageText,
                 activeAgent: parsedAgent ?? (isDemo ? .antigravity : nil),
+                agents: pkt.agents ?? [:],
                 rawAgent: rawAgent,
                 alive: pkt.alive ?? false,
                 lastPoll: pkt.last_poll?.value ?? (isDemo ? "演示态" : ""),
@@ -1428,6 +1438,12 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    private func rejectFingerprint(_ actual: String) {
+        needsRepair = true
+        recordTerminalError(domain: "SLAuth", code: "host_mismatch",
+                            reason: "电脑指纹不匹配，预期 \(expectedFpHex.prefix(8))，实际 \(actual.prefix(8))。请核对电脑后重新配对。")
+    }
+
     private func recordTerminalError(domain: String, code: String, reason: String) {
         let transportFailure = domain == NSURLErrorDomain || domain == NSPOSIXErrorDomain || domain == "SLHeartbeat"
         if resumePingAt != nil, !isInBackground, transportFailure, !needsRepair,
@@ -1443,7 +1459,6 @@ final class RemoteClient: NSObject, ObservableObject {
             startConnection(
                 url: next.url,
                 host: expectedHost,
-                fpHex: expectedFpHex,
                 fpBytes: fpBytes,
                 code: activeCode,
                 pairToken: nil,
@@ -1739,20 +1754,6 @@ final class RemoteClient: NSObject, ObservableObject {
         showActionFeedback(text)
     }
 
-    func requestStageOrientation(landscape: Bool) {
-        let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let windowScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
-            showActionFeedback("当前窗口不支持手动旋转")
-            return
-        }
-        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { [weak self] error in
-            Task { @MainActor in
-                self?.showActionFeedback("未能切换方向：\(error.localizedDescription)")
-            }
-        }
-    }
-
     private func showActionFeedback(_ text: String) {
         feedbackTask?.cancel()
         actionFeedback = text
@@ -1889,8 +1890,11 @@ extension RemoteClient {
         var host = TrustedHostRecord(host: "test", ep: primary, lanEp: lan, wanEp: wan, fp: "", pairedAt: 1)
         precondition(orderedCandidates(for: host, preferDirect: true).map { $0.url.absoluteString } == [lan, wan, primary])
         precondition(orderedCandidates(for: host, preferDirect: false).map { $0.url.absoluteString } == [wan, lan, primary])
+        let pin = String(repeating: "ab", count: 32)
+        precondition(Data(hexString: " SHA256: " + String(repeating: "AB: ", count: 32))?.pinHex == pin)
+        precondition(Data(hexString: "sha256:") == nil && Data(hexString: pin + "zz") == nil)
         let oldHost = TrustedHostRecord(host: "test", ep: defaultDirectEndpoint, fp: "", pairedAt: 1)
-        precondition(orderedCandidates(for: oldHost, preferDirect: true).map { $0.url.absoluteString } == [defaultDirectEndpoint, defaultRelayEndpoint])
+        precondition(orderedCandidates(for: oldHost, preferDirect: true).map { $0.url.absoluteString } == [defaultRelayEndpoint, defaultDirectEndpoint])
         precondition(pairingEndpoint(URL(string: defaultDirectEndpoint)!).absoluteString == defaultRelayEndpoint)
         precondition(pairingEndpoint(URL(string: wan)!).absoluteString == wan)
         precondition(shouldPromoteRelay(nil, connectedEndpoint: defaultRelayEndpoint))
@@ -1902,6 +1906,7 @@ extension RemoteClient {
         customHost.wanEp = nil
         customHost.lanEp = lan
         precondition(!shouldPromoteRelay(customHost, connectedEndpoint: defaultRelayEndpoint))
+        precondition(orderedCandidates(for: customHost, preferDirect: true).first?.url.absoluteString == lan)
         let migratedHost = TrustedHostRecord(host: "test", ep: defaultRelayEndpoint, wanEp: defaultRelayEndpoint, fp: "", pairedAt: 1)
         precondition(orderedCandidates(for: migratedHost, preferDirect: false).first?.url.absoluteString == defaultRelayEndpoint)
         host.lanEp = primary
@@ -2081,6 +2086,9 @@ extension RemoteClient {
         precondition(client.agentStates[.antigravity]?.isWorking == true && client.agentStates[.codex] == .resting)
         client.handleMessage(.string(#"{"type":"studio_status","ticket":"DEMO","stage":"demo","agent":"codex","alive":false,"last_poll":1798266005,"demo":true}"#), ws: ws, gen: 0)
         precondition(client.isStudioDemoMode && client.agentStates[.codex]?.isWorking == true && client.agentStates[.antigravity] == .resting)
+        client.handleMessage(.string(#"{"type":"studio_status","agent":"codex","alive":true,"agents":{"codex":"exec","dsh":"review","muse":""}}"#), ws: ws, gen: 0)
+        precondition(client.agentStates[.codex]?.isWorking == true && client.agentStates[.dsh]?.isWorking == true)
+        precondition(client.agentStates[.muse] == .resting)
         client.writeDraftOnly("仅写草稿不回车", for: "dsh")
         precondition(client.commandDraft == "仅写草稿不回车" && client.pendingPaste == nil)
         // P2-01: deep-link slot survives background suspend resume and resume-probe reconnect
@@ -2154,7 +2162,12 @@ extension RemoteClient {
 private final class PinningDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let expectedFingerprint: Data
 
-    init(expectedFingerprint: Data) { self.expectedFingerprint = expectedFingerprint }
+    private let onMismatch: @MainActor @Sendable (String) -> Void
+
+    init(expectedFingerprint: Data, onMismatch: @escaping @MainActor @Sendable (String) -> Void) {
+        self.expectedFingerprint = expectedFingerprint
+        self.onMismatch = onMismatch
+    }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -2162,18 +2175,21 @@ private final class PinningDelegate: NSObject, URLSessionTaskDelegate, @unchecke
     }
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust,
-              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
-              let leaf = chain.first else {
+              let leaf = SecTrustGetCertificateAtIndex(trust, 0) else {
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
         let der = SecCertificateCopyData(leaf) as Data
         let digest = Data(SHA256.hash(data: der))
-        guard expectedFingerprint.count == 32, constantTimeEqual(digest, expectedFingerprint) else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
+        guard constantTimeEqual(digest, expectedFingerprint) else {
+            // Publish the pin error before cancellation can trigger a transport retry.
+            Task { @MainActor [onMismatch] in
+                onMismatch(digest.pinHex)
+                completionHandler(.cancelAuthenticationChallenge, nil)
+            }
             return
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
@@ -2188,9 +2204,13 @@ private final class PinningDelegate: NSObject, URLSessionTaskDelegate, @unchecke
 }
 
 private extension Data {
+    var pinHex: String { map { String(format: "%02x", $0) }.joined() }
+
     init?(hexString: String) {
-        let clean = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard clean.count % 2 == 0 else { return nil }
+        var clean = hexString.lowercased().filter { !$0.isWhitespace }
+        if clean.hasPrefix("sha256:") { clean.removeFirst(7) }
+        clean.removeAll { $0 == ":" }
+        guard clean.count == 64, clean.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         var out = Data(capacity: clean.count / 2)
         var idx = clean.startIndex
         while idx < clean.endIndex {
@@ -2426,7 +2446,8 @@ struct RemoteView: View {
                     }
                 }
             }
-            .presentationDetents([.medium])
+            .slSheetSurface()
+            .presentationDetents([.fraction(0.92)])
             .presentationDragIndicator(.visible)
         }
     }
@@ -2810,7 +2831,7 @@ struct RemoteView: View {
                                     .foregroundStyle(.primary)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(.ultraThinMaterial, in: Capsule())
+                                    .slGlass(in: Capsule(), style: .home)
                                     .padding(.bottom, 6)
                             }
                             landscapeAgentDock
@@ -2843,11 +2864,12 @@ struct RemoteView: View {
         }
         .background(pageBg.ignoresSafeArea())
         .sheet(isPresented: $showBoard) {
-            studioBoard.presentationDetents([.medium, .large])
+            studioBoard.slSheetSurface().presentationDetents([.fraction(0.92)])
         }
         .sheet(item: $inspectedAgent) { agent in
             agentDetailSheet(for: agent)
-                .presentationDetents([.medium])
+                .slSheetSurface()
+                .presentationDetents([.fraction(0.92)])
                 .presentationDragIndicator(.visible)
         }
         .onChange(of: showBoard) { _, open in
@@ -2856,7 +2878,7 @@ struct RemoteView: View {
     }
 
     private func requestOrientation(landscape: Bool) {
-        client.requestStageOrientation(landscape: landscape)
+        SLOrientationLocker.request(landscape: landscape) { client.notifyUser($0) }
     }
 
     private var activeStudioStatus: StudioStatusSnapshot {
@@ -2912,8 +2934,8 @@ struct RemoteView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 36)
-            .background(.ultraThinMaterial, in: Capsule())
+            .frame(minHeight: 44)
+            .slGlass(in: Capsule(), style: .home)
 
             Spacer(minLength: 4)
 
@@ -2923,7 +2945,7 @@ struct RemoteView: View {
                 } label: {
                     Image(systemName: "rectangle.portrait.rotate")
                         .font(.subheadline.weight(.medium))
-                        .frame(width: 40, height: 36)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("切换竖屏")
@@ -2934,7 +2956,7 @@ struct RemoteView: View {
                 } label: {
                     Image(systemName: "list.bullet.rectangle")
                         .font(.subheadline.weight(.medium))
-                        .frame(width: 40, height: 36)
+                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("查看白板工单进度")
@@ -2946,20 +2968,19 @@ struct RemoteView: View {
                 }
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 10)
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
                 .buttonStyle(.plain)
             }
-            .background(.ultraThinMaterial, in: Capsule())
+            .slGlass(in: Capsule(), style: .home)
         }
     }
 
     private var landscapeAgentDock: some View {
-        let status = activeStudioStatus
         let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
         return HStack(spacing: 4) {
             ForEach(StudioAgentID.allCases) { id in
                 let selected = client.studioAgent == id
-                let onDuty = (status.activeAgent == id) || (states[id]?.isWorking == true)
+                let onDuty = states[id]?.isWorking == true
                 Button {
                     client.studioAgent = id
                     showLog = false
@@ -2975,7 +2996,7 @@ struct RemoteView: View {
                     }
                     .foregroundStyle(selected ? .primary : .secondary)
                     .padding(.horizontal, 10)
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .background(
                         Capsule()
                             .fill(selected ? Color.primary.opacity(0.14) : Color.clear)
@@ -2995,12 +3016,13 @@ struct RemoteView: View {
         let agent = client.studioAgent
         let status = activeStudioStatus
         let dutyText = partnerDutyLabel(for: agent)
+        let states = previewStudio ? client.studioDemoAgentStates : client.agentStates
         return Button {
             openAgentCard(agent)
         } label: {
             HStack(spacing: 10) {
                 Circle()
-                    .fill((status.activeAgent == agent) ? Color.orange : Color.secondary.opacity(0.4))
+                    .fill(states[agent]?.isWorking == true ? Color.orange : Color.secondary.opacity(0.4))
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -3134,7 +3156,7 @@ struct RemoteView: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle").frame(width: 40, height: 36)
+            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
         }
         .accessibilityLabel("工作室菜单")
     }

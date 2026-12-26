@@ -55,10 +55,12 @@ private struct SLSheetSurfaceModifier: ViewModifier {
                 colors: [base.opacity(0.10), base.opacity(0.06), Color.primary.opacity(0.09)],
                 startPoint: .top, endPoint: .bottom
             )
-            .background(.ultraThinMaterial)
+            .background(.thinMaterial)
             .overlay {
                 LinearGradient(colors: [.white.opacity(0.08), .clear], startPoint: .top, endPoint: .center)
             }
+            .clipShape(rim)
+            .shadow(color: .black.opacity(0.12), radius: 22, y: 8)
             .overlay {
                 rim.strokeBorder(
                     LinearGradient(

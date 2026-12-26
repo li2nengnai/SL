@@ -113,8 +113,8 @@ struct Home: View {
     @State private var studio = false
     @State private var pendingStudio = false
     @State private var pendingRemoteAfterStudio = false
-    @AppStorage("sl.showStudyModules") private var showStudyModules = false
-    @AppStorage("sl.showMathLab") private var showMathLab = false
+    private let showStudyModules = false
+    private let showMathLab = false
 
     private var active: Space { desk.data.active }
     private var visibleSpaces: [Space] {
@@ -167,11 +167,6 @@ struct Home: View {
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
         .sheet(item: $page, onDismiss: afterPanel) { selected in
-            let detents: Set<PresentationDetent> = switch selected {
-            case .spaces, .recent: [.medium, .fraction(0.92)]
-            case .options, .library: [.fraction(0.8), .fraction(0.92)]
-            case .add, .primary: [.fraction(0.92)]
-            }
             Panel(start: selected, choose: { item in
                 pending = item
                 closePanel()
@@ -183,7 +178,7 @@ struct Home: View {
                 closePanel()
             }, close: closePanel, editingTool: $panelEditingTool)
             .environmentObject(remoteClient)
-            .presentationDetents(detents)
+            .presentationDetents([.fraction(0.92)])
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(32)
         }
@@ -196,7 +191,7 @@ struct Home: View {
         }
         .sheet(isPresented: $graph) { GraphLab() }
         .fullScreenCover(isPresented: $studio, onDismiss: afterStudioDismiss) {
-            SLStudioStageHostView(onConnectRemote: {
+            SLStudioStageHostView(client: remoteClient, onConnectRemote: {
                 pendingRemoteAfterStudio = true
                 studio = false
             })
@@ -209,9 +204,6 @@ struct Home: View {
         }
         .fullScreenCover(item: $study, onDismiss: consumeDeferredRemoteLinkIfIdle) { tool in
             StudyView(start: tool.value)
-        }
-        .onChange(of: showStudyModules) { _, _ in
-            ensureVisibleSpace()
         }
         .onChange(of: panelEditingTool) { _, isEditing in
             if !isEditing { consumeDeferredRemoteLinkIfIdle() }
@@ -294,19 +286,9 @@ struct Home: View {
                 HStack(spacing: 8) {
                     SLTopFloatingIsland(
                         spaceName: active.name,
-                        isMakeActive: active.id == "make",
                         stage: remoteClient.stage,
                         onStudio: { studio = true },
                         onSpaces: { page = .spaces },
-                        onMake: {
-                            if desk.data.spaces.contains(where: { $0.id == "make" }) {
-                                switchSpace("make")
-                            } else if showStudyModules, let ai = desk.data.tool("/ai-tools") {
-                                launch(ai)
-                            } else {
-                                page = .spaces
-                            }
-                        },
                         onRemote: {
                             if let item = desk.data.tool("remote") {
                                 launch(item)
@@ -460,50 +442,43 @@ struct Home: View {
     private var footer: some View {
         SLGlassGroup(spacing: 12) {
             VStack(spacing: 10) {
-                ZStack {
-                    if editing {
-                        Text("拖动摆放，右下角切换大小")
-                            .font(.footnote.weight(.medium))
-                            .lineLimit(1).minimumScaleFactor(0.75)
-                            .padding(.horizontal, 14).frame(minHeight: 36)
-                            .slGlass(in: Capsule(), style: .home)
-                    } else {
-                        HStack(spacing: 8) {
-                            Button { studio = true } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "pawprint.fill")
-                                    Text("SL 工作室").lineLimit(1).minimumScaleFactor(0.75)
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                            .accessibilityIdentifier("studio-entry")
-
-                            if let item = visibleResumeTool {
-                                Button { launch(item) } label: {
-                                    HStack(spacing: 7) {
-                                        Image(systemName: "arrow.uturn.forward")
-                                        Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
-                                        Image(systemName: "chevron.right").font(.caption2.bold())
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 15)
-                                    .frame(minHeight: 36)
-                                    .slGlass(in: Capsule(), style: .home, interactive: true)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
-                                }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
-                            }
+                if editing {
+                    Text("拖动摆放，右下角切换大小")
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .padding(.horizontal, 14).frame(minHeight: 36)
+                        .slGlass(in: Capsule(), style: .home)
+                } else if let item = visibleResumeTool {
+                    Button { launch(item) } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: "arrow.uturn.forward")
+                            Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
+                            Image(systemName: "chevron.right").font(.caption2.bold())
                         }
-                    }
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 15)
+                        .frame(minHeight: 36)
+                        .slGlass(in: Capsule(), style: .home, interactive: true)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
                 }
-                .frame(minHeight: 44)
                 HStack(spacing: 12) {
+                    if !editing {
+                        Button {
+                            if visibleSpaces.contains(where: { $0.id == "make" }) { switchSpace("make") }
+                            else { page = .spaces }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 20, weight: .medium))
+                                .frame(width: 54, height: 54)
+                                .contentShape(Circle())
+                                .slGlass(in: Circle(), style: .home, interactive: true)
+                        }
+                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+                        .accessibilityLabel("创作")
+                        .accessibilityIdentifier("quick-make")
+                    }
                     Button {
                         if editing { page = .primary }
                         else { launch(main) }
@@ -757,121 +732,142 @@ private struct EditingPinCard: View {
 private struct SLStudioStageHostView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @ObservedObject var client: RemoteClient
     let onConnectRemote: () -> Void
 
     @State private var selectedAgent: StudioAgentID = .muse
-    @State private var agentStates: [StudioAgentID: StudioAgentWorkState] = [:]
     @State private var statusHint = "轻点小动物、电脑、白板或咖啡机互动"
 
     private var pageBg: Color {
         scheme == .dark ? SLPalette.charcoal : SLPalette.paper
     }
 
-    private func agentLabel(_ id: StudioAgentID) -> String {
-        switch id {
-        case .muse: return "Muse"
-        case .codex: return "Codex"
-        case .dsh: return "DSH"
-        case .doubao: return "豆包"
-        case .antigravity: return "反重力"
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            ZStack {
+                if landscape { stage(landscape: true).ignoresSafeArea() }
+                VStack(spacing: 12) {
+                    controls(landscape: landscape)
+                    Spacer(minLength: 0)
+                    if !landscape {
+                        stage(landscape: false)
+                        Spacer(minLength: 0)
+                    }
+                    partners
+                    if !landscape {
+                        Text(statusHint)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .background(pageBg.ignoresSafeArea())
+    }
+
+    private func controls(landscape: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button { dismiss() } label: {
+                Label("返回", systemImage: "chevron.left")
+                    .font(.body.weight(.medium))
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+
+            Spacer()
+
+            Text("SL 工作室")
+                .font(.headline)
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                SLOrientationLocker.request(landscape: !landscape) { statusHint = $0 }
+            } label: {
+                Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
+            .accessibilityIdentifier("studio-orientation-toggle")
+
+            Button(action: onConnectRemote) {
+                Label("连接电脑", systemImage: "display")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityIdentifier("studio-connect-remote")
+        }
+        .padding(.horizontal, 16)
+        .background(pageBg.opacity(landscape ? 0.9 : 0), in: Capsule())
+        .padding(.horizontal, 8)
+    }
+
+    private func stage(landscape: Bool) -> some View {
+        SLStudioStageView(
+            selectedAgent: $selectedAgent,
+            agentStates: client.studioStatus == nil ? client.studioDemoAgentStates : client.agentStates,
+            showDemo: !landscape && client.studioStatus == nil,
+            fillsContainer: landscape,
+            allowsZoom: !landscape
+        ) { target in
+            switch target {
+            case .agent(let id):
+                selectedAgent = id
+                statusHint = "\(id.title) 已就位"
+            case .computer(let id):
+                selectedAgent = id
+                statusHint = "正在查看 \(id.title) 工位"
+            case .whiteboard:
+                statusHint = "白板 · 连接电脑可同步 Muse 任务看板"
+            case .coffeeMachine:
+                statusHint = "全员咖啡回血完成"
+            case .beanbag:
+                statusHint = "懒人沙发 · 豆包的休息区"
+            }
         }
     }
 
-    var body: some View {
-        VStack(spacing: 12) {
+    private var partners: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Button { dismiss() } label: {
-                    Label("返回", systemImage: "chevron.left")
-                        .font(.body.weight(.medium))
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                ForEach(StudioAgentID.allCases) { agent in
+                    let active = selectedAgent == agent
+                    Button {
+                        selectedAgent = agent
+                        statusHint = "已选中 \(agent.title)"
+                    } label: {
+                        Text(agent.title)
+                            .font(.subheadline.weight(active ? .semibold : .medium))
+                            .foregroundStyle(active ? Color(uiColor: .systemBackground) : .primary)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .background(
+                                active ? Color.primary : SLPalette.cardFill(for: scheme),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: active ? 0 : 0.5)
+                            )
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
                 }
-                .buttonStyle(SoftPress())
-
-                Spacer()
-
-                Text("SL 工作室")
-                    .font(.headline)
-                    .lineLimit(1)
-
-                Spacer()
-
-                Button(action: onConnectRemote) {
-                    Label("连接电脑", systemImage: "display")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityIdentifier("studio-connect-remote")
             }
             .padding(.horizontal, 16)
-
-            SLStudioStageView(
-                selectedAgent: $selectedAgent,
-                agentStates: agentStates,
-                showDemo: true
-            ) { target in
-                switch target {
-                case .agent(let id):
-                    selectedAgent = id
-                    statusHint = "\(agentLabel(id)) 已就位"
-                case .computer(let id):
-                    selectedAgent = id
-                    statusHint = "正在查看 \(agentLabel(id)) 工位"
-                case .whiteboard:
-                    statusHint = "白板 · 连接电脑可同步 Muse 任务看板"
-                case .coffeeMachine:
-                    agentStates = [:]
-                    statusHint = "全员咖啡回血完成"
-                case .beanbag:
-                    statusHint = "懒人沙发 · 豆包的休息区"
-                }
-            }
-            .padding(.horizontal, 12)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(StudioAgentID.allCases) { agent in
-                        let active = selectedAgent == agent
-                        Button {
-                            selectedAgent = agent
-                            statusHint = "已选中 \(agentLabel(agent))"
-                        } label: {
-                            Text(agentLabel(agent))
-                                .font(.subheadline.weight(active ? .semibold : .medium))
-                                .foregroundStyle(active ? Color(uiColor: .systemBackground) : .primary)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 36)
-                                .background(
-                                    active ? Color.primary : SLPalette.cardFill(for: scheme),
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: active ? 0 : 0.5)
-                                )
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-
-            Text(statusHint)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-
-            Spacer(minLength: 0)
         }
-        .padding(.top, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(pageBg.ignoresSafeArea())
     }
 }
