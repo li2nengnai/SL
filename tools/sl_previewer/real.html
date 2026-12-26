@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#e8e7e3">
+<title>SL · Real Preview（CI 原生截图单文件预览）</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;min-height:100%}
+body{background:#e8e7e3;color:#20272a;font:14px -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;-webkit-text-size-adjust:100%}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer;min-height:44px;border:1px solid #aaa9;border-radius:22px;background:#ffffffb0;padding:0 16px}
+button:disabled{opacity:.4;cursor:not-allowed}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #43b8bb;outline-offset:2px}
+select{min-height:44px;border:1px solid #aaa9;border-radius:22px;background:#ffffffb0;padding:0 14px}
+header{max-width:1100px;margin:auto;padding:16px 16px 6px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header h1{font:italic 24px Georgia,"Times New Roman",serif;margin:0 auto 0 0;white-space:nowrap}
+header label{display:flex;align-items:center;gap:6px}
+.warn{max-width:1100px;margin:8px auto 0;padding:10px 14px;border-radius:14px;background:#8a4b12;color:#fff;font-size:13px;line-height:1.6}
+.info{max-width:1100px;margin:8px auto 0;padding:0 16px;color:#5e6b70;font-size:12px;line-height:1.6}
+.compareRow{max-width:1100px;margin:10px auto 0;padding:0 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.compareRow label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.compareRow input[type=range]{width:min(420px,72vw);min-height:44px}
+.compareRow button{min-height:40px}
+main{display:flex;justify-content:center;align-items:flex-start;padding:14px 12px 8px;overflow:auto}
+.deviceWrap{display:flex;justify-content:center;transform-origin:top center}
+/* iPhone 16 Pro 风格边框（钛金属中框 + 黑色窄边 + 圆角屏） */
+.device{position:relative;padding:11px;border-radius:62px;background:linear-gradient(135deg,#d9d2c7 0%,#8a8379 18%,#c9c1b5 34%,#746e66 52%,#d2cabf 70%,#857e75 86%,#c8c0b4 100%);box-shadow:0 26px 70px #0003,inset 0 0 2px #fff8}
+.device::before{content:"";position:absolute;inset:5px;border-radius:58px;background:#1b1b1a;z-index:0;box-shadow:inset 0 0 0 1px #ffffff12}
+.device::after{content:"";position:absolute;left:-3px;top:150px;width:4px;height:74px;border-radius:3px 0 0 3px;background:linear-gradient(#b8b0a5,#6d675f);box-shadow:0 92px 0 #8a8379,0 -116px 0 #8a8379}
+.screen{position:relative;z-index:1;width:393px;aspect-ratio:393/852;border-radius:51px;overflow:hidden;background:#111;isolation:isolate}
+.device.landscape .screen{width:852px;aspect-ratio:852/393;border-radius:48px}
+.screen img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block;-webkit-user-drag:none}
+.screen img.before{clip-path:inset(0 50% 0 0);z-index:2}
+.divider{position:absolute;top:0;bottom:0;left:50%;width:2px;background:#fff;z-index:4;pointer-events:none;box-shadow:0 0 0 1px #0004}
+.divider span{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:50%;background:#ffffffeb;color:#20272a;display:grid;place-items:center;font-size:14px;box-shadow:0 2px 10px #0004}
+.missing{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px;text-align:center;background:repeating-linear-gradient(135deg,#f4f1ea,#f4f1ea 14px,#e9e5dc 14px,#e9e5dc 28px);color:#5c4a2f}
+.missing b{font-size:16px}
+.missing code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#0001;padding:3px 8px;border-radius:8px;word-break:break-all}
+.badge{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:5;background:#000a;color:#fff;padding:5px 12px;border-radius:14px;font-size:11px;pointer-events:none;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis}
+.hotspot{position:absolute;z-index:3;background:transparent;border:0;border-radius:10px;min-height:0;min-width:0;padding:0;border-radius:8px}
+.hotspot:focus-visible,body.show-hotspots .hotspot{outline:2px dashed #ff9500;outline-offset:-1px;background:#ff950026}
+.hotspot span{display:none;position:absolute;left:0;top:0;transform:translateY(-110%);background:#111d;color:#fff;font-size:10px;line-height:1;padding:4px 6px;border-radius:6px;white-space:nowrap;pointer-events:none}
+body.show-hotspots .hotspot span{display:block}
+footer{max-width:1100px;margin:0 auto;padding:12px 16px 28px;color:#66767b;font-size:12px;line-height:1.7;text-align:center}
+body.dark{background:#1c2226;color:#edf0ec}
+body.dark button,body.dark select{background:#30383d}
+body.dark .info,body.dark footer{color:#9fb0b5}
+body.dark .missing{background:repeating-linear-gradient(135deg,#242b2f,#242b2f 14px,#1e2428 14px,#1e2428 28px);color:#d8c7a8}
+body.dark .warn{background:#7a3d0a}
+@media(max-width:600px){header h1{width:100%}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>SkyLine / Real Preview</h1>
+  <label>页面 <select id="page" aria-label="页面">
+    <option value="home">首页</option>
+    <option value="options">空间设置</option>
+    <option value="options-scroll1">设置 · 滚动 1</option>
+    <option value="options-scroll2">设置 · 滚动 2</option>
+    <option value="options-scroll3">设置 · 滚动 3</option>
+    <option value="library">资料库</option>
+    <option value="studio">SL 工作室</option>
+    <option value="spaces">全部空间</option>
+  </select></label>
+  <button id="theme" aria-label="切换明暗">切换深色</button>
+  <button id="orientation" aria-label="切换横竖屏">切换横屏</button>
+  <button id="play" aria-label="播放设置滚动">播放设置滚动</button>
+  <button id="hotspots" aria-label="显示或隐藏热区">显示热区</button>
+</header>
+<div id="missingBanner" class="warn" hidden></div>
+<p id="info" class="info"></p>
+<div class="compareRow">
+  <label>改前 / 改后
+    <input id="compare" type="range" min="0" max="100" value="50" aria-label="改前改后对比滑块">
+    <span id="comparison"></span>
+  </label>
+</div>
+<main>
+  <div class="deviceWrap" id="deviceWrap">
+    <div class="device" id="device">
+      <div class="screen" id="screen">
+        <div class="missing" id="missing" hidden></div>
+        <img id="after" alt="本次原生模拟器截图" draggable="false">
+        <img id="before" class="before" alt="改前原生模拟器截图" draggable="false" hidden>
+        <div class="divider" id="divider" hidden><span>⇄</span></div>
+        <div id="links"></div>
+        <span class="badge" id="badge"></span>
+      </div>
+    </div>
+  </div>
+</main>
+<footer id="footer"></footer>
+<script>
+const data = __PREVIEW_DATA__;
+</script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const PAGE_NAMES = { home: '首页', options: '空间设置', 'options-scroll1': '设置 · 滚动 1', 'options-scroll2': '设置 · 滚动 2', 'options-scroll3': '设置 · 滚动 3', library: '资料库', studio: 'SL 工作室', spaces: '全部空间' };
+  let theme = 'light';
+  let orientation = 'portrait';
+  let timer = null;
+
+  function keyFor(page) {
+    return page + '-' + theme + '-' + (page === 'studio' ? orientation : 'portrait');
+  }
+
+  function currentPage() { return $('page').value; }
+
+  function clearScrollTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  function showMissing(entry, key) {
+    const box = $('missing');
+    box.replaceChildren();
+    const b = document.createElement('b');
+    b.textContent = entry && entry.missing ? '缺图占位：等待 CI 原生截图' : '暂无该视图截图';
+    const code = document.createElement('code');
+    code.textContent = key;
+    const hint = document.createElement('span');
+    hint.textContent = entry && entry.expected ? ('期望文件：' + entry.expected) : '检查 --screens / --attachments 目录';
+    box.append(b, code, hint);
+    box.hidden = false;
+  }
+
+  function draw() {
+    const page = currentPage();
+    if (page !== 'studio') orientation = 'portrait';
+    const key = keyFor(page);
+    const entry = data.screens && data.screens[key];
+    const old = data.before && data.before[key];
+    const after = $('after');
+    if (entry && entry.image) {
+      after.src = entry.image;
+      after.hidden = false;
+      $('missing').hidden = true;
+    } else {
+      after.removeAttribute('src');
+      after.hidden = true;
+      showMissing(entry, key);
+    }
+    const hasOld = !!(old && old.image);
+    $('before').hidden = !hasOld;
+    $('divider').hidden = !hasOld;
+    $('compare').disabled = !hasOld;
+    if (hasOld) {
+      $('before').src = old.image;
+      $('comparison').textContent = '左侧改前 / 右侧改后';
+    } else {
+      $('before').removeAttribute('src');
+      $('comparison').textContent = '未提供改前基线（--before <目录> 可启用对比；未伪造基线）';
+    }
+    $('device').classList.toggle('landscape', orientation === 'landscape');
+    document.body.classList.toggle('dark', theme === 'dark');
+    $('theme').textContent = theme === 'light' ? '切换深色' : '切换浅色';
+    $('orientation').disabled = page !== 'studio';
+    $('orientation').textContent = orientation === 'portrait' ? '切换横屏' : '切换竖屏';
+    $('info').textContent = '提交 ' + (data.revision || 'local') + ' · ' + (PAGE_NAMES[page] || page) + ' · ' + (theme === 'light' ? '浅色' : '深色') + ' · ' + (orientation === 'portrait' ? '竖屏' : '横屏') + (data.generatedAt ? ' · 生成 ' + data.generatedAt : '');
+    $('badge').textContent = (PAGE_NAMES[page] || page) + ' · ' + (theme === 'light' ? '浅色' : '深色') + ' · ' + (orientation === 'portrait' ? '竖屏' : '横屏') + (entry && entry.image ? '' : ' · 缺图占位');
+    renderHotspots(entry, page);
+    compare();
+    fit();
+  }
+
+  function renderHotspots(entry, page) {
+    const layer = $('links');
+    layer.replaceChildren();
+    const list = (entry && entry.hotspots) || (data.hotspots && data.hotspots[page]) || [];
+    for (const h of list) {
+      if (!h || typeof h.x !== 'number' || typeof h.y !== 'number' || typeof h.w !== 'number' || typeof h.h !== 'number') continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hotspot';
+      b.title = h.label || h.page || '热区';
+      b.setAttribute('aria-label', h.label || h.page || '热区');
+      b.style.cssText = 'left:' + (h.x * 100) + '%;top:' + (h.y * 100) + '%;width:' + (h.w * 100) + '%;height:' + (h.h * 100) + '%';
+      const label = document.createElement('span');
+      label.textContent = h.label || h.page || '';
+      b.append(label);
+      b.onclick = () => {
+        const target = h.page || h.target;
+        if (target && PAGE_NAMES[target]) {
+          $('page').value = target;
+          if (h.orientation === 'landscape' || h.orientation === 'portrait') orientation = h.orientation;
+          draw();
+        }
+      };
+      layer.append(b);
+    }
+  }
+
+  function compare() {
+    const v = Number($('compare').value);
+    $('before').style.clipPath = 'inset(0 ' + (100 - v) + '% 0 0)';
+    $('divider').style.left = v + '%';
+  }
+
+  function fit() {
+    const wrap = $('deviceWrap');
+    const dev = $('device');
+    if (!wrap || !dev) return;
+    dev.style.transform = 'none';
+    wrap.style.height = 'auto';
+    const maxW = Math.max(280, window.innerWidth - 32);
+    const rect = dev.getBoundingClientRect();
+    const scale = Math.min(1, maxW / rect.width);
+    if (scale < 1) {
+      dev.style.transform = 'scale(' + scale + ')';
+      wrap.style.height = (rect.height * scale) + 'px';
+    }
+  }
+
+  $('page').onchange = () => { clearScrollTimer(); orientation = 'portrait'; draw(); };
+  $('theme').onclick = () => { theme = theme === 'light' ? 'dark' : 'light'; draw(); };
+  $('orientation').onclick = () => { orientation = orientation === 'portrait' ? 'landscape' : 'portrait'; draw(); };
+  $('compare').oninput = compare;
+  $('hotspots').onclick = () => {
+    const on = document.body.classList.toggle('show-hotspots');
+    $('hotspots').textContent = on ? '隐藏热区' : '显示热区';
+  };
+  $('play').onclick = () => {
+    clearScrollTimer();
+    const seq = ['options', 'options-scroll1', 'options-scroll2', 'options-scroll3'];
+    let i = 0;
+    $('page').value = seq[0];
+    orientation = 'portrait';
+    draw();
+    timer = setInterval(() => {
+      i += 1;
+      if (i >= seq.length) { clearScrollTimer(); return; }
+      $('page').value = seq[i];
+      draw();
+    }, 1100);
+  };
+  window.addEventListener('resize', fit);
+  const missing = Array.isArray(data.missing) ? data.missing : [];
+  if (missing.length) {
+    $('missingBanner').hidden = false;
+    $('missingBanner').textContent = '缺图 ' + missing.length + ' 张（已用占位卡片标注，不伪造截图）：' + missing.join('、');
+  }
+  $('footer').textContent = '真实 SwiftUI 截图 · iPhone 15 Pro 模拟器 1179×2556 / iPhone 16 Pro 风格边框 · 明暗为真实截图切换 · 竖横与热区为预览器交互 · 滚动回放为连续截图，不代表帧率 · 源提交 ' + (data.revision || 'local');
+  draw();
+})();
+</script>
+</body>
+</html>

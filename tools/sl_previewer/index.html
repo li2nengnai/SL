@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#e6e5e1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>SkyLine · 真实素材预览（模式 B）</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:#e6e5e1;color:#26353a;font:15px -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;-webkit-text-size-adjust:100%}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:transparent;min-height:44px;min-width:44px;touch-action:manipulation}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #458b97;outline-offset:2px}
+[hidden]{display:none!important}
+#banner{position:sticky;top:0;z-index:30;padding:8px 14px;background:#8a4b12;color:#fff;text-align:center;font-size:12px;line-height:1.5}
+body.dark{background:#111518;color:#e4eaeb}
+body.dark #banner{background:#6b3a0e}
+header{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:10px 8px;font-size:13px}
+header .tag{font-weight:600;letter-spacing:.02em}
+header button,header select{background:#fff9;padding:0 14px;border-radius:24px;min-height:44px;border:1px solid #8883}
+header button:disabled{opacity:.4;cursor:not-allowed}
+body.dark header button,body.dark header select{background:#2a3136}
+.wrap{display:flex;justify-content:center;padding:4px 0 28px;overflow-x:auto;-webkit-overflow-scrolling:touch}
+/* 393 × 852 pt 1:1：1 CSS px = 1 pt，不自动缩放 */
+.viewport{flex:0 0 auto;width:393px;height:852px;position:relative;overflow:hidden;border-radius:48px;box-shadow:0 18px 60px #0003;background:#f8f7f3;isolation:isolate;transition:width .28s ease,height .28s ease}
+.viewport.landscape{width:852px;height:393px;border-radius:36px}
+.viewport:fullscreen{width:393px;height:852px;border-radius:0;margin:auto;box-shadow:none}
+.viewport.landscape:fullscreen{width:852px;height:393px}
+.cloud{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.7;filter:grayscale(1);z-index:0;pointer-events:none}
+.wash{position:absolute;inset:0;background:linear-gradient(#f8f7f3e8,#f8f7f355 45%,transparent);z-index:1;pointer-events:none}
+.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:118px;height:32px;background:#0d0e0f;border-radius:20px;z-index:9;pointer-events:none}
+.app{position:absolute;inset:60px 21px calc(30px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:8px;z-index:2}
+.top,.spaces,.row{display:flex;align-items:center;gap:8px}
+.brand{font:italic 700 27px Georgia,"Times New Roman",serif;margin-right:auto;display:flex;align-items:center;gap:6px;min-height:44px}
+.dot{display:inline-block;width:6px;height:6px;background:#7f8d90;border-radius:50%}
+.pill{display:flex;align-items:center}
+.pill button{padding:0 12px;min-height:40px;font-size:13px;white-space:nowrap}
+.icon-btn{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;padding:0}
+.icon-btn svg,.brand svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.glass{background:#ffffff25;border:1px solid #fff8;box-shadow:0 4px 16px #0000000a;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-radius:25px}
+.spaces{justify-content:space-between;font-size:14px;padding:0 2px}
+.spaces button{min-height:40px;padding:0 6px}
+.canvas{flex:1;display:flex;flex-direction:column;justify-content:center;gap:14px;min-height:0}
+.wordmark{font:italic 24px Georgia,"Times New Roman",serif;border-bottom:1px solid #8ea1a666;padding-bottom:10px;width:230px;margin-bottom:10px;display:flex;align-items:baseline;gap:8px}
+.wordmark small{font:11px -apple-system,sans-serif;font-style:normal;color:#6f7f84}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{min-height:82px;border-radius:25px;text-align:left;padding:14px;font-weight:500;display:flex;flex-direction:column;justify-content:space-between;gap:8px}
+.tile small{font-weight:400;font-size:11px;opacity:.65}
+.tile .big{font-size:20px;font-variant-numeric:tabular-nums;font-weight:600}
+.studio-entry{align-self:center;padding:0 20px;min-height:44px;margin-bottom:4px}
+.bottom{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.main{flex:1;min-height:58px;font-size:19px;font-weight:600}
+.library{width:54px;height:54px;padding:0;display:grid;place-items:center}
+.library svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sheet{position:absolute;inset:20% 0 0;z-index:6;border-radius:32px 32px 0 0;background:#f8f7f3d9;-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);padding:8px 16px 24px;overflow:auto;border:1px solid #fff8;box-shadow:0 -10px 50px #0001;overscroll-behavior:contain}
+.handle{width:36px;height:5px;background:#87929680;border-radius:4px;margin:2px auto 6px}
+.sheet .row{justify-content:space-between;position:sticky;top:0;background:inherit;padding:2px 0 6px;z-index:1}
+.sheet h2{font-size:18px;margin:4px 0}
+.sheet .row button{min-height:44px;padding:0 10px}
+.group{margin:16px 0;border-top:1px solid #8c989322;padding-top:12px}
+.group h3{font-size:13px;color:#65767b;margin:0 0 4px}
+.group label{display:flex;min-height:48px;align-items:center;justify-content:space-between;gap:10px}
+.group input[type=text]{width:100%;border:1px solid #8883;background:#fff6;padding:11px 12px;border-radius:10px;min-height:44px}
+.group input[type=checkbox]{width:44px;height:44px;accent-color:#458b97}
+.group button,.catalog button{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;border-bottom:1px solid #8c989322;padding:0 4px;min-height:48px}
+.note{font-size:12px;color:#65767b;line-height:1.6;margin:10px 0}
+.catalog input{width:100%;padding:11px 14px;border-radius:22px;border:1px solid #8883;background:transparent;min-height:44px}
+.stage{position:absolute;inset:52px 0 calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;background:#f8f7f3;z-index:4;gap:10px;padding:0 12px}
+.stage>.row{justify-content:space-between;padding:0 4px;min-height:44px}
+.stage>.row button{min-height:44px;padding:0 6px}
+.scene{position:relative;width:100%;aspect-ratio:16/9;margin:4px 0 0;background:#e8e5dd center/contain no-repeat;border-radius:16px;overflow:hidden;flex:0 0 auto}
+.animal{position:absolute;width:15%;transform:translate(-50%,-100%);padding:0;min-height:0;min-width:0;transition:left .25s ease,top .25s ease,width .25s ease}
+.animal img{width:100%;display:block;pointer-events:none;filter:drop-shadow(0 6px 6px #0002)}
+.animal .fallback{display:block;font-size:11px;background:#fff9;border-radius:8px;padding:2px 4px;text-align:center}
+.dock{display:flex;justify-content:center;flex-wrap:wrap;gap:4px}
+.dock button{padding:0 9px;border-radius:24px;background:#96a5a41c;min-height:40px;font-size:13px}
+.dock button.active{background:#26353a;color:#f8f7f3}
+.hint{text-align:center;font-size:12px;color:#627176;margin:0;padding:0 8px;line-height:1.5}
+body.dark .viewport{background:#121517;color:#e4eaeb}
+body.dark .wash{background:linear-gradient(#101214dd,#10121460)}
+body.dark .cloud{opacity:.32}
+body.dark .glass{background:#ffffff0d;border-color:#ffffff26}
+body.dark .sheet{background:#101214e0;border-color:#ffffff14}
+body.dark .stage{background:#101214}
+body.dark .scene{background-color:#0c0e10}
+body.dark .group input[type=text],body.dark .catalog input{background:#ffffff12}
+body.dark .dock button.active{background:#e4eaeb;color:#121517}
+/* 横屏：工作室铺满手绘办公室，底栏改为紧凑悬浮 Dock */
+.viewport.landscape .app{inset:40px 30px 18px}
+.viewport.landscape .canvas{display:none}
+.viewport.landscape .sheet{inset:8% 6% 0}
+.viewport.landscape .stage{inset:14px 10px calc(10px + env(safe-area-inset-bottom,0px));padding:0}
+.viewport.landscape .stage>.row{position:absolute;left:8px;right:8px;top:0;z-index:3}
+.viewport.landscape .scene{position:absolute;inset:36px 0 46px;width:100%;aspect-ratio:auto;margin:0;border-radius:14px;background-size:cover}
+.viewport.landscape .dock{position:absolute;left:50%;bottom:0;transform:translateX(-50%);flex-wrap:nowrap;background:#f8f7f3c9;border:1px solid #ffffff88;backdrop-filter:blur(18px);border-radius:26px;padding:2px 6px}
+.viewport.landscape .hint{position:absolute;left:12px;bottom:12px;text-align:left;max-width:34%;margin:0}
+.viewport.landscape .animal{width:9.5%}
+body.dark .viewport.landscape .dock{background:#101214cc;border-color:#ffffff22}
+.viewport.landscape .top .brand{font-size:22px}
+@media(max-width:420px){
+  header{padding:6px 4px;gap:6px;font-size:12px}
+  header .tag{width:100%;text-align:center}
+  header button,header select{padding:0 11px}
+  .wrap{justify-content:flex-start}
+}
+@media(prefers-reduced-motion:reduce){
+  *{transition:none!important;scroll-behavior:auto!important}
+}
+</style>
+</head>
+<body>
+<div id="banner" hidden></div>
+<header>
+  <span class="tag">模式 B · 真实素材 · 393×852 pt 1:1</span>
+  <button id="theme" aria-label="切换明暗">深色</button>
+  <button id="rotate" aria-label="切换横竖屏">横屏</button>
+  <button id="motion" aria-label="暂停或播放云海">暂停云海</button>
+  <button id="fullscreen" aria-label="进入全屏">全屏</button>
+</header>
+<div class="wrap">
+  <div class="viewport" id="phone" role="application" aria-label="SkyLine 真实素材预览 393×852">
+    <video class="cloud" id="cloud" autoplay muted loop playsinline preload="auto"></video>
+    <div class="wash"></div>
+    <div class="island"></div>
+    <div class="app" id="homeView">
+      <div class="top">
+        <span class="brand">SL<span class="dot" title="未连接（素材模式）"></span></span>
+        <div class="pill glass">
+          <button type="button" data-page="studio">工作室</button>
+          <button type="button" data-page="remote">远程</button>
+        </div>
+        <button type="button" class="icon-btn glass" data-page="options" aria-label="空间设置" title="空间设置">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M4 12h6M14 12h6"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/><circle cx="12" cy="12" r="2"/></svg>
+        </button>
+      </div>
+      <div class="spaces">
+        <button type="button" data-page="spaces">日常 ▾</button>
+        <button type="button" data-page="library">＋ 创作</button>
+      </div>
+      <div class="canvas">
+        <div class="wordmark">SkyLine <small>云端常明 · 素材预览</small></div>
+        <div class="tiles">
+          <button type="button" class="tile glass" data-page="library">创作空间<small>资料库入口 ↗</small></button>
+          <button type="button" class="tile glass" data-page="remote">远程电脑<small>未连接 · 仅预览</small></button>
+          <button type="button" class="tile glass" id="time" aria-label="当前时间">12:00<small>本地时间</small></button>
+          <button type="button" class="tile glass" data-page="library">随手记<small>＋ 新建</small></button>
+        </div>
+      </div>
+      <button type="button" class="studio-entry glass" data-page="studio">SL 工作室 · 5 位伙伴</button>
+      <div class="bottom">
+        <button type="button" class="main glass" data-page="library">＋ 随手记</button>
+        <button type="button" class="library glass" data-page="library" aria-label="资料库" title="资料库">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></svg>
+        </button>
+      </div>
+    </div>
+    <section class="sheet" id="sheet" hidden aria-live="polite">
+      <div class="handle"></div>
+      <div class="row"><h2 id="title"></h2><button type="button" id="close">完成</button></div>
+      <div id="content"></div>
+    </section>
+    <section class="stage" id="studio" hidden aria-label="SL 工作室">
+      <div class="row">
+        <button type="button" data-page="home">‹ 返回</button>
+        <b>SL 工作室</b>
+        <button type="button" data-page="remote">连接电脑</button>
+      </div>
+      <div class="scene" id="scene" role="group" aria-label="手绘办公室与 5 只小动物"></div>
+      <div class="dock" id="dock" role="group" aria-label="伙伴切换"></div>
+      <p class="hint" id="hint">真实素材：点击小动物或名字可切换真实 PNG 姿势（idle / work / nap / 走路 / messy）</p>
+    </section>
+  </div>
+</div>
+<script>
+/*__SL_EMBED__*/
+</script>
+<script>
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const EMBED = window.SL_EMBED || {};
+  const asset = path => EMBED[path] || path;
+  const banner = $('banner');
+  if (window.SL_BANNER) { banner.textContent = window.SL_BANNER; banner.hidden = false; }
+
+  /* 5 套真实小动物 PNG：文件名与 studio_handoff/assets/sprites/ 盘点清单一致 */
+  const AGENTS = [
+    { id: 'muse', name: 'Muse', poses: ['idle', 'work', 'walk_l', 'walk_r', 'messy'], labels: { idle: '待机', work: '工作', walk_l: '向左走', walk_r: '向右走', messy: '炸毛' } },
+    { id: 'codex', name: 'Codex', poses: ['idle', 'work', 'walk_l', 'walk_r', 'messy'], labels: { idle: '待机', work: '工作', walk_l: '向左走', walk_r: '向右走', messy: '炸毛' } },
+    { id: 'dsh', name: 'DSH', poses: ['idle', 'work', 'walk_l', 'walk_r', 'messy'], labels: { idle: '待机', work: '工作', walk_l: '向左走', walk_r: '向右走', messy: '炸毛' } },
+    { id: 'antigravity', name: '反重力', poses: ['idle', 'work', 'walk_l', 'walk_r', 'messy'], labels: { idle: '待机', work: '工作', walk_l: '向左走', walk_r: '向右走', messy: '炸毛' } },
+    { id: 'doubao', name: '豆包', poses: ['idle', 'nap', 'walk_l', 'walk_r', 'messy'], labels: { idle: '待机', nap: '打盹', walk_l: '向左走', walk_r: '向右走', messy: '炸毛' } }
+  ];
+  const SPRITE_PATH = (id, pose) => '/studio_handoff/assets/sprites/' + id + '_' + pose + '.png';
+  const POS_PORTRAIT = [[12, 40], [36, 58], [63, 56], [48, 82], [86, 66]];
+  const POS_LANDSCAPE = [[15, 54], [36, 78], [55, 70], [44, 90], [82, 76]];
+  let poseIndex = {};
+  let mode = 'home';
+
+  /* 预加载全部 25 张真实 PNG，禁止 emoji 凑数 */
+  AGENTS.forEach(a => a.poses.forEach(p => { const img = new Image(); img.src = asset(SPRITE_PATH(a.id, p)); }));
+
+  $('cloud').poster = asset('/Media/Still.jpg');
+  $('cloud').src = asset('/Media/Cloud.mp4');
+  $('scene').style.backgroundImage = 'url("' + asset('/studio_handoff/assets/studio_bg.png') + '")';
+
+  function applyPositions() {
+    const landscape = $('phone').classList.contains('landscape');
+    const pos = landscape ? POS_LANDSCAPE : POS_PORTRAIT;
+    AGENTS.forEach((a, i) => {
+      const el = document.querySelector('.animal[data-id="' + a.id + '"]');
+      if (!el) return;
+      el.style.left = pos[i][0] + '%';
+      el.style.top = pos[i][1] + '%';
+    });
+  }
+
+  function renderSprite(agent) {
+    const idx = poseIndex[agent.id] || 0;
+    const pose = agent.poses[idx];
+    const btn = document.querySelector('.animal[data-id="' + agent.id + '"]');
+    if (!btn) return;
+    let img = btn.querySelector('img');
+    if (!img) {
+      img = document.createElement('img');
+      img.alt = agent.name + ' 真实 PNG 素材';
+      img.onerror = () => {
+        img.hidden = true;
+        let fb = btn.querySelector('.fallback');
+        if (!fb) { fb = document.createElement('span'); fb.className = 'fallback'; btn.append(fb); }
+        fb.hidden = false;
+        fb.textContent = '缺 ' + agent.id + '_' + pose + '.png';
+      };
+      img.onload = () => { const fb = btn.querySelector('.fallback'); if (fb) fb.hidden = true; };
+      btn.prepend(img);
+    }
+    img.hidden = false;
+    img.src = asset(SPRITE_PATH(agent.id, pose));
+    $('hint').textContent = agent.name + ' · ' + agent.labels[pose] + '（' + agent.id + '_' + pose + '.png）· 真实素材预览，未连接宿主';
+    document.querySelectorAll('.dock button').forEach(b => b.classList.toggle('active', b.dataset.id === agent.id));
+  }
+
+  function advance(agent) {
+    poseIndex[agent.id] = ((poseIndex[agent.id] || 0) + 1) % agent.poses.length;
+    renderSprite(agent);
+  }
+
+  function buildStudio() {
+    AGENTS.forEach((agent, i) => {
+      poseIndex[agent.id] = 0;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'animal';
+      b.dataset.id = agent.id;
+      b.setAttribute('aria-label', agent.name + '（点击切换真实素材姿势）');
+      b.onclick = () => advance(agent);
+      $('scene').append(b);
+      renderSprite(agent);
+      const d = document.createElement('button');
+      d.type = 'button';
+      d.dataset.id = agent.id;
+      d.textContent = agent.name;
+      d.onclick = () => advance(agent);
+      $('dock').append(d);
+    });
+    applyPositions();
+  }
+
+  const ICON = {
+    chevron: '›'
+  };
+  const linkButton = (label, page) => '<button type="button" data-page="' + page + '">' + label + ' ' + ICON.chevron + '</button>';
+
+  function sheetHTML(name) {
+    if (name === 'options') {
+      const groups = [
+        ['1 · 连接与宿主', [['直连地址', 'wss://100.91.5.8:47831/ws'], ['ECS 中转地址', 'wss://47.76.35.239:47831/ws'], ['配对与信任', '仅在原生 App 中操作']]],
+        ['2 · 画面与流畅度', [['画质模式', '自动'], ['静止画面增强', true], ['云海动态', true]]],
+        ['3 · 触控与指针', [['触控灵敏度', '1.0×'], ['自然滚动', true], ['指针试滑区', '原生 App 设置页可见']]],
+        ['4 · 首页与外观', [['云海动态', true], ['空间短签', '云端常明'], ['外观', '跟随系统']]],
+        ['5 · 语音与工作台', [['语音润色', true], ['取消迟滞', true], ['仅写入草稿，永不自动回车', true]]],
+        ['6 · 关于与空间管理', [['SkyLine', '1.8 素材预览'], ['布置桌面', '原生 App 中操作']]]
+      ];
+      return '<p class="note">模式 B 静态素材还原 · 不发起远程连接 · 对应原生设置 6 分组</p>' +
+        groups.map(([title, rows]) => '<div class="group"><h3>' + title + '</h3>' + rows.map(([label, val]) => {
+          if (val === true) return '<label>' + label + '<input type="checkbox" checked aria-label="' + label + '"></label>';
+          if (label.includes('地址')) return '<label for="opt-' + label + '">' + label + '</label><input id="opt-' + label + '" type="text" value="' + val + '" aria-label="' + label + '">';
+          return '<label>' + label + '<span style="opacity:.65;font-size:13px">' + val + '</span></label>';
+        }).join('') + '</div>').join('') +
+        '<div class="group"><h3>工作台</h3>' + linkButton('SL 工作室（5 位伙伴）', 'studio') + linkButton('最近打开', 'recent') + '</div>';
+    }
+    if (name === 'library') {
+      const tools = [['SL 工作室', 'studio'], ['远程电脑', 'remote'], ['最近打开', 'recent'], ['随手记', 'home'], ['网页', 'home'], ['快捷指令', 'home'], ['照片', 'home'], ['时钟', 'home'], ['纪念日', 'home'], ['计数器', 'home']];
+      return '<div class="catalog"><input id="search" type="search" placeholder="搜索工具" aria-label="搜索工具">' +
+        tools.map(([label, page], i) => '<button type="button" data-page="' + page + '" data-name="' + label + '"' + (i === 0 ? ' id="tool-studio"' : '') + '>' + label + '<span aria-hidden="true">' + ICON.chevron + '</span></button>').join('') +
+        '</div><p class="note">学习与函数实验室入口按基线保持隐藏；此处仅还原可见工具。</p>';
+    }
+    if (name === 'spaces') {
+      return '<p class="note">当前空间 · 日常（素材预览不持久化）</p>' +
+        '<div class="group"><h3>可见空间</h3>' + linkButton('日常（当前）', 'home') + linkButton('创作', 'library') + '</div>' +
+        '<p class="note">学习空间与函数实验室按基线隐藏。</p>';
+    }
+    if (name === 'recent') {
+      return '<div class="group"><h3>最近打开</h3>' + linkButton('随手记', 'home') + linkButton('SL 工作室', 'studio') + '</div><p class="note">仅展示可见工具的最近入口。</p>';
+    }
+    if (name === 'remote') {
+      return '<div class="group"><h3>远程电脑</h3><p class="note">未连接 · 素材模式不发起远程连接，也不绕过配对信任。</p>' + linkButton('返回首页', 'home') + '</div>';
+    }
+    return linkButton('返回首页', 'home');
+  }
+
+  function page(name) {
+    mode = name;
+    const isStudio = name === 'studio';
+    $('homeView').hidden = isStudio;
+    $('studio').hidden = !isStudio;
+    $('sheet').hidden = isStudio || name === 'home';
+    if (name === 'home' || isStudio) return;
+    const titles = { options: '空间设置', library: '资料库', spaces: '全部空间', recent: '最近打开', remote: '远程电脑' };
+    $('title').textContent = titles[name] || '';
+    $('content').innerHTML = sheetHTML(name);
+    $('sheet').scrollTop = 0;
+    const search = $('search');
+    if (search) {
+      search.addEventListener('input', () => {
+        const q = search.value.trim().toLowerCase();
+        $('content').querySelectorAll('[data-name]').forEach(b => { b.hidden = q !== '' && !b.dataset.name.toLowerCase().includes(q); });
+      });
+    }
+  }
+
+  document.addEventListener('click', e => {
+    const b = e.target.closest('[data-page]');
+    if (b) { e.preventDefault(); page(b.dataset.page); }
+  });
+  $('close').onclick = () => page('home');
+  $('theme').onclick = () => {
+    const dark = document.body.classList.toggle('dark');
+    $('theme').textContent = dark ? '浅色' : '深色';
+    document.querySelector('meta[name="theme-color"]').content = dark ? '#111518' : '#e6e5e1';
+  };
+  $('rotate').onclick = () => {
+    const landscape = $('phone').classList.toggle('landscape');
+    $('rotate').textContent = landscape ? '竖屏' : '横屏';
+    applyPositions();
+  };
+  $('motion').onclick = () => {
+    if ($('cloud').paused) { $('cloud').play().catch(() => {}); $('motion').textContent = '暂停云海'; }
+    else { $('cloud').pause(); $('motion').textContent = '播放云海'; }
+  };
+  if (document.documentElement.requestFullscreen) {
+    $('fullscreen').onclick = () => {
+      if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); $('fullscreen').textContent = '全屏'; }
+      else { document.documentElement.requestFullscreen().then(() => { $('fullscreen').textContent = '退出全屏'; }).catch(() => {}); }
+    };
+  } else {
+    $('fullscreen').disabled = true;
+    $('fullscreen').title = 'iOS Safari 请通过“添加到主屏幕”全屏打开';
+  }
+  function tick() {
+    $('time').firstChild.textContent = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  }
+  tick(); setInterval(tick, 1000);
+  buildStudio();
+  $('hint').textContent = '真实素材：点击小动物或名字可切换真实 PNG 姿势（idle / work / nap / 走路 / messy）';
+  const initial = (location.hash || '').replace(/^#/, '');
+  page(['home', 'studio', 'options', 'library', 'spaces', 'recent', 'remote'].includes(initial) ? initial : 'home');
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { $('cloud').pause(); $('motion').textContent = '播放云海'; }
+})();
+</script>
+</body>
+</html>
