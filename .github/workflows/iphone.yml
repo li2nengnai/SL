@@ -7,7 +7,7 @@ on:
         default: Debug
         options: [Debug, Release]
   push:
-    branches: [main]
+    branches: ['**']
     paths:
       - 'App/**'
       - 'Shared/**'

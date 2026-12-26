@@ -7,35 +7,14 @@ on:
         type: choice
         default: light
         options: [light, heavy]
-  schedule:
-    # 夜间重型 UI 测试：北京时间 02:00（UTC 18:00）
-    - cron: '0 18 * * *'
-  push:
-    branches: [main]
-    paths:
-      - 'App/**'
-      - 'Shared/**'
-      - 'SLWidget/**'
-      - 'Engine/**'
-      - 'Math/**'
-      - 'Media/**'
-      - 'studio_handoff/**'
-      - 'Tests/**'
-      - 'tools/**'
-      - 'scripts/**'
-      - 'project.yml'
-      - '**/Package.resolved'
-      - '.github/workflows/iphone-checks.yml'
-      - '!**/*.md'
 concurrency:
-  # schedule/push/dispatch 互不抢同一组，同组新任务取消旧任务，避免自己跟自己排队
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.suite || 'light' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.suite }}
   cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   light:
-    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'heavy')
+    if: inputs.suite == 'light'
     runs-on: macos-26
     timeout-minutes: 20
     env:
@@ -296,7 +275,7 @@ jobs:
             build/light-test.log
           if-no-files-found: warn
   heavy:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'heavy')
+    if: inputs.suite == 'heavy'
     runs-on: macos-26
     timeout-minutes: 60
     env:
