@@ -720,12 +720,24 @@ final class RemoteClient: NSObject, ObservableObject {
     static let defaultDirectEndpoint = "wss://100.91.5.8:47831/ws"
     static let defaultRelayEndpoint = "wss://47.76.35.239:47831/ws"
 
+    static func pairingEndpoint(_ url: URL) -> URL {
+        url.absoluteString == defaultDirectEndpoint ? URL(string: defaultRelayEndpoint)! : url
+    }
+
+    static func shouldPromoteRelay(_ previous: TrustedHostRecord?, connectedEndpoint: String) -> Bool {
+        guard connectedEndpoint == defaultRelayEndpoint else { return false }
+        guard let previous else { return true }
+        return normalizeEndpointInput(previous.ep) == defaultDirectEndpoint &&
+            (previous.lanEp == nil || normalizeEndpointInput(previous.lanEp!) == defaultDirectEndpoint) &&
+            (previous.wanEp == nil || normalizeEndpointInput(previous.wanEp!) == defaultRelayEndpoint)
+    }
+
     static func directEndpoint(for rec: TrustedHostRecord) -> String {
         rec.lanEp ?? (rec.ep == (rec.wanEp ?? defaultRelayEndpoint) ? defaultDirectEndpoint : rec.ep)
     }
 
     private static func orderedCandidates(for rec: TrustedHostRecord, preferDirect: Bool? = nil) -> [(url: URL, label: String)] {
-        let direct = preferDirect ?? (UserDefaults.standard.object(forKey: "sl.preferDirect") as? Bool ?? true)
+        let direct = preferDirect ?? (UserDefaults.standard.object(forKey: "sl.preferDirect") as? Bool ?? false)
         let routes = [(directEndpoint(for: rec), "直连"), (rec.wanEp ?? defaultRelayEndpoint, "ECS 中转")]
         var seen = Set<String>()
         let ordered = (direct ? routes : Array(routes.reversed())) + [(rec.ep, "备用地址")]
@@ -931,7 +943,9 @@ final class RemoteClient: NSObject, ObservableObject {
         isPairingFlow = true
         needsRepair = false
         let hostName = invite.host.isEmpty ? (url.host ?? "Windows 电脑") : invite.host
-        startConnection(url: url, host: hostName, fpHex: invite.fp, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
+        let endpoint = Self.pairingEndpoint(url)
+        activeRouteLabel = endpoint.absoluteString == Self.defaultRelayEndpoint ? "ECS 中转" : "直连"
+        startConnection(url: endpoint, host: hostName, fpHex: invite.fp, fpBytes: fpBytes, code: invite.code, pairToken: invite.tok)
     }
 
     private func startConnection(url: URL, host: String, fpHex: String, fpBytes: Data, code: String, pairToken: String?, preserveCachedFrame: Bool = false) {
@@ -1274,15 +1288,17 @@ final class RemoteClient: NSObject, ObservableObject {
 
             let nowTs = Date().timeIntervalSince1970
             let previous = isPairingFlow ? nil : (pendingSaveRecord ?? trustedHost)
+            let promoteRelay = Self.shouldPromoteRelay(previous, connectedEndpoint: pendingRecordEndpoint)
             let rec = TrustedHostRecord(
                 host: host,
-                ep: previous?.ep ?? pendingRecordEndpoint,
+                ep: promoteRelay ? Self.defaultRelayEndpoint : (previous?.ep ?? pendingRecordEndpoint),
                 lanEp: previous?.lanEp,
-                wanEp: previous?.wanEp,
+                wanEp: promoteRelay ? Self.defaultRelayEndpoint : previous?.wanEp,
                 fp: expectedFpHex,
                 pairedAt: previous?.pairedAt ?? nowTs,
                 lastConnected: nowTs
             )
+            if promoteRelay { UserDefaults.standard.set(false, forKey: "sl.preferDirect") }
             if case .failure = RemoteKeychain.saveHost(rec) {
                 pendingSaveRecord = rec
                 Self.cachedPendingSaveRecord = rec
@@ -2235,6 +2251,19 @@ extension RemoteClient {
         precondition(orderedCandidates(for: host, preferDirect: false).map { $0.url.absoluteString } == [wan, lan, primary])
         let oldHost = TrustedHostRecord(host: "test", ep: defaultDirectEndpoint, fp: "", pairedAt: 1)
         precondition(orderedCandidates(for: oldHost, preferDirect: true).map { $0.url.absoluteString } == [defaultDirectEndpoint, defaultRelayEndpoint])
+        precondition(pairingEndpoint(URL(string: defaultDirectEndpoint)!).absoluteString == defaultRelayEndpoint)
+        precondition(pairingEndpoint(URL(string: wan)!).absoluteString == wan)
+        precondition(shouldPromoteRelay(nil, connectedEndpoint: defaultRelayEndpoint))
+        precondition(shouldPromoteRelay(oldHost, connectedEndpoint: defaultRelayEndpoint))
+        precondition(!shouldPromoteRelay(oldHost, connectedEndpoint: defaultDirectEndpoint))
+        var customHost = oldHost
+        customHost.wanEp = wan
+        precondition(!shouldPromoteRelay(customHost, connectedEndpoint: defaultRelayEndpoint))
+        customHost.wanEp = nil
+        customHost.lanEp = lan
+        precondition(!shouldPromoteRelay(customHost, connectedEndpoint: defaultRelayEndpoint))
+        let migratedHost = TrustedHostRecord(host: "test", ep: defaultRelayEndpoint, wanEp: defaultRelayEndpoint, fp: "", pairedAt: 1)
+        precondition(orderedCandidates(for: migratedHost, preferDirect: false).first?.url.absoluteString == defaultRelayEndpoint)
         host.lanEp = primary
         precondition(orderedCandidates(for: host, preferDirect: true).map { $0.url.absoluteString } == [primary, wan])
         let format = UIGraphicsImageRendererFormat()

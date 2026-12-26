@@ -27,7 +27,7 @@ struct Panel: View {
 
     @AppStorage("sl.showStudyModules") private var showStudyModules = false
     @AppStorage("sl.showMathLab") private var showMathLab = false
-    @AppStorage("sl.preferDirect") private var preferDirect = true
+    @AppStorage("sl.preferDirect") private var preferDirect = false
     @AppStorage("sl.bgKeepAlive") private var bgKeepAlive = true
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"
     @AppStorage("sl.stillEnhance") private var stillEnhance = true
@@ -249,7 +249,13 @@ struct Panel: View {
 
                     rowDivider
 
-                    Toggle("优先直连，自动回退 ECS", isOn: $preferDirect)
+                    Toggle(isOn: $preferDirect) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("优先直连")
+                            Text(preferDirect ? "直连不可达时自动回退 ECS" : "优先 ECS 中转，不可达时尝试直连")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                         .tint(Color(uiColor: .systemGreen))
                         .frame(minHeight: 48)
                         .padding(.horizontal, 16)
