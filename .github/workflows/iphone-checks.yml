@@ -1,15 +1,43 @@
 name: Check iPhone experience
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'light=4 张关键真图+入口断言；heavy=完整 sim.sh+预览打包'
+        type: choice
+        default: light
+        options: [light, heavy]
+  schedule:
+    # 夜间重型 UI 测试：北京时间 02:00（UTC 18:00）
+    - cron: '0 18 * * *'
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Shared/**'
+      - 'SLWidget/**'
+      - 'Engine/**'
+      - 'Math/**'
+      - 'Media/**'
+      - 'studio_handoff/**'
+      - 'Tests/**'
+      - 'tools/**'
+      - 'scripts/**'
+      - 'project.yml'
+      - '**/Package.resolved'
+      - '.github/workflows/iphone-checks.yml'
+      - '!**/*.md'
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # schedule/push/dispatch 互不抢同一组，同组新任务取消旧任务，避免自己跟自己排队
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.suite || 'light' }}
   cancel-in-progress: true
 permissions:
   contents: read
 jobs:
-  checks:
+  light:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.suite != 'heavy')
     runs-on: macos-26
-    timeout-minutes: 24
+    timeout-minutes: 20
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
     steps:
@@ -20,8 +48,245 @@ jobs:
         with:
           node-version: 24
       - name: Prepare Xcode project
+        id: prepare
         run: |
           xcodebuild -version
+          echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+          command -v xcodegen || brew install xcodegen
+          (cd Engine && node prepare.mjs)
+          assets=build/Assets.xcassets
+          mkdir -p "$assets/AppIcon.appiconset"
+          echo '{"info":{"author":"xcode","version":1}}' > "$assets/Contents.json"
+          echo '{"images":[{"filename":"Icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$assets/AppIcon.appiconset/Contents.json"
+          cp Media/Icon.png "$assets/AppIcon.appiconset/Icon.png"
+          python3 studio_handoff/import_to_xcassets.py "$assets"
+      - name: Write lightweight UI check
+        run: |
+          cat > Tests/SLCILightTests.swift <<'SWIFT'
+          import XCTest
+
+          final class SLCILightTests: XCTestCase {
+              @MainActor
+              private func save(_ name: String) {
+                  let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                  attachment.name = name
+                  attachment.lifetime = .keepAlways
+                  add(attachment)
+              }
+
+              @MainActor
+              private func launch(_ env: [String: String] = [:]) -> XCUIApplication {
+                  let app = XCUIApplication()
+                  app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+                  app.launchEnvironment = env
+                  app.launch()
+                  return app
+              }
+
+              @MainActor
+              func testLightChecks() {
+                  continueAfterFailure = false
+                  XCUIDevice.shared.orientation = .portrait
+
+                  // 1) 首页 + 入口断言
+                  let home = launch()
+                  for id in ["quick-make", "quick-remote", "quick-studio", "options", "studio-entry", "main-action", "library", "spaces"] {
+                      let entry = home.descendants(matching: .any)[id].firstMatch
+                      XCTAssertTrue(entry.waitForExistence(timeout: 15), "首页入口缺失: \(id)")
+                      XCTAssertTrue(entry.isHittable, "首页入口不可点: \(id)")
+                  }
+                  Thread.sleep(forTimeInterval: 1.5)
+                  save("light-home")
+                  home.terminate()
+
+                  // 2) 空间设置
+                  let settings = launch(["SL_CHECK_SHEET": "options"])
+                  let arrange = settings.descendants(matching: .any)["arrange"].firstMatch
+                  XCTAssertTrue(arrange.waitForExistence(timeout: 15), "设置入口缺失: arrange")
+                  Thread.sleep(forTimeInterval: 1.2)
+                  save("light-settings")
+                  settings.terminate()
+
+                  // 3) 资料库
+                  let library = launch(["SL_CHECK_SHEET": "library"])
+                  let create = library.descendants(matching: .any)["create-item"].firstMatch
+                  let studioEntry = library.descendants(matching: .any)["library-studio"].firstMatch
+                  XCTAssertTrue(create.waitForExistence(timeout: 15), "资料库入口缺失: create-item")
+                  XCTAssertTrue(studioEntry.waitForExistence(timeout: 5), "资料库入口缺失: library-studio")
+                  Thread.sleep(forTimeInterval: 1.2)
+                  save("light-library")
+                  library.terminate()
+
+                  // 4) 工作室横屏（调试演示工作台）
+                  let studio = launch(["SL_CHECK_REMOTE_DEMO": "workbench"])
+                  let stage = studio.descendants(matching: .any)["studio-stage"].firstMatch
+                  let draft = studio.descendants(matching: .any)["remote-draft"].firstMatch
+                  XCTAssertTrue(stage.waitForExistence(timeout: 15), "工作室入口缺失: studio-stage")
+                  XCTAssertTrue(draft.waitForExistence(timeout: 8), "工作室入口缺失: remote-draft")
+                  XCUIDevice.shared.orientation = .landscapeLeft
+                  Thread.sleep(forTimeInterval: 2.5)
+                  XCTAssertGreaterThan(stage.frame.width, stage.frame.height, "工作室未进入横屏布局")
+                  save("light-studio-landscape")
+                  XCUIDevice.shared.orientation = .portrait
+                  studio.terminate()
+                  XCUIDevice.shared.orientation = .portrait
+              }
+          }
+          SWIFT
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Cache simulator build
+        uses: actions/cache@v4
+        env:
+          CACHE_PREFIX: sl-light-${{ steps.prepare.outputs.xcode }}-${{ hashFiles('**/Package.resolved') || hashFiles('project.yml') }}
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/SourcePackages
+            build/Simulator
+          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.CACHE_PREFIX }}-
+      - name: Build and run lightweight UI checks
+        run: |
+          set -o pipefail
+          mkdir -p build/checks
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailable"] and ".iOS-" in r["identifier"]][-1])')
+          DEVICE=$(xcrun simctl create "SL Light iPhone 15 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro "$RUNTIME")
+          echo "$DEVICE" > build/checks/device.txt
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration Debug \
+            -destination "id=$DEVICE" -derivedDataPath build/Simulator \
+            -parallel-testing-enabled NO build-for-testing 2>&1 | tee build/light-build.log
+          xcodebuild -quiet -project SL.xcodeproj -scheme SL -configuration Debug \
+            -destination "id=$DEVICE" -derivedDataPath build/Simulator \
+            -parallel-testing-enabled NO test-without-building \
+            -only-testing:SLUITests/SLCILightTests \
+            -resultBundlePath build/light.xcresult 2>&1 | tee build/light-test.log
+      - name: Export lightweight screenshots
+        if: always()
+        run: |
+          mkdir -p build/checks
+          if [ -d build/light.xcresult ]; then
+            rm -rf build/light-attachments
+            xcrun xcresulttool export attachments --path build/light.xcresult --output-path build/light-attachments || true
+          fi
+          python3 - <<'PY'
+          import json, pathlib, shutil, sys
+
+          base = pathlib.Path("build/light-attachments")
+          out = pathlib.Path("build/checks")
+          wanted = {
+              "light-home": "home.png",
+              "light-settings": "settings.png",
+              "light-library": "library.png",
+              "light-studio-landscape": "studio-landscape.png",
+          }
+          found = {}
+
+          def walk(node):
+              if isinstance(node, list):
+                  for item in node:
+                      walk(item)
+              elif isinstance(node, dict):
+                  exported = node.get("exportedFileName")
+                  if exported:
+                      names = [node.get(k) for k in ("suggestedHumanReadableName", "name", "attachmentName", "title")]
+                      for value in names:
+                          if not isinstance(value, str):
+                              continue
+                          for key in wanted:
+                              if key in value and key not in found:
+                                  candidate = base / exported
+                                  if not candidate.is_file():
+                                      matches = list(base.rglob(pathlib.Path(exported).name))
+                                      candidate = matches[0] if matches else candidate
+                                  if candidate.is_file():
+                                      found[key] = candidate
+                  for value in node.values():
+                      if isinstance(value, (list, dict)):
+                          walk(value)
+
+          for manifest in sorted(base.rglob("manifest.json")) if base.exists() else []:
+              try:
+                  walk(json.loads(manifest.read_text(encoding="utf-8-sig")))
+              except Exception as exc:
+                  print(f"manifest error {manifest}: {exc}", file=sys.stderr)
+          missing = []
+          for key, target in wanted.items():
+              if key not in found:
+                  missing.append(key)
+                  continue
+              dest = out / target
+              shutil.copyfile(found[key], dest)
+              print(f"exported {key} -> {dest} ({dest.stat().st_size} bytes)")
+          if missing:
+              print("missing exported attachments: " + ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
+          PY
+      - name: Validate four real screenshots
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import hashlib, struct, subprocess, sys
+          from pathlib import Path
+
+          names = ["home.png", "settings.png", "library.png", "studio-landscape.png"]
+          checks = Path("build/checks")
+          missing = [name for name in names if not (checks / name).is_file()]
+          if missing:
+              print("missing screenshots: " + ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
+          digests = {}
+          for name in names:
+              path = checks / name
+              raw = path.read_bytes()
+              if raw[:8] != b"\x89PNG\r\n\x1a\n":
+                  print(f"{name}: not a PNG", file=sys.stderr)
+                  sys.exit(1)
+              width, height = struct.unpack(">II", raw[16:24])
+              if (width, height) not in ((1179, 2556), (2556, 1179)):
+                  print(f"{name}: unexpected simulator size {width}x{height}", file=sys.stderr)
+                  sys.exit(1)
+              digests[name] = hashlib.sha256(raw).hexdigest()
+              result = subprocess.run([sys.executable, "tools/check_screens.py", "--ready", str(path)])
+              if result.returncode != 0:
+                  print(f"{name}: blank or uniform capture", file=sys.stderr)
+                  sys.exit(1)
+              print(f"OK {name}: {width}x{height} sha256={digests[name][:12]}")
+          if len(set(digests.values())) != len(names):
+              print("duplicate screenshots detected (possible fallback screen)", file=sys.stderr)
+              sys.exit(1)
+          print("Verified 4 real lightweight screenshots")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SL-checks
+          path: |
+            build/checks
+            build/light-attachments
+            build/light-build.log
+            build/light-test.log
+          if-no-files-found: warn
+  heavy:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'heavy')
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Prepare Xcode project
+        id: prepare
+        run: |
+          xcodebuild -version
+          echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
           command -v xcodegen || brew install xcodegen
           (cd Engine && node prepare.mjs)
           assets=build/Assets.xcassets
@@ -31,13 +296,30 @@ jobs:
           cp Media/Icon.png "$assets/AppIcon.appiconset/Icon.png"
           python3 studio_handoff/import_to_xcassets.py "$assets"
           xcodegen generate
+      - name: Cache simulator build
+        uses: actions/cache@v4
+        env:
+          CACHE_PREFIX: sl-heavy-${{ steps.prepare.outputs.xcode }}-${{ hashFiles('**/Package.resolved') || hashFiles('project.yml') }}
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/SourcePackages
+            build/Simulator
+          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
+          restore-keys: ${{ env.CACHE_PREFIX }}-
       - name: Check iPhone experience
-        run: bash tools/sim.sh
+        run: |
+          set -o pipefail
+          mkdir -p build
+          bash tools/sim.sh 2>&1 | tee build/sim.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: SL-checks
-          path: build/checks
+          path: |
+            build/checks
+            build/uitest.log
+            build/sim.log
           if-no-files-found: warn
       - name: Capture studio and settings-scroll preview screenshots
         continue-on-error: true

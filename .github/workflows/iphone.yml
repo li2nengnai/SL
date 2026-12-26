@@ -83,6 +83,7 @@ jobs:
           cd ..
           python3 tools/check_ipa.py build/SL-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: SL-iphone
           path: |
