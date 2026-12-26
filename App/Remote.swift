@@ -401,6 +401,15 @@ final class RemoteClient: NSObject, ObservableObject {
         effectiveStudioStatus.isDemo
     }
 
+    var studioDemoAgentStates: [StudioAgentID: StudioAgentWorkState] {
+        let demo = StudioStatusSnapshot.offlineDemo
+        var result: [StudioAgentID: StudioAgentWorkState] = [:]
+        for id in StudioAgentID.allCases {
+            result[id] = (id == demo.activeAgent) ? .thinking(summary: "演示在岗") : .resting
+        }
+        return result
+    }
+
     var agentStates: [StudioAgentID: StudioAgentWorkState] {
         if let status = studioStatus {
             let active = status.activeAgent ?? (status.isDemo ? .antigravity : nil)
