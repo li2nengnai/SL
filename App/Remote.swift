@@ -229,7 +229,14 @@ private struct RemoteSlotDTO: Decodable {
     let active_output: Bool?
     let state: String?
     let text: String?
+    let messages: [StudioMessage]?
     let collapse_when_offline: Bool?
+}
+
+private struct StudioMessage: Decodable, Equatable {
+    enum Role: String, Decodable { case user, assistant }
+    let role: Role
+    let text: String
 }
 
 private struct StudioBubble: Equatable {
@@ -245,7 +252,24 @@ private struct StudioBubble: Equatable {
         "minimize", "maximize", "close", "settings", "new chat", "search", "copy", "send", "regenerate"
     ]
 
-    static func chat(_ output: String, agent: String, sent: [String]) -> [Self] {
+    static func chat(_ output: String, agent: String, sent: [String], structured: [StudioMessage]? = nil) -> [Self] {
+        if let structured {
+            // A confirmed phone draft may appear in UIA before a role label is available.
+            var next = 0
+            var cards: [Self] = []
+            for message in structured {
+                var mine = message.role == .user
+                if mine || agent != "Codex", let index = sent[next...].firstIndex(of: message.text) {
+                    next = index + 1
+                    mine = true
+                }
+                let paragraphs = message.text.count > 480 ? message.text.components(separatedBy: "\n\n") : [message.text]
+                for paragraph in paragraphs where !paragraph.isEmpty {
+                    cards.append(Self(text: paragraph, sent: mine))
+                }
+            }
+            return cards + sent[next...].map { Self(text: $0, sent: true) }
+        }
         func lines(_ text: String) -> [String] {
             text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -387,6 +411,7 @@ struct StudioStatusSnapshot: Equatable {
 
 private struct RemotePacket: Decodable {
     let text_only: Bool?
+    let video: Bool?
     let capabilities: [String]?
     let req_id: String?
     let pasted: Bool?
@@ -442,9 +467,12 @@ final class RemoteClient: NSObject, ObservableObject {
     private var lastVideoSequence: UInt32 = 0
     private var videoFrames = 0
     private var sampleStart = Date()
-    private(set) var wantsVideo = false
+    @Published private(set) var wantsVideo = false
+    @Published private(set) var smoothVideo = false
+    private var videoQuality: String { smoothVideo ? "smooth" : "clear" }
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
+    @Published fileprivate var conversations: [StudioAgentID: [StudioMessage]] = [:]
     @Published fileprivate var history: [StudioAgentID: [StudioLine]] = [:]
     private var slotStates: [String: String] = [:]
 
@@ -660,6 +688,7 @@ final class RemoteClient: NSObject, ObservableObject {
         }
         if !silentResume {
             wantsVideo = video
+            smoothVideo = UserDefaults.standard.string(forKey: "sl.videoQuality") == "smooth"
             autoReconnectTask?.cancel()
             autoReconnectTask = nil
             autoReconnectAttempts = 0
@@ -1016,6 +1045,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 "client_nonce": clientNonce,
                 "text_only": !wantsVideo,
                 "bin_frames": wantsVideo,
+                "video_quality": videoQuality,
             ]
         }
 
@@ -1190,7 +1220,6 @@ final class RemoteClient: NSObject, ObservableObject {
                   let sid = expectedSid else { return }
             if let packet = SLVideoPacket(data, sid: sid) {
                 if videoDecoder == nil {
-                    videoJPEG = nil
                     videoDecoder = SLVideoDecoder { [weak self] in
                         guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
                               case .viewOnly = self.stage, !self.isInBackground else { return }
@@ -1199,7 +1228,10 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 if packet.isConfig {
                     videoDecoder?.handleAVCCConfig(packet.payload)
+                    lastInboundAt = Date()
+                    return
                 } else {
+                    if packet.isIDR { videoJPEG = nil }
                     videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
                     let size = data.withUnsafeBytes { bytes in
                         CGSize(width: Int(bytes.loadUnaligned(fromByteOffset: 18, as: UInt16.self).bigEndian),
@@ -1362,6 +1394,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 let label = dstate == "awaiting_login" ? "已连接 · 等待 Windows 登录" : "已连接 · 电脑已锁定"
                 isSilentReconnecting = false
                 output.removeAll()
+                conversations.removeAll()
                 history.removeAll()
                 controlEnabled = false
                 clipboardPayload = nil
@@ -1430,10 +1463,9 @@ final class RemoteClient: NSObject, ObservableObject {
                 } else if active && previous?.activeOutput != true {
                     appendLine("窗口文字更新中", slot: row.slot)
                 }
-                if !row.online {
-                    if output[id] != nil { output[id] = nil }
-                } else if let text = row.text, output[id] != text {
-                    output[id] = text
+                if row.messages != nil || row.text != nil || !row.online {
+                    if output[id] != row.text { output[id] = row.text }
+                    if conversations[id] != row.messages { conversations[id] = row.messages }
                 }
                 if let st = row.state { nextSlotStates[row.slot] = st }
                 return RemoteAgentSlot(slot: row.slot, name: row.name, online: row.online, manualOnly: false,
@@ -1479,6 +1511,7 @@ final class RemoteClient: NSObject, ObservableObject {
                     return
                 }
                 expectedVer = ver
+                if pkt.video == true { wantsVideo = true }
                 let prevName = slotDisplayName(lockedSlot)
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 if wantsVideo && newSlot == lockedSlot { clearVideo() }
@@ -1742,16 +1775,23 @@ final class RemoteClient: NSObject, ObservableObject {
         if manual != lockedManualOnly { lockedManualOnly = manual }
     }
 
-    func selectSlot(_ slot: String) {
+    func toggleVideoQuality() {
+        guard wantsVideo, isViewReady, let sid = expectedSid else { return }
+        smoothVideo.toggle()
+        sendJSON(["type": "request_idr", "sid": sid, "video_quality": videoQuality])
+    }
+
+    func selectSlot(_ slot: String, openVideo: Bool = false) {
         if !(wantsVideo && slot == "full_screen") {
             guard let id = StudioAgentID(rawValue: slot), id != .muse else { return }
         }
-        guard case .viewOnly = stage, slot != lockedSlot || slots.contains(where: { $0.slot == slot && $0.inTray }),
+        guard case .viewOnly = stage, openVideo || slot != lockedSlot || slots.contains(where: { $0.slot == slot && $0.inTray }),
               selectingSlot == nil,
               studioReady || slot == pendingInitialSlot, !isInBackground, resumePingAt == nil else { return }
         selectingSlot = slot
         windowWaitStartedAt = Date()
-        sendJSON(["type": "select_window", "slot": slot, "narrow": false])
+        sendJSON(["type": "select_window", "slot": slot, "narrow": false,
+                  "video": openVideo, "video_quality": videoQuality])
     }
 
     func applyDeepLink(slot: String?, pullClipboard: Bool) {
@@ -1985,6 +2025,7 @@ final class RemoteClient: NSObject, ObservableObject {
             lockedManualOnly = false
             if endLiveActivity { dispatchStatus.removeAll() }
             output.removeAll()
+            conversations.removeAll()
             history.removeAll()
             slotStates.removeAll()
             studioStatus = nil
@@ -2072,6 +2113,11 @@ extension RemoteClient {
         precondition(chat == [StudioBubble(text: "检查\n草稿", sent: true), StudioBubble(text: "好", sent: false),
                               StudioBubble(text: "继续", sent: false)])
         precondition(StudioBubble.chat("搜索\n关闭", agent: "Codex", sent: ["收到"]) == [StudioBubble(text: "收到", sent: true)])
+        let conversation = Data(#"[{"role":"user","text":"检查"},{"role":"assistant","text":"已完成"}]"#.utf8)
+        let messages = try? JSONDecoder().decode([StudioMessage].self, from: conversation)
+        precondition(StudioBubble.chat("8d\n设置", agent: "Codex", sent: ["检查", "继续"], structured: messages) ==
+                     [StudioBubble(text: "检查", sent: true), StudioBubble(text: "已完成", sent: false),
+                      StudioBubble(text: "继续", sent: true)])
         let slv1 = Data([0x53, 0x4C, 0x56, 0x31, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0x0F, 0x42, 0x40,
                          7, 0x80, 4, 0x38, 0, 2, 1, 0, 0x73, 0x31, 0, 0, 0, 1, 0x65])
         let idr = SLVideoPacket(slv1, sid: "s1")
@@ -2134,7 +2180,7 @@ extension RemoteClient {
         precondition(video.slots.first?.onlineStatus == "后台运行")
         precondition(video.windowWaitStartedAt != nil && video.videoDecoder == nil)
         video.handleMessage(.data(config), ws: ws, gen: 0)
-        precondition(video.windowWaitStartedAt == nil)
+        precondition(video.windowWaitStartedAt != nil)
         video.handleMessage(.data(slv1), ws: ws, gen: 0)
         precondition(video.videoSize == CGSize(width: 1920, height: 1080) && video.lastVideoSequence == 7)
         precondition(!video.canPoint)
@@ -2489,7 +2535,8 @@ struct RemoteView: View {
     @State private var reviewSlot: String?
     @State private var showVideoDraft = false
     @State private var trackpad = false
-    @State private var showLandscapeBar = false
+    @State private var videoControlsVisible = true
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     private var reviewingDraft: Bool { reviewSlot == client.lockedSlot }
     @State private var pasteOnly = false
     @State private var keyboardVisible = false
@@ -2592,7 +2639,10 @@ struct RemoteView: View {
         .onChange(of: client.stage) { _, newStage in
             switch newStage {
             case .viewOnly: break
-            default: reviewSlot = nil
+            default:
+                reviewSlot = nil
+                showVideoDraft = false
+                videoControlsVisible = true
             }
             if client.isSilentReconnecting { return }
             switch newStage {
@@ -2943,7 +2993,6 @@ struct RemoteView: View {
                     .accessibilityLabel("剪贴板取回与粘贴")
                 }
 
-                // Center native iOS local-rendered Liquid Glass input capsule (single edit focus)
                 HStack(alignment: .bottom, spacing: 2) {
                     TextField(
                         "",
@@ -2968,33 +3017,31 @@ struct RemoteView: View {
                     Button {
                         reviewDraft(pasteOnly: client.lockedManualOnly)
                     } label: {
-                        Image(systemName: "checkmark")
+                        Text("核对")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(client.commandDraft.isEmpty ? Color.primary.opacity(0.35) : Color.primary)
                             .frame(width: 44, height: 44)
                     }
-                    .buttonBorderShape(.circle)
                     .buttonStyle(.plain)
                     .disabled(client.commandDraft.isEmpty)
                     .accessibilityLabel("核对草稿和目标窗口")
                     .accessibilityIdentifier("review-draft")
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .home, interactive: true)
+                .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
                 Button {
                     inputFocused = true
                 } label: {
-                    Image(systemName: "mic")
-                        .frame(width: 24, height: 24)
+                    Image(systemName: "mic.fill")
+                        .frame(width: 44, height: 44)
                 }
-                .buttonBorderShape(.circle)
-                .slGlassButton()
+                .buttonStyle(.plain)
                 .accessibilityLabel("语音草稿，使用键盘听写")
 
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            .padding(.horizontal, 12).padding(.bottom, 2)
+            .padding(.horizontal, client.wantsVideo ? 4 : 12).padding(.bottom, 2)
         }
     }
 
@@ -3046,7 +3093,7 @@ struct RemoteView: View {
                         reviewSlot = nil
                     }
                     .buttonStyle(.plain).frame(minHeight: 44)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(client.wantsVideo ? Color.cyan : Color.accentColor)
                     .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending || client.dispatchStatus[client.lockedSlot] == .uncertain)
                 }
             }
@@ -3056,71 +3103,75 @@ struct RemoteView: View {
         .padding(.horizontal, 12)
     }
 
+    private func dismissVideoDraft() {
+        inputFocused = false
+        reviewSlot = nil
+        showVideoDraft = false
+    }
+
+    private var videoDraftBar: some View {
+        VStack(spacing: 4) {
+            if let status = client.dispatchStatus[client.lockedSlot], status.needsAttention {
+                receiptBar(status)
+            }
+            if reviewingDraft {
+                draftReview
+            } else {
+                HStack(spacing: 0) {
+                    if client.isInputReady && !client.lockedManualOnly {
+                        inputBar.onAppear { inputFocused = true }
+                    } else {
+                        Text("当前窗口只读").frame(maxWidth: .infinity)
+                    }
+                    Button(action: dismissVideoDraft) {
+                        Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("收起输入，保留草稿")
+                }
+            }
+        }
+        .foregroundStyle(.white).tint(.cyan)
+        .padding(.vertical, 4)
+        .background(Color(red: 0.06, green: 0.08, blue: 0.11).opacity(0.96))
+    }
+
     @ViewBuilder
     private func connectedView(host: String) -> some View {
         if client.wantsVideo {
-            GeometryReader { room in
-                let landscape = room.size.width > room.size.height
-                ZStack(alignment: .bottom) {
-                    RemoteVideoCanvas(client: client, trackpad: trackpad && client.canPoint)
-                        .id(client.lockedSlot)
-                        .id(landscape)
-                        .ignoresSafeArea(.container, edges: landscape ? .all : [])
-                    VStack(spacing: 2) {
-                        if let message = client.actionFeedback {
-                            Text(message).font(.caption).padding(6).background(.black.opacity(0.65), in: Capsule())
+            let landscape = verticalSizeClass == .compact
+            VStack(spacing: 0) {
+                RemoteVideoCanvas(client: client, trackpad: trackpad && client.canPoint) {
+                    if showVideoDraft { dismissVideoDraft() }
+                    else { videoControlsVisible.toggle() }
+                }
+                .id(client.lockedSlot)
+                .id(landscape)
+                .ignoresSafeArea(.container, edges: landscape && !videoControlsVisible ? .all : [])
+                .overlay(alignment: .bottomTrailing) {
+                    if !videoControlsVisible {
+                        Button { videoControlsVisible = true } label: {
+                            Image(systemName: "chevron.up")
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.72), in: Circle())
                         }
-                        if !landscape || showLandscapeBar {
-                            RemoteVideoBar(client: client, trackpad: $trackpad, landscape: landscape,
-                                           onRotate: { requestOrientation(landscape: !landscape) },
-                                           onDraft: { showVideoDraft = true })
-                        }
+                        .buttonStyle(.plain).accessibilityLabel("展开控制条")
                     }
                 }
-                .overlay(alignment: .topTrailing) {
-                    if landscape {
-                        Button { showLandscapeBar.toggle() } label: {
-                            Image(systemName: showLandscapeBar ? "chevron.down" : "ellipsis")
-                                .frame(width: 44, height: 44).slGlass(in: Circle(), style: .remote)
-                        }
-                        .buttonStyle(.plain).accessibilityLabel(showLandscapeBar ? "收起控制条" : "展开控制条")
-                    }
+                if let message = client.actionFeedback {
+                    Text(message).font(.caption).lineLimit(2).padding(4)
                 }
-                .statusBarHidden(landscape)
-                .onChange(of: landscape) { _, _ in showLandscapeBar = false }
+                if showVideoDraft {
+                    videoDraftBar
+                } else if videoControlsVisible {
+                    RemoteVideoBar(client: client, trackpad: $trackpad, landscape: landscape,
+                                   onRotate: { requestOrientation(landscape: !landscape) },
+                                   onDraft: { showVideoDraft = true },
+                                   onHide: { videoControlsVisible = false })
+                }
             }
+            .foregroundStyle(.white)
             .background(Color.black.ignoresSafeArea())
-            .sheet(isPresented: $showVideoDraft, onDismiss: {
-                inputFocused = false
-                reviewSlot = nil
-            }) {
-                let draftBg = Color(red: 0.08, green: 0.10, blue: 0.13).opacity(0.94)
-                VStack(spacing: 10) {
-                    if let status = client.dispatchStatus[client.lockedSlot] { receiptBar(status) }
-                    if !client.isInputReady || client.lockedManualOnly {
-                        Text("当前窗口只读")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
-                    } else if reviewingDraft {
-                        draftReview
-                    } else {
-                        Text("使用键盘听写，点勾核对草稿和目标窗口")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Color.white.opacity(0.86))
-                        inputBar.onAppear { inputFocused = true }
-                    }
-                }
-                .padding(.top, 14)
-                .padding(.bottom, 10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .foregroundStyle(.white)
-                .tint(.white)
-                .preferredColorScheme(.dark)
-                .presentationDetents([.height(210)])
-                .presentationBackground(draftBg)
-                .presentationCornerRadius(24)
-                .presentationDragIndicator(.visible)
-            }
+            .statusBarHidden(landscape)
             .environment(\.colorScheme, .dark)
         } else {
             workbenchView(host: host)
@@ -3390,6 +3441,20 @@ struct RemoteView: View {
         inspectedAgent = id
     }
 
+    private func windowVideoButton(_ agent: StudioAgentID) -> some View {
+        Button {
+            inputFocused = false
+            inspectedAgent = nil
+            client.selectSlot(agent.rawValue, openVideo: true)
+        } label: {
+            Label("查看该窗口画面", systemImage: "rectangle.on.rectangle")
+                .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                .frame(minHeight: 44)
+        }
+        .disabled(!client.isViewReady || !client.slots.contains { $0.slot == agent.rawValue && $0.online })
+        .accessibilityIdentifier("studio-window-video")
+    }
+
     private func agentDetailSheet(for agent: StudioAgentID) -> some View {
         let status = client.effectiveStudioStatus
         let slot = agent.rawValue
@@ -3404,6 +3469,7 @@ struct RemoteView: View {
                 }
 
                 Section("窗口切换") {
+                    if agent != .muse { windowVideoButton(agent) }
                     Button {
                         client.studioAgent = agent
                         showLog = false
@@ -3539,10 +3605,11 @@ struct RemoteView: View {
                         .lineLimit(1).frame(minHeight: 44)
                     }
                     Spacer()
+                    if agent != .muse { windowVideoButton(agent) }
                     Button {
                         showLog.toggle()
                     } label: {
-                        Label(showLog ? "气泡" : "原始日志", systemImage: showLog ? "bubble.left" : "text.alignleft")
+                        Label(showLog ? "对话" : "原始日志", systemImage: showLog ? "bubble.left" : "text.alignleft")
                             .font(.subheadline).frame(minHeight: 44)
                     }
                     .accessibilityIdentifier("studio-toggle-log")
@@ -3619,6 +3686,7 @@ struct RemoteView: View {
         let id = client.studioAgent
         let lines = client.history[id] ?? []
         let output = client.output[id] ?? ""
+        let messages = client.conversations[id]
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -3653,20 +3721,25 @@ struct RemoteView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        let bubbles = StudioBubble.chat(output, agent: id.title, sent: lines.filter(\.sent).map(\.text))
+                        let bubbles = StudioBubble.chat(output, agent: id.title, sent: lines.filter(\.sent).map(\.text),
+                                                        structured: messages)
                         if bubbles.isEmpty {
                             Text("暂无对话").foregroundStyle(.secondary)
                         }
                         ForEach(bubbles.indices, id: \.self) { index in
                             let bubble = bubbles[index]
-                            VStack(alignment: bubble.sent ? .trailing : .leading, spacing: 4) {
-                                Text(bubble.sent ? "我" : id.title).font(.caption).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label(bubble.sent ? "我" : id.title, systemImage: bubble.sent ? "person.fill" : "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(bubble.sent ? Color.accentColor : Color.secondary)
                                 Text(verbatim: bubble.text)
-                                    .padding(.horizontal, 13).padding(.vertical, 9)
-                                    .background(bubble.sent ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07),
-                                                in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                                    .lineSpacing(3)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .padding(bubble.sent ? .leading : .trailing, 36)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(bubble.sent ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.06),
+                                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(bubble.sent ? .leading : .trailing, 28)
                             .frame(maxWidth: .infinity, alignment: bubble.sent ? .trailing : .leading)
                         }
                     }
@@ -3678,6 +3751,7 @@ struct RemoteView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(id == .muse ? .top : .bottom)
             .onChange(of: output) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
             .onChange(of: lines.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
         }

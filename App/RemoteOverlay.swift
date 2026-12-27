@@ -3,6 +3,7 @@ import SwiftUI
 struct RemoteVideoCanvas: View {
     @ObservedObject var client: RemoteClient
     let trackpad: Bool
+    let toggleControls: () -> Void
     @State private var zoom: CGFloat = 1
     @State private var offset = CGSize.zero
     @State private var cursor = CGPoint(x: 0.5, y: 0.5)
@@ -21,10 +22,10 @@ struct RemoteVideoCanvas: View {
                                       y: height / 2 - offset.height + (cursor.y - 0.5) * padHeight)
                 ZStack {
                     Group {
-                        if let decoder = client.videoDecoder {
-                            SLVideoView(decoder: decoder)
-                        } else if let image = client.videoJPEG {
+                        if let image = client.videoJPEG {
                             Image(uiImage: image).resizable()
+                        } else if let decoder = client.videoDecoder {
+                            SLVideoView(decoder: decoder)
                         }
                     }
                     .frame(width: width, height: height)
@@ -53,13 +54,22 @@ struct RemoteVideoCanvas: View {
                 } move: { delta in
                     cursor.x = min(1, max(0, cursor.x + delta.x / padWidth))
                     cursor.y = min(1, max(0, cursor.y + delta.y / padHeight))
-                } click: {
-                    client.clickVideo(at: CGPoint(x: pointer.x / width, y: pointer.y / height))
+                } tap: { location in
+                    let x = location.x - (viewport.width - width) / 2 - offset.width
+                    let y = location.y - (viewport.height - height) / 2 - offset.height
+                    guard client.canPoint, x >= 0, x < width, y >= 0, y < height else {
+                        toggleControls()
+                        return
+                    }
+                    let point = trackpad ? pointer : CGPoint(x: x, y: y)
+                    client.clickVideo(at: CGPoint(x: point.x / width, y: point.y / height))
                 }
                 .frame(width: viewport.width, height: viewport.height)
             } else {
                 ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleControls)
             }
         }
         .clipped()
@@ -70,7 +80,7 @@ private struct RemoteCanvasGestures: UIViewRepresentable {
     let trackpad: Bool
     let transform: (CGFloat, CGPoint, CGPoint) -> Void
     let move: (CGPoint) -> Void
-    let click: () -> Void
+    let tap: (CGPoint) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -115,8 +125,8 @@ private struct RemoteCanvasGestures: UIViewRepresentable {
             else { input.move(delta) }
         }
 
-        @objc func tap() {
-            if input.trackpad { input.click() }
+        @objc func tap(_ gesture: UITapGestureRecognizer) {
+            input.tap(gesture.location(in: gesture.view))
         }
     }
 }
@@ -127,6 +137,7 @@ struct RemoteVideoBar: View {
     let landscape: Bool
     let onRotate: () -> Void
     let onDraft: () -> Void
+    let onHide: () -> Void
 
     private var status: String {
         if client.isSilentReconnecting { return "重连中" }
@@ -135,7 +146,35 @@ struct RemoteVideoBar: View {
         return client.isInputReady && !client.lockedManualOnly ? "可控" : "只读"
     }
 
-    var body: some View {
+    private func tool(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 21)
+            Text(title).font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46)
+        .contentShape(Rectangle())
+    }
+
+    private var statusBar: some View {
+        Button(action: onHide) {
+            HStack(spacing: 6) {
+                Circle().fill(client.isViewReady ? Color.green : .orange).frame(width: 6, height: 6)
+                Text(client.slotDisplayName(client.lockedSlot))
+                Text(status)
+                if client.videoFPS > 0 && !client.isSelectingWindow {
+                    Text("\(client.videoFPS) FPS").monospacedDigit()
+                }
+                Image(systemName: "chevron.down")
+            }
+            .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            .padding(.horizontal, 10).frame(minHeight: 24)
+            .background(.white.opacity(0.1), in: Capsule())
+        }
+        .accessibilityHint("收起控制条")
+        .accessibilityIdentifier("remote-video-status")
+    }
+
+    private var tools: some View {
         HStack(spacing: 0) {
             Menu {
                 Button("全屏", systemImage: "desktopcomputer") { client.selectSlot("full_screen") }
@@ -148,61 +187,67 @@ struct RemoteVideoBar: View {
                 }
                 Button("刷新窗口", systemImage: "arrow.clockwise") { client.requestWindowList() }
             } label: {
-                HStack(spacing: 4) {
-                    Text(client.slotDisplayName(client.lockedSlot)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }
-                .frame(minWidth: 44, minHeight: 44)
+                tool("切窗", "rectangle.on.rectangle")
             }
             .disabled(!client.isViewReady)
             .accessibilityHint("切换窗口或 Agent")
             .accessibilityIdentifier("remote-window-menu")
 
-            HStack(spacing: 5) {
-                Circle().fill(client.isViewReady ? Color.green : .orange).frame(width: 6, height: 6)
-                Text(status)
-                Text("\(client.videoFPS) FPS").monospacedDigit()
-            }
-            .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
-            .padding(.horizontal, 6).frame(height: 28)
-            .background(.white.opacity(0.10), in: Capsule())
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(status)，\(client.videoFPS) FPS")
-            .accessibilityIdentifier("remote-video-status")
-
             Button(action: onRotate) {
-                Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                    .frame(width: 44, height: 44)
+                tool(landscape ? "竖屏" : "横屏", landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
             }
             .accessibilityLabel(landscape ? "返回竖屏" : "横屏全屏")
             Button {
                 if client.lockedSlot == "full_screen" {
-                    client.notifyUser("请先在左侧菜单选择要操控的窗口")
+                    client.notifyUser("请先点「切窗」选择要操控的窗口")
                 } else {
                     trackpad.toggle()
                 }
             } label: {
-                Image(systemName: "cursorarrow").frame(width: 44, height: 44)
-                    .foregroundStyle(trackpad && client.canPoint ? Color.cyan : .primary)
+                tool(trackpad ? "触控板" : "直点", trackpad ? "cursorarrow" : "hand.tap")
+                    .foregroundStyle(trackpad ? Color.cyan : .white)
             }
             .accessibilityLabel(trackpad ? "关闭虚拟触控板" : "开启虚拟触控板")
             .disabled(!client.canPoint && client.lockedSlot != "full_screen")
             if client.inputPaused && client.controlEnabled {
-                Button("恢复") { client.resumeInput() }.frame(minWidth: 44, minHeight: 44)
+                Button { client.resumeInput() } label: { tool("恢复", "play.fill") }
             } else {
-                Button(action: onDraft) {
-                    Image(systemName: client.commandDraft.isEmpty ? "mic" : "square.and.pencil")
-                        .frame(width: 44, height: 44)
+                Button {
+                    if client.lockedSlot == "full_screen" {
+                        client.notifyUser("请先点「切窗」选择输入窗口")
+                    } else {
+                        onDraft()
+                    }
+                } label: {
+                    tool("输入", client.commandDraft.isEmpty ? "keyboard" : "square.and.pencil")
                 }
-                .accessibilityLabel("语音草稿，使用键盘听写")
+                .accessibilityLabel("键盘输入或语音听写")
                 .disabled(!client.isInputReady || client.lockedManualOnly)
             }
-            Button("结束") { client.cancelToDisconnected() }.frame(minWidth: 44, minHeight: 44)
+            Button { client.toggleVideoQuality() } label: {
+                tool(client.smoothVideo ? "流畅" : "清晰", client.smoothVideo ? "hare" : "text.magnifyingglass")
+            }
+            .accessibilityHint(client.smoothVideo ? "切换到清晰" : "切换到流畅")
+            .disabled(!client.isViewReady)
+            Button { client.cancelToDisconnected() } label: {
+                tool("结束", "stop.circle.fill").foregroundStyle(Color(red: 1, green: 0.52, blue: 0.5))
+            }
         }
-        .buttonStyle(.plain).font(.subheadline.weight(.medium))
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                statusBar.fixedSize()
+                tools.frame(minWidth: 360)
+            }
+            VStack(spacing: 2) { statusBar; tools }
+        }
+        .buttonStyle(.plain).foregroundStyle(.white)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.horizontal, 6)
-        .slGlass(in: Capsule(), style: .remote)
+        .padding(6)
+        .background(Color(red: 0.06, green: 0.08, blue: 0.11).opacity(0.94),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 8).padding(.vertical, 4)
     }
 }
