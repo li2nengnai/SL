@@ -30,7 +30,9 @@ final class SLTyndallField {
         canvas = size
     }
 
-    func register(_ id: String, frame: CGRect?) { anchors[id] = frame }
+    func register(_ id: String, frame: CGRect?) {
+        anchors[id] = frame?.isEmpty == false ? frame : nil
+    }
 
     func steer(to point: CGPoint) {
         // Use distance to the outlines so even a short word between two long ones is easy to pick.
@@ -169,14 +171,17 @@ struct SLTyndallLayer: View {
     @Environment(\.colorScheme) private var scheme
     let field: SLTyndallField
     let running: Bool
+    let steering: Bool
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !running)) { context in
-                let time = context.date.timeIntervalSinceReferenceDate
-                let _ = field.resize(geo.size)
-                let _ = field.step(time)
-                beam(time: time, size: geo.size)
+            if running && geo.size.width > 0 && geo.size.height > 0 {
+                TimelineView(.animation(minimumInterval: steering ? 1.0 / 60 : 1.0 / 30)) { context in
+                    let time = context.date.timeIntervalSinceReferenceDate
+                    let _ = field.resize(geo.size)
+                    let _ = field.step(time)
+                    beam(time: time, size: geo.size)
+                }
             }
         }
         .ignoresSafeArea()
@@ -191,7 +196,7 @@ struct SLTyndallLayer: View {
         let sun = field.sun
         let focus = field.focus
         return Rectangle()
-            .fill(.black)
+            .fill(.black.opacity(0.005))
             .colorEffect(ShaderLibrary.slTyndallBeam(
                 .float2(size.width, size.height),
                 .float(time.truncatingRemainder(dividingBy: 10_000)),
@@ -310,8 +315,7 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     @State private var frame: CGRect = .zero
 
     func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: tyndall?.running != true || reduceTransparency)) { tick in
-            let _ = tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate)
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: tyndall?.running != true || reduceTransparency)) { _ in
             let light = reduceTransparency || tyndall?.running != true ? nil : tyndall?.field.light(on: frame, glass: true)
             let amount = light?.amount ?? 0
             content

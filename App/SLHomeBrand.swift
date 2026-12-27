@@ -22,6 +22,7 @@ extension RemoteStage {
 
 struct SLGlassTopBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.slTyndall) private var tyndall
     let darkSky: Bool
     let spaceName: String
     let stage: RemoteStage
@@ -107,7 +108,7 @@ struct SLGlassTopBar: View {
                             .font(.system(size: 7))
                             .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? .orange : ink.opacity(0.8))
                             .shadow(color: stage.isConnected ? .green.opacity(0.7) : .clear, radius: 4)
-                            .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (stage.isConnecting || stage.isConnected))
+                            .symbolEffect(.pulse, options: .repeating, isActive: tyndall?.running == true && !reduceMotion && (stage.isConnecting || stage.isConnected))
                             .accessibilityLabel(stage.connectionLabel)
                             .accessibilityIdentifier("home-connection")
                         Text(statusText)
@@ -168,8 +169,7 @@ struct SLCloudVerse: View {
     @State private var nextSweep = 0.0
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: tyndall?.running != true)) { tick in
-            let _ = tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate)
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: tyndall?.running != true)) { _ in
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 10) { word(0); word(1) }
                     .font(.custom("Palatino-Roman", fixedSize: 42))
@@ -182,6 +182,9 @@ struct SLCloudVerse: View {
             .minimumScaleFactor(0.78)
             .buttonStyle(.plain)
             .shadow(color: .black.opacity(0.44), radius: 1.8, y: 1)
+        }
+        .onChange(of: tyndall?.running) { _, running in
+            if running != true { warming = nil }
         }
         .task(id: warming) {
             guard let index = warming else { return }
