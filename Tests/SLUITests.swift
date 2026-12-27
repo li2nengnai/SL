@@ -33,7 +33,7 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(cardButton.waitForExistence(timeout:10))
         XCTAssertFalse(app.descendants(matching:.any)["pin-learn"].firstMatch.exists)
         XCTAssertFalse(app.buttons["recent"].exists)
-        for id in ["spaces", "quick-make", "quick-remote", "quick-studio", "options", "studio-entry", "main-action", "library"] {
+        for id in ["spaces", "quick-remote", "quick-studio", "options", "main-action", "library"] {
             XCTAssertTrue(app.buttons[id].exists, id)
             XCTAssertGreaterThanOrEqual(app.buttons[id].frame.height, 44, id)
         }

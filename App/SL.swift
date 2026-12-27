@@ -9,6 +9,10 @@ final class SLNotifications: NSObject, UIApplicationDelegate, UNUserNotification
         return true
     }
 
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        SLOrientationLocker.supportedOrientations
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               let slot = response.notification.request.content.userInfo["slot"] as? String,
@@ -95,6 +99,8 @@ struct Home: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var tyndall = SLTyndallField()
     @StateObject private var remoteClient = RemoteClient()
     @State private var page: Page?
     @State private var editor: Tool?
@@ -138,6 +144,7 @@ struct Home: View {
     private var homeForegroundHidden: Bool { page != nil || editor != nil }
     private var homeActive: Bool { page == nil && editor == nil && study == nil && !graph && !remote && !studio }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
+    private var beamRunning: Bool { homeActive && desk.data.motion && !reduce && scenePhase == .active }
 
     var body: some View {
         ZStack {
@@ -176,8 +183,21 @@ struct Home: View {
         .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: page)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            Sky(active: homeActive,
-                live: desk.data.motion, speed: desk.data.speed)
+            ZStack {
+                Sky(active: homeActive,
+                    live: desk.data.motion, speed: desk.data.speed)
+                SLTyndallLayer(field: tyndall, running: beamRunning)
+            }
+        }
+        .environment(\.slTyndall, SLTyndallContext(field: tyndall, running: beamRunning))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { tyndall.steer(to: $0.location) }
+                .onEnded { _ in tyndall.release() },
+            including: beamRunning && !editing ? .all : .subviews
+        )
+        .onChange(of: remote || studio) { _, presented in
+            SLOrientationLocker.setLandscapeAllowed(presented)
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
@@ -200,6 +220,7 @@ struct Home: View {
         .fullScreenCover(isPresented: $remote, onDismiss: {
             remoteTargetSlot = nil
             remotePullClipboard = false
+            if !studio { SLOrientationLocker.setLandscapeAllowed(false) }
         }) {
             RemoteView(client: remoteClient, initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard, deepLinkNonce: remoteLinkNonce)
         }
@@ -451,21 +472,6 @@ struct Home: View {
                         .frame(minHeight: 44)
                 }
                 HStack(spacing: 12) {
-                    if !editing {
-                        Button {
-                            if visibleSpaces.contains(where: { $0.id == "make" }) { switchSpace("make") }
-                            else { page = .spaces }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 20, weight: .medium))
-                                .frame(width: 54, height: 54)
-                                .contentShape(Circle())
-                                .slGlass(in: Circle(), style: .clear, interactive: true)
-                        }
-                        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                        .accessibilityLabel("创作")
-                        .accessibilityIdentifier("quick-make")
-                    }
                     Button {
                         if editing { page = .primary }
                         else { launch(main) }
@@ -497,6 +503,7 @@ struct Home: View {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
                             .slGlass(in: Circle(), style: .clear, interactive: true)
+                            .slLightCatch("library", in: Circle())
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                     .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
                 }
