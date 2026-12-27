@@ -207,7 +207,12 @@ struct Home: View {
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onChange(of: remote || studio) { _, presented in
-            SLOrientationLocker.setLandscapeAllowed(presented)
+            SLOrientationLocker.setLandscapeAllowed(presented || pendingRemoteAfterStudio)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !remote && !studio && !pendingRemoteAfterStudio {
+                SLOrientationLocker.setLandscapeAllowed(false)
+            }
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
@@ -545,6 +550,7 @@ struct Home: View {
             else { remote = true }
             return
         }
+        if !remote { SLOrientationLocker.setLandscapeAllowed(false) }
         consumeDeferredRemoteLinkIfIdle()
     }
     private func routeRemoteLink(_ parsed: (slot: String?, pullClipboard: Bool)) {

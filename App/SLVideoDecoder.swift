@@ -37,12 +37,12 @@ final class SLVideoDecoder {
     private var formatDesc: CMVideoFormatDescription?
     private var waitingForIDR = true
     private var fastestTransit = Double.infinity
-    private var requestedIDR = false
-    private let onRequestIDR: @MainActor () -> Void
+    private var lastIDRRequest = -Double.infinity
+    private let onRequestIDR: @MainActor (SLVideoDecoder) -> Void
     private let renderer: AVSampleBufferVideoRenderer
     @MainActor let displayLayer: AVSampleBufferDisplayLayer
 
-    @MainActor init(onRequestIDR: @escaping @MainActor () -> Void) {
+    @MainActor init(onRequestIDR: @escaping @MainActor (SLVideoDecoder) -> Void) {
         let layer = AVSampleBufferDisplayLayer()
         layer.videoGravity = .resizeAspect
         displayLayer = layer
@@ -53,23 +53,23 @@ final class SLVideoDecoder {
     func resetForForeground() {
         decodeQueue.async {
             self.renderer.flush()
-            self.requestedIDR = false
+            self.lastIDRRequest = -Double.infinity
             self.requestIDR()
         }
     }
 
     private func requestIDR() {
         waitingForIDR = true
-        guard !requestedIDR else { return }
-        requestedIDR = true
-        DispatchQueue.main.async { self.onRequestIDR() }
+        let now = CACurrentMediaTime()
+        guard now - lastIDRRequest >= 1 else { return }
+        lastIDRRequest = now
+        DispatchQueue.main.async { self.onRequestIDR(self) }
     }
 
     func handleAVCCConfig(_ data: Data) {
         decodeQueue.async {
             self.renderer.flush()
             self.waitingForIDR = true
-            self.requestedIDR = false
             self.formatDesc = Self.formatDescription(data)
             if self.formatDesc == nil { self.requestIDR() }
         }
@@ -131,7 +131,7 @@ final class SLVideoDecoder {
                 return
             }
             self.waitingForIDR = false
-            self.requestedIDR = false
+            self.lastIDRRequest = -Double.infinity
             self.renderer.enqueue(sample)
             accepted = true
         }

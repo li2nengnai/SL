@@ -851,6 +851,7 @@ final class RemoteClient: NSObject, ObservableObject {
             } else if let ws = task, ws.state == .running {
                 lastInboundAt = Date()
                 resumePingAt = lastInboundAt
+                if windowWaitStartedAt != nil { windowWaitStartedAt = lastInboundAt }
                 sendJSON(["type": "ping", "ts": Int(lastInboundAt.timeIntervalSince1970 * 1000)])
             } else if task != nil, pendingSaveRecord != nil || trustedHost != nil, !needsRepair {
                 pendingInitialSlot = pendingInitialSlot ?? resumeTargetSlot
@@ -1160,7 +1161,7 @@ final class RemoteClient: NSObject, ObservableObject {
                         self.recordTerminalError(domain: "SLProtocol", code: "paste_timeout", reason: "未收到粘贴回执，请先核对电脑上的内容再重试。")
                         return
                     }
-                    if self.failIfWindowTimedOut(at: now) { return }
+                    if !self.isInBackground && self.failIfWindowTimedOut(at: now) { return }
                     if self.wantsVideo, !self.isInBackground, case .viewOnly = self.stage,
                        now.timeIntervalSince(self.resumePingAt ?? self.lastInboundAt) > 4.5 {
                         self.recordTerminalError(domain: "SLHeartbeat", code: "video_link_timeout", reason: "远程画面连接超时，正在重新连接。")
@@ -1200,6 +1201,18 @@ final class RemoteClient: NSObject, ObservableObject {
         if fps != videoFPS { videoFPS = fps }
         videoFrames = 0
         sampleStart = now
+    }
+
+    private func acceptPicture(size: CGSize, sequence: UInt32) {
+        if videoSize != size { videoSize = size }
+        lastVideoSequence = sequence
+        videoFrames += 1
+        guard windowWaitStartedAt != nil else { return }
+        windowWaitStartedAt = nil
+        autoReconnectAttempts = 0
+        isSilentReconnecting = false
+        diagnostic.stage = "远程画面已连接"
+        syncLiveActivity()
     }
 
     private func acknowledgeFrame(_ sequence: UInt32) {
@@ -1259,12 +1272,12 @@ final class RemoteClient: NSObject, ObservableObject {
     private func handleMessage(_ message: URLSessionWebSocketTask.Message, ws: URLSessionWebSocketTask, gen: UInt64) {
         if case .data(let data) = message {
             guard wantsVideo, case .viewOnly = stage, !isInBackground, selectingSlot == nil,
-                  let sid = expectedSid else { return }
+                  resumePingAt == nil, let sid = expectedSid else { return }
             if let packet = SLVideoPacket(data, sid: sid) {
                 let version = expectedVer
                 if videoDecoder == nil {
-                    videoDecoder = SLVideoDecoder { [weak self] in
-                        guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
+                    videoDecoder = SLVideoDecoder { [weak self] decoder in
+                        guard let self, self.videoDecoder === decoder, self.connectionGeneration == gen, self.expectedSid == sid,
                               self.expectedVer == version, self.selectingSlot == nil,
                               case .viewOnly = self.stage, !self.isInBackground else { return }
                         self.sendJSON(["type": "request_idr", "sid": sid])
@@ -1274,38 +1287,31 @@ final class RemoteClient: NSObject, ObservableObject {
                     videoDecoder?.handleAVCCConfig(packet.payload)
                     lastInboundAt = Date()
                     return
-                } else {
-                    if videoSize != packet.size { videoSize = packet.size }
-                    lastVideoSequence = packet.sequence
-                    let sequence = packet.sequence
-                    videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR) { [weak self] accepted in
-                        guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
-                              self.expectedVer == version, self.selectingSlot == nil, !self.isInBackground else { return }
-                        if accepted, self.videoDecoder != nil {
-                            if self.videoJPEG != nil { self.videoJPEG = nil }
-                            self.videoFrames += 1
-                        }
-                        self.acknowledgeFrame(sequence)
-                    }
+                }
+                guard let decoder = videoDecoder else { return }
+                let sequence = packet.sequence
+                let size = packet.size
+                decoder.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR) { [weak self, weak decoder] accepted in
+                    guard let self, let decoder, self.videoDecoder === decoder,
+                          self.connectionGeneration == gen, self.expectedSid == sid,
+                          self.expectedVer == version, self.selectingSlot == nil,
+                          !self.isInBackground, self.resumePingAt == nil else { return }
+                    self.acknowledgeFrame(sequence)
+                    guard accepted else { return }
+                    if self.videoJPEG != nil { self.videoJPEG = nil }
+                    self.acceptPicture(size: size, sequence: sequence)
                 }
             } else if let image = decodeSLF2(data, sid: sid) {
                 if videoDecoder != nil { videoDecoder = nil }
                 videoJPEG = image
-                if videoSize != image.size { videoSize = image.size }
-                lastVideoSequence = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 7, as: UInt32.self).bigEndian }
-                acknowledgeFrame(lastVideoSequence)
-                if data[data.startIndex + 4] & 1 != 0 { videoFrames += 1 }
+                let sequence = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 7, as: UInt32.self).bigEndian }
+                acknowledgeFrame(sequence)
+                if data[data.startIndex + 4] & 1 != 0 { acceptPicture(size: image.size, sequence: sequence) }
+                else if videoSize != image.size { videoSize = image.size }
             } else {
                 return
             }
             lastInboundAt = Date()
-            if windowWaitStartedAt != nil {
-                windowWaitStartedAt = nil
-                autoReconnectAttempts = 0
-                isSilentReconnecting = false
-                diagnostic.stage = "远程画面已连接"
-                syncLiveActivity()
-            }
             return
         }
         guard case .string(let text) = message,
@@ -1815,6 +1821,7 @@ final class RemoteClient: NSObject, ObservableObject {
         videoDecoder = nil
         videoJPEG = nil
         videoSize = .zero
+        lastVideoSequence = 0
         videoFrames = 0
         videoFPS = 0
         sampleStart = Date()
@@ -2247,9 +2254,9 @@ extension RemoteClient {
         video.handleMessage(.data(config), ws: ws, gen: 0)
         precondition(video.windowWaitStartedAt != nil)
         video.handleMessage(.data(slv1), ws: ws, gen: 0)
-        precondition(video.videoSize == CGSize(width: 1920, height: 1080) && video.lastVideoSequence == 7)
-        precondition(!video.canPoint)
-        precondition(video.videoDecoder != nil && video.windowWaitStartedAt == nil)
+        // A truncated parameter set and IDR cannot complete a window change.
+        precondition(video.videoSize == .zero && video.lastVideoSequence == 0 && !video.canPoint)
+        precondition(video.videoDecoder != nil && video.windowWaitStartedAt != nil)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let size = CGSize(width: 4, height: 4)
@@ -2260,7 +2267,7 @@ extension RemoteClient {
         video.handleMessage(.data(jpeg), ws: ws, gen: 0)
         precondition(video.videoJPEG?.size == size && video.videoDecoder == nil && video.windowWaitStartedAt == nil)
         video.sampleVideoFPS(at: video.sampleStart.addingTimeInterval(1))
-        precondition(video.videoFPS == 2)
+        precondition(video.videoFPS == 1)
         video.sampleVideoFPS(at: video.sampleStart.addingTimeInterval(1))
         precondition(video.videoFPS == 0)
         video.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "lost")
