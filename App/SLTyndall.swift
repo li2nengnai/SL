@@ -224,7 +224,7 @@ struct SLMeadowAction: ViewModifier {
                         let y = (focus.y - frame.minY + 4) / 64
                         let dx = max(0, abs(x - frame.width / 2) - frame.width / 2) / 42
                         let amount = tyndall?.running == true ? max(0, 1 - dx * dx - y * y) : 0
-                        meadow(time: time, x: x, amount: amount * amount)
+                        meadow(time: tyndall?.running == true ? time : 0, x: x, amount: amount * amount)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -255,8 +255,8 @@ struct SLMeadowAction: ViewModifier {
                 .frame(height: 40)
                 .colorEffect(ShaderLibrary.slMeadow(
                     .float2(frame.width, 40), .image(Image("Meadow.png")),
-                    .float(amount > 0 ? time.truncatingRemainder(dividingBy: 10_000) : 0),
-                    .float(amount > 0 ? x : 0), .float(amount)
+                    .float(time.truncatingRemainder(dividingBy: 72) / 72),
+                    .float(x), .float(amount)
                 ))
                 .offset(y: -30)
                 .shadow(color: .black.opacity(0.46), radius: 1.2, y: 1.4)

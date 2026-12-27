@@ -384,9 +384,9 @@ struct Home: View {
             }
             .background(alignment: .bottomLeading) {
                 if !editing && !brandOccluded {
-                    SLHorizonBrandView(active: homeActive && page == nil, maxWidth: brandFrame.width)
-                        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                        .padding(.bottom, 8)
+                    SLHorizonBrandView(maxWidth: brandFrame.width)
+                        .shadow(color: .black.opacity(0.32), radius: 1.5, y: 1)
+                        .padding(.bottom, 20)
                         .allowsHitTesting(false)
                 }
             }

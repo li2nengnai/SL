@@ -43,8 +43,8 @@ struct SLGlassTopBar: View {
         VStack(spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
                 Text("SkyLine")
-                    .font(.custom("Baskerville-SemiBold", fixedSize: 35))
-                    .tracking(-0.55)
+                    .font(.custom("Palatino-Roman", fixedSize: 36))
+                    .tracking(-0.65)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .foregroundStyle(skyInk)
@@ -163,18 +163,18 @@ struct SLCloudVerse: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: tyndall?.running != true)) { tick in
             let _ = tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 9) { word(0); word(1) }
-                    .font(.custom("Baskerville", fixedSize: 43))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 10) { word(0); word(1) }
+                    .font(.custom("Palatino-Roman", fixedSize: 42))
                 word(2)
-                    .font(.custom("Baskerville-Italic", fixedSize: 52))
+                    .font(.custom("Palatino-Italic", fixedSize: 48))
                 HStack(spacing: 8) { word(3); word(4); word(5) }
-                    .font(.custom("Baskerville", fixedSize: 35))
+                    .font(.custom("Palatino-Roman", fixedSize: 34))
             }
             .lineLimit(1)
             .minimumScaleFactor(0.78)
             .buttonStyle(.plain)
-            .shadow(color: .black.opacity(0.55), radius: 3, y: 1.5)
+            .shadow(color: .black.opacity(0.44), radius: 1.8, y: 1)
         }
         .task(id: warming) {
             guard let index = warming else { return }
@@ -193,7 +193,7 @@ struct SLCloudVerse: View {
         let id = "sky-word-\(index)"
         let aimed = tyndall?.running == true && tyndall?.field.target == id
         let amount = tyndall?.running == true ? (tyndall?.field.light(on: frames[index]).amount ?? 0) : 0
-        let glow = warming == index ? 1.0 : amount
+        let exposure = warming == index ? 1.0 : amount
         return Button {
             if let tyndall, tyndall.running {
                 tyndall.field.attract(id)
@@ -205,11 +205,9 @@ struct SLCloudVerse: View {
                     .id(words[index])
                     .transition(.blurReplace)
             }
-            .foregroundStyle(Color.white.opacity(0.9 + 0.1 * glow))
-            .shadow(color: .black.opacity(0.52 * glow), radius: 1.6, y: 1)
-            .shadow(color: Color(red: 1, green: 0.89, blue: 0.59).opacity(0.94 * glow), radius: 8)
-            .scaleEffect(reduceMotion ? 1 : 1 + 0.035 * glow)
-            .offset(y: reduceMotion ? 0 : -1.8 * glow)
+            .tracking(0.18)
+            .foregroundStyle(Color(red: 0.93 + 0.06 * exposure, green: 0.92 + 0.06 * exposure,
+                                   blue: 0.89 + 0.06 * exposure))
             .padding(.vertical, 1)
             .contentShape(Rectangle())
         }
@@ -237,27 +235,16 @@ struct SLCloudVerse: View {
 
 struct SLHorizonBrandView: View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("sl.homeMotto") private var homeMotto = "云端常明"
     @ScaledMetric(relativeTo: .title2) private var scaledCapSize: CGFloat = 23
     @ScaledMetric(relativeTo: .caption) private var scaledMottoSize: CGFloat = 12
-    @State private var breathing = false
-    @State private var sweepProgress: CGFloat = 0
-
-    var active: Bool = true
     var maxWidth: CGFloat = 226
 
     private let baseRulerWidth: CGFloat = 226
     private let rulerHeight: CGFloat = 0.75
-    private let sweepBandWidth: CGFloat = 56
 
     private var capSize: CGFloat {
         min(max(scaledCapSize, 20), 28)
-    }
-
-    private var bodySize: CGFloat {
-        capSize * (14.0 / 23.0)
     }
 
     private var mottoSize: CGFloat {
@@ -268,22 +255,14 @@ struct SLHorizonBrandView: View {
         max(0, min(baseRulerWidth, maxWidth))
     }
 
-    private var shouldAnimate: Bool {
-        active && scenePhase == .active && !reduceMotion
-    }
-
     private var brandInk: Color {
         scheme == .dark
-            ? Color(red: 0.722, green: 0.831, blue: 0.847)
-            : Color(red: 0.176, green: 0.278, blue: 0.294)
+            ? Color(red: 0.89, green: 0.88, blue: 0.84)
+            : Color(red: 0.15, green: 0.17, blue: 0.18)
     }
 
     private var secondaryInk: Color {
         brandInk.opacity(scheme == .dark ? 0.78 : 0.72)
-    }
-
-    private var sweepHighlight: Color {
-        scheme == .dark ? .white.opacity(0.88) : .white.opacity(0.95)
     }
 
     private var trimmedMotto: String {
@@ -293,29 +272,13 @@ struct SLHorizonBrandView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    Text("S")
-                        .font(.custom("Georgia-BoldItalic", fixedSize: capSize))
-                        .foregroundStyle(brandInk)
-                    Text("ky")
-                        .font(.system(size: bodySize, weight: .light))
-                        .foregroundStyle(secondaryInk)
-                    Text("L")
-                        .font(.custom("Georgia-BoldItalic", fixedSize: capSize))
-                        .foregroundStyle(brandInk)
-                        .padding(.leading, 1)
-                    Text("ine")
-                        .font(.system(size: bodySize, weight: .light))
-                        .foregroundStyle(secondaryInk)
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                Text("SkyLine")
+                    .font(.custom("Palatino-Roman", fixedSize: capSize * 0.82))
+                    .tracking(0.25)
+                    .foregroundStyle(brandInk)
+                    .fixedSize(horizontal: true, vertical: false)
 
-                Circle()
-                    .fill(brandInk)
-                    .frame(width: 6, height: 6)
-                    .scaleEffect(shouldAnimate ? (breathing ? 1.16 : 0.84) : 1.0)
-                    .opacity(shouldAnimate ? (breathing ? 1.0 : 0.42) : 0.84)
-                    .shadow(color: brandInk.opacity(shouldAnimate ? (breathing ? 0.45 : 0.1) : 0.2), radius: 4, x: 0, y: 0)
+                Circle().fill(secondaryInk).frame(width: 4, height: 4)
 
                 if !trimmedMotto.isEmpty {
                     Text(trimmedMotto)
@@ -349,16 +312,6 @@ struct SLHorizonBrandView: View {
                     }
                 }
                 .frame(width: rulerWidth, height: 6)
-
-                if shouldAnimate {
-                    LinearGradient(
-                        colors: [.clear, sweepHighlight, .clear],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: sweepBandWidth, height: rulerHeight)
-                    .offset(x: -sweepBandWidth + sweepProgress * (rulerWidth + sweepBandWidth))
-                }
             }
             .frame(width: rulerWidth, height: 6, alignment: .leading)
             .mask(
@@ -375,20 +328,6 @@ struct SLHorizonBrandView: View {
             )
         }
         .frame(maxWidth: maxWidth, alignment: .leading)
-        .id(shouldAnimate)
-        .task(id: shouldAnimate) {
-            breathing = false
-            sweepProgress = 0
-            guard shouldAnimate else { return }
-            await Task.yield()
-            guard !Task.isCancelled, shouldAnimate else { return }
-            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                breathing = true
-            }
-            withAnimation(.linear(duration: 4.4).repeatForever(autoreverses: false)) {
-                sweepProgress = 1
-            }
-        }
         .accessibilityHidden(true)
     }
 }

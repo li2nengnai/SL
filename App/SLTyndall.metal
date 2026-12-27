@@ -96,31 +96,42 @@ float noise2(float2 p) {
     return half4(rgb, half(alpha));
 }
 
-// Two columns of matching ambient and backlit renders. Each tuft has a soft rear
-// layer and a sharp front layer. Move the tips independently, keeping roots fixed.
+// The atlas pairs shade and backlight for each depth, from grasses to flowers to moss.
+// A complete cycle is 72 seconds. Integer harmonics keep the wind continuous at the wrap.
 [[ stitchable ]] half4 slMeadow(float2 position, half4 color, float2 size,
-                                 texture2d<half> atlas, float time, float spotX, float amount) {
+                                 texture2d<half> atlas, float cycle, float spotX, float amount) {
     constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-    bool right = position.x > size.x * 0.5;
-    float width = right ? min(120.0, size.x * 0.43) : min(88.0, size.x * 0.32);
-    float center = right ? size.x - width * 0.5 - 8.0 : width * 0.5 + 10.0;
-    float2 uv = (position - float2(center, size.y - 7.0)) * float2(1.0, 2.5) / width + float2(0.5, 0.75);
-    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return half4(0.0h);
-
-    float distance = (position.x - spotX) / 64.0;
-    float light = amount * (0.10 + 0.90 * exp(-distance * distance));
-    float tip = 1.0 - smoothstep(0.1, 0.74, uv.y);
+    float u = position.x / size.x;
+    float height = size.y - 7.0 - position.y;
+    float distance = (position.x - spotX) / 60.0;
+    float light = amount * exp(-distance * distance);
+    float phase = cycle * 6.2831853;
+    float tide = phase * 6.0 + 0.17 * sin(phase * 3.0);
+    float buds = 0.5 + 0.5 * sin(phase * 9.0 - u * 26.0 + 0.82 * sin(phase * 2.0 + u * 11.0));
+    float wind = sin(phase * 17.0 - u * 10.0) + 0.36 * sin(phase * 31.0 - u * 23.0);
+    float tip = smoothstep(0.0, 24.0, height);
     half4 plant = half4(0.0h);
-    for (int i = 0; i < 2; ++i) {
-        float phase = time * 2.35 + position.x * 0.085 + float(i) * 1.8;
-        float2 bend = float2(0.016 * sin(phase) - 0.014 * distance, 0.036 + 0.009 * cos(phase));
-        float2 local = clamp(uv + bend * tip * light, 0.004, 0.996);
-        float row = (right ? 2.0 : 0.0) + float(i);
-        float2 coord = (local + float2(0.0, row)) * float2(0.5, 0.25);
-        half4 leaf = atlas.sample(linearSampler, coord);
+    for (int i = 0; i < 3; ++i) {
+        float layer = float(i);
+        float crest = 0.5 - 0.37 * cos(tide - layer * 0.29);
+        float delta = (u - crest) / (0.24 + 0.028 * layer);
+        float growth = mix(0.09 + 0.24 * buds * buds, 1.0, exp(-delta * delta));
+        float rustle = sin(phase * 39.0 - u * 54.0 + layer * 2.2);
+        float gust = wind + 0.38 * rustle;
+
+        // New shoots emerge from behind the moss. Only the unfurled tips catch the wind.
+        float reach = i == 0 ? 17.0 : (i == 1 ? 13.5 : 1.6);
+        float lift = (growth - 1.0) * reach + light * (0.73 - 0.5 * growth) * reach;
+        float sway = (1.0 + 0.48 * light) * (1.9 - 0.38 * layer) * gust;
+        float x = u - tip * sway / size.x;
+        float rise = lift * smoothstep(0.0, 7.0, height) + tip * (0.49 * rustle - 0.24 * gust * gust);
+        float y = 0.75 - (height - rise) / 40.0;
+        if (x <= 0.004 || x >= 0.996 || y <= 0.004 || y >= 0.996) continue;
+        float2 uv = float2(x * 0.5, (y + layer) / 3.0);
+        half4 leaf = atlas.sample(linearSampler, uv);
         if (light > 0.001) {
-            half4 sunlit = atlas.sample(linearSampler, coord + float2(0.5, 0.0));
-            leaf = mix(leaf, sunlit, half(light * (0.60 + 0.28 * tip)));
+            half4 sunlit = atlas.sample(linearSampler, uv + float2(0.5, 0.0));
+            leaf = mix(leaf, sunlit, half(light * (0.46 + 0.38 * tip)));
         }
         plant = leaf + plant * (1.0h - leaf.a);
     }
