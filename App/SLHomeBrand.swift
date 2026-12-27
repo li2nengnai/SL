@@ -79,7 +79,7 @@ struct SLGlassTopBar: View {
         .accessibilityLabel("SkyLine · " + spaceName)
         .accessibilityValue(stage.connectionLabel)
         .accessibilityHint("切换或新建空间")
-        .slGlass(in: Capsule(), style: .homeThin, interactive: true)
+        .slGlass(in: Capsule(), style: .clear, interactive: true)
     }
 
     @ViewBuilder
@@ -126,11 +126,11 @@ struct SLGlassTopBar: View {
             Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
         }
 
-        SLGlassGroup(spacing: 0) {
+        SLGlassGroup(spacing: 6) {
             HStack(spacing: 6) {
-                studioBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
-                remoteBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
-                settingsBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+                studioBtn.slGlass(in: Circle(), style: .clear, interactive: true)
+                remoteBtn.slGlass(in: Circle(), style: .clear, interactive: true)
+                settingsBtn.slGlass(in: Circle(), style: .clear, interactive: true)
             }
         }
     }

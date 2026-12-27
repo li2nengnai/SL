@@ -67,20 +67,6 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
             content.background(opaqueFill, in: shape)
         } else {
             glass(content)
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .white.opacity(0.78), location: 0),
-                                .init(color: .white.opacity(0.06), location: 0.48),
-                                .init(color: .white.opacity(0.36), location: 1)
-                            ],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.75
-                    )
-                    .allowsHitTesting(false)
-                }
         }
     }
 
@@ -94,11 +80,30 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
                 content.glassEffect(.clear, in: shape)
             }
         } else {
-            content.background(film, in: shape)
+            fallbackGlass(content)
         }
         #else
-        content.background(film, in: shape)
+        fallbackGlass(content)
         #endif
+    }
+
+    private func fallbackGlass(_ content: Content) -> some View {
+        content
+            .background(film, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.65), location: 0),
+                            .init(color: .white.opacity(0.06), location: 0.48),
+                            .init(color: .white.opacity(0.30), location: 1)
+                        ],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+            }
     }
 
     private var film: Color {

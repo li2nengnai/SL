@@ -129,23 +129,13 @@ struct Home: View {
             return isToolVisible(item)
         }
     }
-    private var visibleResumeTool: Tool? {
-        guard active.resume else { return nil }
-        for id in active.recent {
-            guard id != main.id,
-                  let item = desk.data.tool(id),
-                  item.kind != .space,
-                  isToolVisible(item) else { continue }
-            return item
-        }
-        return nil
-    }
     private var main: Tool {
         if let tool = desk.data.tool(active.primary), isToolVisible(tool) {
             return tool
         }
         return Tool.builtins[0]
     }
+    private var homeForegroundHidden: Bool { page != nil || editor != nil }
     private var homeActive: Bool { page == nil && editor == nil && study == nil && !graph && !remote && !studio }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
 
@@ -161,8 +151,11 @@ struct Home: View {
             .padding(.top, 12)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(page == nil)
-            .accessibilityHidden(page != nil)
+            .opacity(homeForegroundHidden ? 0 : 1)
+            .scaleEffect(homeForegroundHidden ? 0.97 : 1)
+            .allowsHitTesting(!homeForegroundHidden)
+            .accessibilityHidden(homeForegroundHidden)
+            .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
 
             if let selected = page {
                 Panel(start: selected, choose: { item in
@@ -268,7 +261,7 @@ struct Home: View {
                                 .font(.subheadline.weight(.medium))
                                 .lineLimit(1).minimumScaleFactor(0.75)
                                 .padding(.horizontal, 15).frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .homeThin, interactive: true)
+                                .slGlass(in: Capsule(), style: .clear, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false, nativeGlass: true))
@@ -283,7 +276,7 @@ struct Home: View {
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1).minimumScaleFactor(0.75)
                                 .padding(.horizontal, 16).frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .homeThin, interactive: true)
+                                .slGlass(in: Capsule(), style: .clear, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false, nativeGlass: true))
@@ -449,49 +442,14 @@ struct Home: View {
     private var footer: some View {
         SLGlassGroup(spacing: 12) {
             VStack(spacing: 10) {
-                ZStack {
-                    if editing {
-                        Text("拖动摆放，右下角切换大小")
-                            .font(.footnote.weight(.medium))
-                            .lineLimit(1).minimumScaleFactor(0.75)
-                            .padding(.horizontal, 14).frame(minHeight: 36)
-                            .slGlass(in: Capsule(), style: .homeThin)
-                    } else {
-                        HStack(spacing: 8) {
-                            Button { studio = true } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "pawprint.fill")
-                                    Text("SL 工作室").lineLimit(1).minimumScaleFactor(0.75)
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .homeThin, interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(SoftPress(fade: false, nativeGlass: true))
-                            .accessibilityIdentifier("studio-entry")
-
-                            if let item = visibleResumeTool {
-                                Button { launch(item) } label: {
-                                    HStack(spacing: 7) {
-                                        Image(systemName: "arrow.uturn.forward")
-                                        Text("继续 · " + item.name).lineLimit(1).minimumScaleFactor(0.75)
-                                        Image(systemName: "chevron.right").font(.caption2.bold())
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 15)
-                                    .frame(minHeight: 36)
-                                    .slGlass(in: Capsule(), style: .homeThin, interactive: true)
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
-                                }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
-                            }
-                        }
-                    }
+                if editing {
+                    Text("拖动摆放，右下角切换大小")
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .padding(.horizontal, 14).frame(minHeight: 36)
+                        .slGlass(in: Capsule(), style: .clear)
+                        .frame(minHeight: 44)
                 }
-                .frame(minHeight: 44)
                 HStack(spacing: 12) {
                     if !editing {
                         Button {
@@ -502,7 +460,7 @@ struct Home: View {
                                 .font(.system(size: 20, weight: .medium))
                                 .frame(width: 54, height: 54)
                                 .contentShape(Circle())
-                                .slGlass(in: Circle(), style: .homeThin, interactive: true)
+                                .slGlass(in: Circle(), style: .clear, interactive: true)
                         }
                         .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                         .accessibilityLabel("创作")
@@ -538,7 +496,7 @@ struct Home: View {
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
-                            .slGlass(in: Circle(), style: .homeThin, interactive: true)
+                            .slGlass(in: Circle(), style: .clear, interactive: true)
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                     .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
                 }

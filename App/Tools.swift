@@ -40,7 +40,7 @@ struct PinFace: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == 0 ? .center : .leading)
-                .slGlass(in: shape, style: .homeThin, interactive: true)
+                .slGlass(in: shape, style: .clear, interactive: true)
             }
         }
         .task(id: item.date) {
