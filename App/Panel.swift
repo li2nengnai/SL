@@ -69,38 +69,17 @@ struct Panel: View {
     }
 
     var body: some View {
-        Group {
-            switch mode {
-            case .options: options
-            case .spaces: spaces
-            default: catalog
-            }
-        }
-        .navigationTitle(mode.rawValue)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if primaryList || recentList {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("返回") {
-                        primaryList = false
-                        recentList = false
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else if mode == .spaces {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
-                        .buttonStyle(.plain)
+        SLPanelOverlay(onDismiss: close) {
+            panelHeader
+        } content: {
+            Group {
+                switch mode {
+                case .options: options
+                case .spaces: spaces
+                default: catalog
                 }
             }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("完成", action: close)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.primary)
-                    .accessibilityIdentifier("done")
-            }
         }
-        .slPanelSheet()
         .sheet(item: $newItem, onDismiss: {
             if let saved = pendingPin {
                 pendingPin = nil
@@ -132,6 +111,53 @@ struct Panel: View {
         .confirmationDialog("删除「" + active.name + "」的布局？资料库里的内容仍然保留。", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("删除空间", role: .destructive) { desk.data.remove(active.id); close() }
         }
+    }
+
+    private var panelHeader: some View {
+        ZStack {
+            Text(mode.rawValue)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            HStack {
+                if primaryList || recentList {
+                    Button("返回") {
+                        primaryList = false
+                        recentList = false
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .slGlass(in: Capsule(), style: .homeThin, interactive: true)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                } else if mode == .spaces {
+                    Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .slGlass(in: Capsule(), style: .homeThin, interactive: true)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                }
+                Spacer()
+                Button("完成", action: close)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 36)
+                    .slGlass(in: Capsule(), style: .homeThin, interactive: true)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("done")
+            }
+        }
+        .frame(minHeight: 44)
     }
 
     private var rowDivider: some View {
@@ -214,6 +240,8 @@ struct Panel: View {
             .padding(.bottom, 36)
         }
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .slSoftScrollEdgeEffect()
     }
 
     private var options: some View {
@@ -514,6 +542,8 @@ struct Panel: View {
             .padding(.bottom, 36)
         }
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .slSoftScrollEdgeEffect()
     }
 
     private var appVersionString: String {
@@ -749,6 +779,8 @@ struct Panel: View {
             .padding(.bottom, 36)
         }
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .slSoftScrollEdgeEffect()
     }
 
     private func row(_ item: Tool) -> some View {

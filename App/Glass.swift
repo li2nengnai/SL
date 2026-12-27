@@ -71,9 +71,9 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
                     shape.strokeBorder(
                         LinearGradient(
                             stops: [
-                                .init(color: .white.opacity(0.72), location: 0),
+                                .init(color: .white.opacity(0.78), location: 0),
                                 .init(color: .white.opacity(0.06), location: 0.48),
-                                .init(color: .white.opacity(0.32), location: 1)
+                                .init(color: .white.opacity(0.36), location: 1)
                             ],
                             startPoint: .topLeading, endPoint: .bottomTrailing
                         ),
@@ -87,7 +87,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     @ViewBuilder
     private func glass(_ content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), style != .sheetCard {
+        if #available(iOS 26.0, *) {
             if interactive {
                 content.glassEffect(.clear.interactive(), in: shape)
             } else {
@@ -102,10 +102,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     private var film: Color {
-        if style == .sheetCard {
-            return scheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.28)
-        }
-        return (scheme == .dark ? Color.black : Color.white).opacity(0.10)
+        scheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.08)
     }
 }
 

@@ -146,19 +146,41 @@ struct Home: View {
         }
         return Tool.builtins[0]
     }
-    private var homeActive: Bool { editor == nil && study == nil && !graph && !remote && !studio }
+    private var homeActive: Bool { page == nil && editor == nil && study == nil && !graph && !remote && !studio }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            canvas
-            footer
+        ZStack {
+            VStack(spacing: 0) {
+                header
+                canvas
+                footer
+            }
+            .ignoresSafeArea(.keyboard)
+            .padding(.horizontal, 21)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(page == nil)
+            .accessibilityHidden(page != nil)
+
+            if let selected = page {
+                Panel(start: selected, choose: { item in
+                    pending = item
+                    closePanel()
+                }, edit: {
+                    closePanel()
+                    beginEdit()
+                }, openStudio: {
+                    pendingStudio = true
+                    closePanel()
+                }, close: closePanel, editingTool: $panelEditingTool)
+                .environmentObject(remoteClient)
+                .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .zIndex(20)
+            }
         }
-        .ignoresSafeArea(.keyboard)
-        .padding(.horizontal, 21)
-        .padding(.top, 12)
-        .padding(.bottom, 12)
+        .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: page)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             Sky(active: homeActive,
@@ -166,18 +188,10 @@ struct Home: View {
         }
         .sensoryFeedback(.selection, trigger: desk.data.current)
         .sensoryFeedback(.impact(weight: .light), trigger: editing)
-        .sheet(item: $page, onDismiss: afterPanel) { selected in
-            Panel(start: selected, choose: { item in
-                pending = item
-                closePanel()
-            }, edit: {
-                closePanel()
-                beginEdit()
-            }, openStudio: {
-                pendingStudio = true
-                closePanel()
-            }, close: closePanel, editingTool: $panelEditingTool)
-            .environmentObject(remoteClient)
+        .onChange(of: page) { oldValue, newValue in
+            if oldValue != nil && newValue == nil {
+                afterPanel()
+            }
         }
         .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
             ToolEditor(item: item, pinNew: false)
@@ -551,7 +565,9 @@ struct Home: View {
         withAnimation(motion) { editing = false }
     }
     private func closePanel() {
-        page = nil
+        withAnimation(reduce ? nil : .spring(response: 0.32, dampingFraction: 0.88)) {
+            page = nil
+        }
     }
     private func afterPanel() {
         if pendingStudio {

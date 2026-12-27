@@ -2952,7 +2952,7 @@ struct RemoteView: View {
                             client.lockedManualOnly
                                 ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
                                 : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…"
-                        ).foregroundStyle(.secondary),
+                        ).foregroundStyle(Color.primary.opacity(0.62)),
                         axis: .vertical
                     )
                     .accessibilityIdentifier("remote-draft")
@@ -2970,6 +2970,7 @@ struct RemoteView: View {
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.caption.weight(.bold))
+                            .foregroundStyle(client.commandDraft.isEmpty ? Color.primary.opacity(0.35) : Color.primary)
                             .frame(width: 44, height: 44)
                     }
                     .buttonBorderShape(.circle)
@@ -3093,19 +3094,31 @@ struct RemoteView: View {
                 inputFocused = false
                 reviewSlot = nil
             }) {
+                let draftBg = Color(red: 0.08, green: 0.10, blue: 0.13).opacity(0.94)
                 VStack(spacing: 10) {
                     if let status = client.dispatchStatus[client.lockedSlot] { receiptBar(status) }
                     if !client.isInputReady || client.lockedManualOnly {
                         Text("当前窗口只读")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.white)
                     } else if reviewingDraft {
                         draftReview
                     } else {
-                        Text("使用键盘听写，点勾核对草稿和目标窗口").font(.footnote)
+                        Text("使用键盘听写，点勾核对草稿和目标窗口")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.86))
                         inputBar.onAppear { inputFocused = true }
                     }
                 }
-                .presentationDetents([.height(270), .medium])
-                .slSheetSurface()
+                .padding(.top, 14)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .foregroundStyle(.white)
+                .tint(.white)
+                .preferredColorScheme(.dark)
+                .presentationDetents([.height(210)])
+                .presentationBackground(draftBg)
+                .presentationCornerRadius(24)
                 .presentationDragIndicator(.visible)
             }
             .environment(\.colorScheme, .dark)

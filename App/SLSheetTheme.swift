@@ -16,7 +16,7 @@ enum SLPalette {
     }
 
     static func sheetFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.28)
+        scheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.08)
     }
 
     static func divider(for scheme: ColorScheme) -> Color {
@@ -48,53 +48,67 @@ private struct SLSheetSurfaceModifier: ViewModifier {
     }
 }
 
-private struct PanelBackgroundClearer: UIViewControllerRepresentable {
-    final class Controller: UIViewController {
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            // 只沿当前弹层的容器链清底，不进入 presentingViewController。
-            var host: UIViewController? = self
-            while let current = host {
-                current.viewIfLoaded?.backgroundColor = .clear
-                host = current.parent
-            }
-            navigationController?.view.backgroundColor = .clear
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *), let item = navigationController?.topViewController?.navigationItem {
-                for button in (item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? []) {
-                    if !button.hidesSharedBackground { button.hidesSharedBackground = true }
-                }
-            }
-            #endif
-        }
-    }
-
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
-}
-
 extension View {
     func slPanelSheet() -> some View {
-        let shell = RoundedRectangle(cornerRadius: 32, style: .continuous)
-        return NavigationStack {
+        NavigationStack {
             self.scrollContentBackground(.hidden)
                 .toolbarBackground(.hidden, for: .navigationBar)
-                .background { PanelBackgroundClearer().allowsHitTesting(false) }
-        }
-        .background {
-            Color.clear.slGlass(in: shell, style: .homeThin)
-                .ignoresSafeArea(.container)
-                .allowsHitTesting(false)
         }
         .presentationBackground(.clear)
         .presentationCornerRadius(32)
-        .presentationDetents([.fraction(0.92), .large])
+        .presentationDetents([.large])
         .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.visible)
     }
 
     func slSheetSurface() -> some View {
         modifier(SLSheetSurfaceModifier())
+    }
+}
+
+struct SLPanelOverlay<Header: View, Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let onDismiss: () -> Void
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let content: () -> Content
+
+    @State private var dragOffset: CGFloat = 0
+
+    private var dismissGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                let dy = value.translation.height
+                dragOffset = dy > 0 ? dy : dy * 0.12
+            }
+            .onEnded { value in
+                if value.translation.height > 110 || value.predictedEndTranslation.height > 200 {
+                    onDismiss()
+                } else {
+                    withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.28, dampingFraction: 0.86)) {
+                        dragOffset = 0
+                    }
+                }
+            }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.32))
+                    .frame(width: 36, height: 5)
+                    .padding(.top, 10)
+                header()
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+            }
+            .contentShape(Rectangle())
+            .gesture(dismissGesture)
+
+            content()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .offset(y: dragOffset)
     }
 }
 
@@ -120,7 +134,7 @@ struct SLSheetCard<Content: View>: View {
             if let header, !header.isEmpty {
                 Text(header)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary.opacity(0.75))
                     .padding(.horizontal, 14)
             }
             VStack(spacing: 0) {
@@ -133,7 +147,7 @@ struct SLSheetCard<Content: View>: View {
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary.opacity(0.72))
                     .padding(.horizontal, 14)
             }
         }
