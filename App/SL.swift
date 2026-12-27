@@ -344,7 +344,7 @@ struct Home: View {
                 width: min(size.width, 240),
                 height: min(size.height, 64)
             )
-            let verseFrame = CGRect(x: 0, y: brandFrame.minY - 138, width: min(size.width, 248), height: 128)
+            let verseFrame = CGRect(x: 0, y: brandFrame.minY - 182, width: min(size.width, 310), height: 172)
             let pinFrames = visiblePins.map { $0.frame(in: size) }
             let brandOccluded = size.height < 80 || pinFrames.contains { $0.intersects(brandFrame) }
             let verseOccluded = verseFrame.minY < 8 || pinFrames.contains { $0.intersects(verseFrame) }
@@ -483,11 +483,9 @@ struct Home: View {
                             Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
                         }
                         .font(.headline).frame(maxWidth: .infinity).frame(height: 54)
-                        .foregroundStyle(.primary)
-                        .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
+                        .modifier(SLMeadowAction(editing: editing))
                         .contentShape(Capsule())
-                        .slLightCatch("main-action", in: Capsule())
-                    }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("main-action")
+                    }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("main-action")
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)

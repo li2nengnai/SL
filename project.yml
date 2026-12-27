@@ -39,6 +39,8 @@ targets:
         buildPhase: resources
       - path: Media/Still.jpg
         buildPhase: resources
+      - path: Media/Meadow.png
+        buildPhase: resources
       - path: build/Study.json
         buildPhase: resources
       - path: build/Grading.js

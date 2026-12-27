@@ -10,151 +10,135 @@ final class SLTyndallField {
         var offset: Double
     }
 
-    private(set) var canvas: CGSize = .zero
-    private static let shafts: [(slope: Double, radius: Double, gain: Double)] = [
-        (-1.02, 0.22, 0.68), (-0.66, 0.21, 0.83), (-0.35, 0.19, 0.69),
-        (0, 0.25, 1.00), (0.31, 0.17, 0.72), (0.61, 0.23, 0.87), (1.01, 0.26, 0.55)
-    ]
-    static let profile = shafts.flatMap { [Float($0.slope), Float($0.radius), Float($0.gain)] }
-
-    private var sunX = 0.66
-    private var sunVelocity = 0.0
-    private var angle = 1.85
-    private var angularVelocity = 0.0
-    private var userPoint: CGPoint?
-    private var userUntil: TimeInterval = 0
-    private var cruisePoint = CGPoint(x: 200, y: 380)
-    private var nextCruise: TimeInterval = 0
-    private var lastStep: TimeInterval = 0
-    private var clock: TimeInterval = 0
+    private var canvas: CGSize = .zero
     private var anchors: [String: CGRect] = [:]
+    private(set) var focus: CGPoint = .zero
+    private(set) var target = "sky-word-1"
+    private var lastStep: TimeInterval = 0
+    private var nextCruise: TimeInterval = 0
+    private var heldUntil: TimeInterval = 0
+    private var cruiseIndex = 0
+    private var landingX: CGFloat = 0.8
+    private var shortcutX: CGFloat = 0.5
     private(set) var flash = 0.0
 
-    /// The sun sits behind the cloud gap just below the top bar, so the glass there catches its glow.
-    var sun: CGPoint { CGPoint(x: CGFloat(sunX) * canvas.width, y: 0.275 * canvas.height) }
-    var direction: CGVector { CGVector(dx: cos(angle), dy: sin(angle)) }
-    var width: Double { 0.38 + 0.024 * sin(clock * 0.41) }
+    var sun: CGPoint {
+        let x = 0.54 + 0.29 * tanh(7 * (0.5 - focus.x / max(1, canvas.width)))
+        return CGPoint(x: canvas.width * x, y: min(canvas.height * 0.29, focus.y - canvas.height * 0.26))
+    }
 
-    func resize(_ size: CGSize) { canvas = size }
+    func resize(_ size: CGSize) {
+        if canvas == .zero { focus = CGPoint(x: size.width * 0.33, y: size.height * 0.65) }
+        canvas = size
+    }
+
     func register(_ id: String, frame: CGRect?) { anchors[id] = frame }
 
     func steer(to point: CGPoint) {
-        if userPoint == nil || userUntil != .infinity { flash = 1 }
-        userPoint = point
-        userUntil = .infinity
+        // Use distance to the outlines so even a short word between two long ones is easy to pick.
+        func distance(_ rect: CGRect) -> CGFloat {
+            let dx = max(0, abs(point.x - rect.midX) - rect.width / 2)
+            let dy = max(0, abs(point.y - rect.midY) - rect.height / 2)
+            return dx * dx + dy * dy
+        }
+        guard let nearest = anchors.min(by: { distance($0.value) < distance($1.value) }) else { return }
+        if target != nearest.key || heldUntil != .infinity { flash = 1 }
+        target = nearest.key
+        heldUntil = .infinity
+        let x = (point.x - nearest.value.minX) / nearest.value.width
+        if target == "main-action" { landingX = min(0.88, max(0.12, x)) }
+        if target == "top-shortcuts" { shortcutX = (min(2, max(0, floor(x * 3))) + 0.5) / 3 }
     }
 
-    func release() { userUntil = clock + 3.5 }
+    func release() {
+        heldUntil = lastStep + 3.5
+        nextCruise = heldUntil
+    }
 
-    func attract(to point: CGPoint) {
-        steer(to: point)
+    func attract(_ id: String) {
+        target = id
+        flash = 1
         release()
     }
 
-    /// Advances the spring once per frame; extra calls with the same timestamp are ignored.
     func step(_ time: TimeInterval) {
         guard canvas.width > 0, canvas.height > 0 else { return }
-        if lastStep == 0 { lastStep = time - 1.0 / 60.0 }
         let dt = min(0.05, time - lastStep)
         guard dt > 0.0005 else { return }
         lastStep = time
-        clock = time
+        let manual = time < heldUntil
+        if nextCruise == 0 { nextCruise = time + 4.6 }
+        if !manual && (time >= nextCruise || anchors[target] == nil) { pickCruise(time) }
+        guard let frame = anchors[target] else { return }
 
-        let target: CGPoint
-        if let userPoint, time < userUntil {
-            target = userPoint
-        } else {
-            userPoint = nil
-            if time >= nextCruise { pickCruise(time) }
-            target = CGPoint(x: cruisePoint.x + 0.03 * canvas.width * CGFloat(sin(time * 0.7)),
-                             y: cruisePoint.y + 0.02 * canvas.height * CGFloat(sin(time * 0.53)))
+        // Follow the live glyph bounds even as a replacement changes the line's layout.
+        var aim = CGPoint(x: frame.midX, y: frame.midY)
+        if target == "main-action" {
+            aim = CGPoint(x: frame.minX + landingX * frame.width, y: frame.minY - 4)
+        } else if target == "top-shortcuts" {
+            aim.x = frame.minX + shortcutX * frame.width
         }
-
-        let x = Double(target.x / canvas.width)
-        let desiredSun = target.y < sun.y ? min(0.84, max(0.16, x)) : 0.71 - 0.24 * x
-        sunVelocity += ((desiredSun - sunX) * 3.2 - sunVelocity * 3.4) * dt
-        sunX += sunVelocity * dt
-
-        let s = sun
-        // Steering over the header moves the opening, without turning the shafts upside down.
-        let drop = max(target.y - s.y, canvas.height * 0.24)
-        var diff = Double(atan2(drop, target.x - s.x)) - angle
-        diff = atan2(sin(diff), cos(diff))
-        angularVelocity += (diff * 20 - angularVelocity * 8) * dt
-        angle += angularVelocity * dt
+        let blend: CGFloat = 1 - exp(-dt * (manual ? 13 : 2.65))
+        focus.x += (aim.x - focus.x) * blend
+        focus.y += (aim.y - focus.y) * blend
         flash *= exp(-dt * 2.2)
     }
 
-    func light(on frame: CGRect, glass: Bool = false) -> Light {
-        let unlit = Light(amount: 0, toSun: CGVector(dx: 0, dy: -1), offset: 0)
-        guard frame.width > 0, canvas.width > 0 else { return unlit }
-        let dx = Double(frame.midX - sun.x)
-        let dy = Double(frame.midY - sun.y)
-        let length = max(hypot(dx, dy), 1)
-        let toSun = CGVector(dx: -dx / length, dy: -dy / length)
-        let reach = glass ? Double(frame.width) * 0.5 : 0
-        let vx = cos(angle), vy = sin(angle)
-        if dy < 0 {
-            // Above the opening, follow the reflection of the moving source.
-            let shift = dy * vx / max(vy, 0.45) - dx
-            let distance = abs(shift) / (reach + 0.27 * Double(canvas.width))
-            return Light(amount: pow(max(0, 1 - distance * distance), 2),
-                         toSun: toSun, offset: tanh(shift / max(reach, 1)))
+    private func pickCruise(_ time: TimeInterval) {
+        guard let first = anchors.keys.first else { return }
+        let words = anchors.keys.filter { $0.hasPrefix("sky-word-") && $0 != target }
+        let route = ["main-action", "library", "main-action", "space-pill", "main-action", "status-pill", "top-shortcuts"]
+        if !target.hasPrefix("sky-word-"), let word = words.randomElement() {
+            target = word
+        } else {
+            let stop = route[cruiseIndex % route.count]
+            cruiseIndex += 1
+            if stop == "main-action" { landingX = landingX > 0.5 ? 0.18 : 0.77 }
+            target = anchors[stop] == nil ? (words.randomElement() ?? first) : stop
         }
+        nextCruise = time + Double.random(in: 4.6...6.2)
+    }
 
-        let forward = dx * vx + dy * vy
-        guard forward > 0 else { return unlit }
-        let across = dx * vy - dy * vx
-        let spread = max(forward * width, 0.008 * Double(canvas.height))
-        var peak = 0.0
-        var moment = 0.0
-        var energy = 0.0
-        for ray in Self.shafts {
-            let delta = ray.slope * spread - across
-            let slope = vy - ray.slope * width * vx
-            let radius = ray.radius * spread + reach * abs(slope)
-            let u = min(1, abs(delta) / radius)
-            let power = ray.gain * (1 - u * u * (3 - 2 * u))
-            peak = max(peak, power)
-            if glass {
-                let weight = power * power * ray.gain
-                energy += weight
-                moment += weight * delta / max(slope, 0.2)
-            }
+    func light(on frame: CGRect, glass: Bool = false) -> Light {
+        guard frame.width > 0, canvas.width > 0 else {
+            return Light(amount: 0, toSun: CGVector(dx: 0, dy: -1), offset: 0)
         }
-        return Light(amount: min(1, peak * (1 + 0.28 * flash)), toSun: toSun,
-                     offset: tanh(moment / max(energy * reach, 0.01)))
+        let delta = focus.x - frame.midX
+        let dx = glass ? max(0, abs(delta) - frame.width * 0.46) / 48 : delta / min(48, frame.width / 2 + 10)
+        let dy = (focus.y - frame.midY) / (glass ? 44 : 32)
+        let falloff = max(0, 1 - dx * dx - dy * dy)
+        let source = sun
+        let length = max(1, hypot(source.x - focus.x, source.y - focus.y))
+        return Light(amount: Double(falloff * falloff),
+                     toSun: CGVector(dx: (source.x - focus.x) / length, dy: (source.y - focus.y) / length),
+                     offset: Double(min(1, max(-1, delta * 2 / frame.width))))
     }
 
     #if DEBUG && targetEnvironment(simulator)
     static func checkLight() {
         let field = SLTyndallField()
         field.resize(CGSize(width: 393, height: 852))
-        var crossings = 0
-        var inside = false
-        for x in 0..<393 {
-            let point = CGRect(x: CGFloat(x), y: 384, width: 1, height: 1)
-            let lit = field.light(on: point).amount > 0.46
-            if lit && !inside { crossings += 1 }
-            inside = lit
-        }
-        precondition(crossings == shafts.count)
         let word = CGRect(x: 24, y: 590, width: 52, height: 32)
-        field.attract(to: CGPoint(x: word.midX, y: word.midY))
-        for tick in 1...150 { field.step(Double(tick) / 60) }
-        precondition(field.light(on: word).amount > 0.9)
+        let next = word.offsetBy(dx: 60, dy: 0)
+        let button = CGRect(x: 21, y: 752, width: 285, height: 54)
+        field.register("sky-word-0", frame: word)
+        field.register("sky-word-1", frame: next)
+        field.register("main-action", frame: button)
+        for tick in 1...120 { field.step(Double(tick) / 60) }
+        precondition(field.light(on: next).amount > 0.95 && field.light(on: word).amount == 0)
+        field.attract("sky-word-0")
+        for tick in 121...160 { field.step(Double(tick) / 60) }
+        precondition(field.light(on: word).amount > 0.95 && field.light(on: next).amount == 0)
+        field.steer(to: CGPoint(x: button.maxX - 52, y: button.minY))
+        for tick in 161...210 { field.step(Double(tick) / 60) }
+        precondition(abs(field.focus.x - button.maxX + 52) < 1 && abs(field.focus.y - button.minY + 4) < 1)
+        let shortcuts = CGRect(x: 235, y: 70, width: 141, height: 48)
+        field.register("top-shortcuts", frame: shortcuts)
+        field.steer(to: CGPoint(x: 360, y: 90))
+        for tick in 211...270 { field.step(Double(tick) / 60) }
+        precondition(field.light(on: shortcuts, glass: true).offset > 0.6)
     }
     #endif
-
-    private func pickCruise(_ time: TimeInterval) {
-        if !anchors.isEmpty, Double.random(in: 0...1) < 0.3, let frame = anchors.values.randomElement() {
-            cruisePoint = CGPoint(x: frame.midX, y: frame.midY)
-        } else {
-            cruisePoint = CGPoint(x: canvas.width * CGFloat.random(in: 0.12...0.88),
-                                  y: canvas.height * CGFloat.random(in: 0.62...0.9))
-        }
-        nextCruise = time + Double.random(in: 3.2...5.0)
-    }
 }
 
 struct SLTyndallContext {
@@ -173,7 +157,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Cloud-gap sun, dusk grade and crepuscular shafts drawn between the cloud film and the home foreground.
+/// Cloud-gap spotlight and dusk grade drawn between the cloud film and the home foreground.
 struct SLTyndallLayer: View {
     @Environment(\.colorScheme) private var scheme
     let field: SLTyndallField
@@ -198,22 +182,86 @@ struct SLTyndallLayer: View {
         let warm = Color(red: 1.0, green: 0.975, blue: 0.91)
         let shade = dark ? Color(red: 0.01, green: 0.016, blue: 0.02) : Color(red: 0.08, green: 0.11, blue: 0.13)
         let sun = field.sun
-        let dir = field.direction
+        let focus = field.focus
         return Rectangle()
             .fill(.black)
             .colorEffect(ShaderLibrary.slTyndallBeam(
                 .float2(size.width, size.height),
                 .float(time.truncatingRemainder(dividingBy: 10_000)),
                 .float2(sun.x, sun.y),
-                .float2(dir.dx, dir.dy),
-                .float(field.width),
-                .floatArray(SLTyndallField.profile),
+                .float2(focus.x, focus.y),
                 .float((dark ? 0.93 : 1.08) * (1 + 0.18 * field.flash)),
                 .color(warm),
                 .color(shade),
                 .float(dark ? 1.2 : 1.65),
                 .float(dark ? 0.45 : 1.0)
             ))
+    }
+}
+
+struct SLMeadowAction: ViewModifier {
+    @Environment(\.slTyndall) private var tyndall
+    @State private var frame: CGRect = .zero
+    let editing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(.white)
+            .background {
+                Capsule()
+                    .fill(LinearGradient(colors: [Color(red: 0.14, green: 0.17, blue: 0.18),
+                                                  Color(red: 0.035, green: 0.052, blue: 0.065)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6) }
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 5)
+            }
+            .overlay(alignment: .top) {
+                if !editing, frame.width > 0 {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: tyndall?.running != true)) { tick in
+                        let time = tick.date.timeIntervalSinceReferenceDate
+                        let focus = tyndall?.field.focus ?? .zero
+                        let x = focus.x - frame.minX
+                        let y = (focus.y - frame.minY + 4) / 64
+                        let dx = max(0, abs(x - frame.width / 2) - frame.width / 2) / 42
+                        let amount = tyndall?.running == true ? max(0, 1 - dx * dx - y * y) : 0
+                        meadow(time: time, x: x, amount: amount * amount)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
+                frame = value
+                tyndall?.field.register("main-action", frame: value)
+            }
+            .onDisappear { tyndall?.field.register("main-action", frame: nil) }
+    }
+
+    private func meadow(time: TimeInterval, x: CGFloat, amount: CGFloat) -> some View {
+        let entry = UnitPoint(x: x / frame.width, y: 0)
+        let gold = Color(red: 1, green: 0.89, blue: 0.59)
+        return ZStack(alignment: .top) {
+            if amount > 0 {
+                Capsule().fill(RadialGradient(colors: [gold.opacity(0.23), .clear],
+                                               center: entry, startRadius: 0, endRadius: 55))
+                    .opacity(amount)
+                Capsule().strokeBorder(RadialGradient(colors: [.white, gold, .clear],
+                                                       center: entry, startRadius: 2, endRadius: 90), lineWidth: 1.4)
+                    .shadow(color: gold, radius: 5)
+                    .opacity(amount)
+            }
+            Rectangle()
+                .fill(.black)
+                .frame(height: 40)
+                .colorEffect(ShaderLibrary.slMeadow(
+                    .float2(frame.width, 40), .image(Image("Meadow.png")),
+                    .float(amount > 0 ? time.truncatingRemainder(dividingBy: 10_000) : 0),
+                    .float(amount > 0 ? x : 0), .float(amount)
+                ))
+                .offset(y: -30)
+                .shadow(color: .black.opacity(0.46), radius: 1.2, y: 1.4)
+        }
+        .frame(width: frame.width, height: frame.height, alignment: .top)
     }
 }
 

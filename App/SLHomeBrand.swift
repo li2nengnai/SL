@@ -151,7 +151,7 @@ struct SLCloudVerse: View {
         ["drifts,", "lingers,", "settles,", "unfolds,", "returns,"],
         ["while", "when", "as"],
         ["you", "we", "birds", "stars"],
-        ["rest.", "dream.", "sleep.", "wake.", "wait."]
+        ["dream.", "rest.", "sleep.", "wake.", "wait."]
     ]
 
     @State private var words = SLCloudVerse.vocabulary.map { $0[0] }
@@ -164,25 +164,25 @@ struct SLCloudVerse: View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: tyndall?.running != true)) { tick in
             let _ = tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate)
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 7) { word(0); word(1) }
-                    .font(.custom("Baskerville", fixedSize: 32))
+                HStack(spacing: 9) { word(0); word(1) }
+                    .font(.custom("Baskerville", fixedSize: 43))
                 word(2)
-                    .font(.custom("Baskerville-Italic", fixedSize: 38))
-                HStack(spacing: 6) { word(3); word(4); word(5) }
-                    .font(.custom("Baskerville", fixedSize: 27))
+                    .font(.custom("Baskerville-Italic", fixedSize: 52))
+                HStack(spacing: 8) { word(3); word(4); word(5) }
+                    .font(.custom("Baskerville", fixedSize: 35))
             }
             .lineLimit(1)
             .minimumScaleFactor(0.78)
             .buttonStyle(.plain)
-            .shadow(color: .black.opacity(0.46), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.55), radius: 3, y: 1.5)
         }
         .task(id: warming) {
             guard let index = warming else { return }
-            try? await Task.sleep(for: .milliseconds(360))
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 560))
             guard !Task.isCancelled else { return }
             let choices = Self.vocabulary[index].filter { $0 != words[index] }
             guard let replacement = choices.randomElement() else { return }
-            withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 0.74)) {
+            withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 1.05)) {
                 words[index] = replacement
                 warming = nil
             }
@@ -190,12 +190,13 @@ struct SLCloudVerse: View {
     }
 
     private func word(_ index: Int) -> some View {
-        let frame = frames[index]
-        let amount = tyndall?.field.light(on: frame).amount ?? 0
+        let id = "sky-word-\(index)"
+        let aimed = tyndall?.running == true && tyndall?.field.target == id
+        let amount = tyndall?.running == true ? (tyndall?.field.light(on: frames[index]).amount ?? 0) : 0
         let glow = warming == index ? 1.0 : amount
         return Button {
             if let tyndall, tyndall.running {
-                tyndall.field.attract(to: CGPoint(x: frame.midX, y: frame.midY))
+                tyndall.field.attract(id)
             }
             illuminate(index, tapped: true)
         } label: {
@@ -204,16 +205,24 @@ struct SLCloudVerse: View {
                     .id(words[index])
                     .transition(.blurReplace)
             }
-            .foregroundStyle(Color.white.opacity(0.87 + 0.13 * glow))
-            .shadow(color: Color(red: 1, green: 0.92, blue: 0.68).opacity(0.85 * glow), radius: 6)
+            .foregroundStyle(Color.white.opacity(0.9 + 0.1 * glow))
+            .shadow(color: .black.opacity(0.52 * glow), radius: 1.6, y: 1)
+            .shadow(color: Color(red: 1, green: 0.89, blue: 0.59).opacity(0.94 * glow), radius: 8)
+            .scaleEffect(reduceMotion ? 1 : 1 + 0.035 * glow)
+            .offset(y: reduceMotion ? 0 : -1.8 * glow)
             .padding(.vertical, 1)
             .contentShape(Rectangle())
         }
-        .accessibilityIdentifier("sky-word-\(index)")
+        .accessibilityIdentifier(id)
         .accessibilityHint("让光照向这个词并换词")
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[index] = $0 }
-        .onChange(of: amount > 0.46) { _, lit in
-            if lit && tyndall?.running == true { illuminate(index, tapped: false) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
+            frames[index] = value
+            tyndall?.field.register(id, frame: value)
+        }
+        .onDisappear { tyndall?.field.register(id, frame: nil) }
+        .onChange(of: aimed && amount > 0.68) { _, lit in
+            if lit { illuminate(index, tapped: false) }
+            else if warming == index && tyndall?.field.target != id { warming = nil }
         }
     }
 
@@ -222,7 +231,7 @@ struct SLCloudVerse: View {
         guard tapped || (now >= nextSweep && now - lastChange[index] >= 8) else { return }
         lastChange[index] = now
         nextSweep = now + 1.5
-        withAnimation(.easeOut(duration: 0.18)) { warming = index }
+        withAnimation(.easeOut(duration: 0.34)) { warming = index }
     }
 }
 

@@ -23,43 +23,44 @@ float noise2(float2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// The same slope / feather radius / intensity triplets drive word and glass hit testing.
-float shafts(float across, device const float *profile, int count) {
-    float peak = 0.0;
-    for (int i = 0; i < count; i += 3) {
-        float d = abs(across - profile[i]) / profile[i + 1];
-        peak = max(peak, (1.0 - smoothstep(0.0, 1.0, d)) * profile[i + 2]);
-    }
-    return peak;
-}
-
 } // namespace sltyndall
 
-// position/size/sun in points, y down. direction = axis of the beam fan.
-// warm = beam colour, shade = vignette colour, grade = vignette strength.
+// All distances are in screen points so the cone and the pool meet at the UI anchor.
 [[ stitchable ]] half4 slTyndallBeam(float2 position, half4 color, float2 size, float time,
-                                     float2 sun, float2 direction, float width,
-                                     device const float *profile, int count, float strength,
+                                     float2 sun, float2 focus, float strength,
                                      half4 warm, half4 shade, float dust, float grade) {
     using namespace sltyndall;
     float h = max(size.y, 1.0);
     float2 uv = position / h;
-    float2 d = uv - sun / h;
-    float L = length(d);
-    float edge = abs(position.x / max(size.x, 1.0) - 0.5) * 2.0;
+    float2 axis = focus - sun;
+    float span = max(length(axis), 1.0);
+    float2 direction = axis / span;
+    float2 d = position - sun;
     float forward = dot(d, direction);
     float lateral = dot(d, float2(direction.y, -direction.x));
-    float across = lateral / max(forward * width, 0.008);
-    float fan = shafts(across, profile, count);
-    float born = smoothstep(0.016, 0.105, forward);
-    float fade = (1.0 - smoothstep(0.26, 0.79, L)) * exp(-0.86 * L);
-    float scatter = noise2(uv * float2(5.0, 7.0) + float2(0.025, -0.07) * time);
-    float rays = fan * born * fade * (0.88 + 0.24 * scatter);
-    float core = 0.74 * exp(-L * 24.0) + 0.19 * exp(-L * 7.5);
+    float travel = saturate(forward / span);
+    float aperture = clamp(size.x * 0.235, 68.0, 104.0);
+    float radius = mix(13.0, aperture, travel);
+    float across = lateral / radius;
+    float born = smoothstep(0.0, 0.16, forward / span);
+    float fade = 1.0 - smoothstep(-16.0, 86.0, forward - span);
+    float r2 = across * across;
+    float cone = exp(-r2 * (1.3 + 1.9 * r2));
+    float shaft = 0.0;
+    if (born * fade > 0.0 && r2 < 12.0) {
+        float scatter = noise2(uv * float2(6.0, 9.0) + float2(0.028, -0.066) * time);
+        float mist = noise2(float2(lateral * 0.055 + time * 0.044, forward * 0.009 - time * 0.038));
+        float fringe = exp(-0.62 * r2);
+        shaft = born * fade * (0.76 * cone + 0.24 * fringe) * (0.61 + 0.38 * scatter + 0.36 * mist);
+    }
+    float2 landing = (position - focus) * float2(1.0 / 58.0, 1.0 / 31.0);
+    float pool = exp(-dot(landing, landing));
+    float core = 0.66 * exp(-length(d) / 37.0);
+    float air = 0.62 * shaft + 0.86 * pool;
 
-    // Dust motes, visible only inside the beams.
+    // Two depths of floating pollen, concentrated at the landing.
     float motes = 0.0;
-    if (rays > 0.01) for (int l = 0; l < 2; l++) {
+    if (air > 0.01) for (int l = 0; l < 2; l++) {
         float fl = float(l);
         float cell = 21.0 + fl * 15.0;
         float2 q = position / cell + float2(time * (0.035 + fl * 0.02), -time * (0.05 + fl * 0.035));
@@ -77,20 +78,51 @@ float shafts(float across, device const float *profile, int count) {
         motes += m * twinkle * (0.6 + fl * 0.3);
     }
 
-    // Keep room for the original highlights. Absorb a little light between the shafts.
     float header = max(0.175, 166.0 / h);
     float top = 1.0 - smoothstep(header, header + 0.10, uv.y);
-    float veil = (1.0 - smoothstep(1.05, 1.65, abs(across))) * born * fade;
+    float edge = abs(position.x / max(size.x, 1.0) - 0.5) * 2.0;
+    float penumbra = born * fade * (1.0 - cone) * exp(-0.26 * r2);
     float shadeAmount = grade * (0.12 * top + edge * edge * 0.105
-                                 + 0.38 * smoothstep(0.55, 0.91, uv.y)
-                                 + 0.22 * veil * (1.0 - fan));
-    float exposure = (core + 1.36 * rays) * strength;
-    float la = (1.0 - exp(-exposure)) * (1.0 - 0.86 * top);
-    float sparkle = saturate(motes * sqrt(rays) * dust);
-    la = mix(la, 0.94, sparkle);
+                                 + 0.40 * smoothstep(0.51, 0.91, uv.y)
+                                 + (0.24 + 0.20 * (1.0 - travel)) * penumbra * (1.0 - top));
+    float exposure = (core + shaft * (1.48 - 0.97 * travel) + pool * 0.43) * strength;
+    float la = 1.0 - exp(-exposure);
+    float sparkle = saturate(motes * sqrt(air) * dust);
+    la = mix(la, 0.96, sparkle) * (1.0 - 0.86 * top);
     half3 lightColor = mix(warm.rgb, half3(1.0, 0.995, 0.98), half(saturate(core + sparkle)));
     float dither = (hash21(position) - 0.5) / 255.0;
     float alpha = saturate(la + shadeAmount * (1.0 - la) + dither);
     half3 rgb = lightColor * half(la) + shade.rgb * half(shadeAmount * (1.0 - la));
     return half4(rgb, half(alpha));
+}
+
+// Two columns of matching ambient and backlit renders. Each tuft has a soft rear
+// layer and a sharp front layer. Move the tips independently, keeping roots fixed.
+[[ stitchable ]] half4 slMeadow(float2 position, half4 color, float2 size,
+                                 texture2d<half> atlas, float time, float spotX, float amount) {
+    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    bool right = position.x > size.x * 0.5;
+    float width = right ? min(120.0, size.x * 0.43) : min(88.0, size.x * 0.32);
+    float center = right ? size.x - width * 0.5 - 8.0 : width * 0.5 + 10.0;
+    float2 uv = (position - float2(center, size.y - 7.0)) * float2(1.0, 2.5) / width + float2(0.5, 0.75);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return half4(0.0h);
+
+    float distance = (position.x - spotX) / 64.0;
+    float light = amount * (0.10 + 0.90 * exp(-distance * distance));
+    float tip = 1.0 - smoothstep(0.1, 0.74, uv.y);
+    half4 plant = half4(0.0h);
+    for (int i = 0; i < 2; ++i) {
+        float phase = time * 2.35 + position.x * 0.085 + float(i) * 1.8;
+        float2 bend = float2(0.016 * sin(phase) - 0.014 * distance, 0.036 + 0.009 * cos(phase));
+        float2 local = clamp(uv + bend * tip * light, 0.004, 0.996);
+        float row = (right ? 2.0 : 0.0) + float(i);
+        float2 coord = (local + float2(0.0, row)) * float2(0.5, 0.25);
+        half4 leaf = atlas.sample(linearSampler, coord);
+        if (light > 0.001) {
+            half4 sunlit = atlas.sample(linearSampler, coord + float2(0.5, 0.0));
+            leaf = mix(leaf, sunlit, half(light * (0.60 + 0.28 * tip)));
+        }
+        plant = leaf + plant * (1.0h - leaf.a);
+    }
+    return plant;
 }
