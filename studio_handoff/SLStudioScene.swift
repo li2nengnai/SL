@@ -350,7 +350,7 @@ private final class StudioAgentActor {
     }
 }
 
-// MARK: - 4. Main 120Hz SpriteKit Studio Scene
+// MARK: - 4. SpriteKit Studio Scene
 
 @MainActor
 public final class SLStudioScene: SKScene {
@@ -819,7 +819,7 @@ public final class SLStudioScene: SKScene {
         actor.container.zPosition = 50.0 + (1.0 - normY) * 40.0
     }
 
-    // MARK: - 120Hz Frame Loop (Patrol + Overwork Degradation Timer)
+    // MARK: - Patrol and overwork timer
 
     public override func update(_ currentTime: TimeInterval) {
         let dt = lastUpdateTime == 0 ? 0 : min(currentTime - lastUpdateTime, 0.1)
@@ -985,6 +985,16 @@ public final class SLStudioScene: SKScene {
 // MARK: - 5. Drop-In SwiftUI Wrapper
 
 @MainActor
+private final class StudioStageOwner: ObservableObject {
+    let scene: SLStudioScene
+
+    init(skins: [StudioAgentID: StudioCharacterSkin], fillsContainer: Bool) {
+        scene = SLStudioScene(skins: skins)
+        scene.fillsContainer = fillsContainer
+    }
+}
+
+@MainActor
 public struct SLStudioStageView: View {
     @Binding public var selectedAgent: StudioAgentID
     public let agentStates: [StudioAgentID: StudioAgentWorkState]
@@ -992,7 +1002,11 @@ public struct SLStudioStageView: View {
     public let allowsZoom: Bool
     public let onInteract: (StudioInteractiveTarget) -> Void
 
-    @State private var scene: SLStudioScene
+    @StateObject private var owner: StudioStageOwner
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    private var scene: SLStudioScene { owner.scene }
     @State private var baseScale: CGFloat = 1.0
     @State private var pinchRatio: CGFloat = 1.0
     private let showDemo: Bool
@@ -1020,9 +1034,7 @@ public struct SLStudioStageView: View {
         self.fillsContainer = fillsContainer
         self.allowsZoom = allowsZoom
         self.onInteract = onInteract
-        let created = SLStudioScene(skins: skins)
-        created.fillsContainer = fillsContainer
-        self._scene = State(initialValue: created)
+        _owner = StateObject(wrappedValue: StudioStageOwner(skins: skins, fillsContainer: fillsContainer))
     }
 
     public var body: some View {
@@ -1077,6 +1089,9 @@ public struct SLStudioStageView: View {
                 scene.setSelectedAgent(selectedAgent)
                 scene.updateAgentStates(agentStates)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+            }
             .onDisappear { scene.onInteract = nil }
             .onChange(of: fillsContainer) { _, fill in
                 scene.fillsContainer = fill
@@ -1103,7 +1118,8 @@ public struct SLStudioStageView: View {
     private var stageCanvas: some View {
         let spriteView = SpriteView(
             scene: scene,
-            preferredFramesPerSecond: 120,
+            isPaused: phase != .active,
+            preferredFramesPerSecond: lowPower || reduceMotion ? 20 : 60,
             options: [.ignoresSiblingOrder]
         )
 

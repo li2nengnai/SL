@@ -222,7 +222,7 @@ private struct RemoteInvite: Decodable {
     let host: String
 }
 
-private struct RemoteSlotDTO: Decodable {
+private struct RemoteSlotDTO: Decodable, Sendable {
     let slot: String
     let name: String
     let online: Bool
@@ -234,8 +234,8 @@ private struct RemoteSlotDTO: Decodable {
     let collapse_when_offline: Bool?
 }
 
-private struct StudioMessage: Decodable, Equatable {
-    enum Role: String, Decodable { case user, assistant, tool }
+private struct StudioMessage: Decodable, Equatable, Sendable {
+    enum Role: String, Decodable, Sendable { case user, assistant, tool }
     let role: Role
     let text: String
 }
@@ -329,6 +329,23 @@ private struct StudioBubble: Equatable {
     }
 }
 
+private struct StudioTranscript: View, Equatable {
+    let agent: String
+    let output: String
+    let sent: [String]
+    let messages: [StudioMessage]?
+
+    var body: some View {
+        let bubbles = StudioBubble.chat(output, agent: agent, sent: sent, structured: messages)
+        if bubbles.isEmpty {
+            Text("暂无对话").foregroundStyle(.secondary)
+        }
+        ForEach(bubbles.indices, id: \.self) { index in
+            StudioReplyCard(bubble: bubbles[index], agent: agent)
+        }
+    }
+}
+
 private struct StudioReplyCard: View {
     let bubble: StudioBubble
     let agent: String
@@ -392,7 +409,7 @@ fileprivate extension RemoteAgentSlot {
     }
 }
 
-private struct FlexibleJSONString: Decodable {
+private struct FlexibleJSONString: Decodable, Sendable {
     let value: String
 
     init(from decoder: Decoder) throws {
@@ -463,7 +480,12 @@ struct StudioStatusSnapshot: Equatable {
     }
 }
 
-private struct RemotePacket: Decodable {
+private struct RemotePacket: Decodable, Sendable {
+    static func decode(_ text: String) -> Self? {
+        try? JSONDecoder().decode(Self.self, from: Data(text.utf8))
+    }
+
+
     let text_only: Bool?
     let video: Bool?
     let capabilities: [String]?
@@ -999,21 +1021,22 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         guard case .viewOnly = stage else { return }
-        let phase: SLRemoteActivityPhase = isInputReady ? .controlling : .viewing
-        let state = isInputReady ? "可控操作" : "只读查看中"
+        let awaitingPicture = wantsVideo && windowWaitStartedAt != nil
+        let phase: SLRemoteActivityPhase = awaitingPicture ? .connecting : (isInputReady ? .controlling : .viewing)
+        let state = awaitingPicture ? "等待窗口画面" : (isInputReady ? "可控操作" : "只读查看中")
         LiveActivityManager.shared.update(
             hostName: host,
             phase: phase,
             connectionState: state,
             agentName: activeName,
-            taskProgress: 1.0,
+            taskProgress: awaitingPicture ? 0.75 : 1,
             statusDetail: rttMs.map { "\($0)ms" } ?? "已连接",
             slotId: lockedSlot,
             onlineCount: online,
             completedSlotId: completed?.id,
             completedAgentName: completed?.name,
             dispatches: rows,
-            isConnected: true,
+            isConnected: !awaitingPicture,
             staleAfter: 180
         )
     }
@@ -1203,8 +1226,15 @@ final class RemoteClient: NSObject, ObservableObject {
                     self.recordTerminalError(domain: ns.domain, code: "\(ns.code)", reason: "连接已中断（\(ns.domain):\(ns.code)）。")
                     return
                 }
-                guard let self, self.connectionGeneration == gen, self.task === ws else { return }
-                self.handleMessage(message, ws: ws, gen: gen)
+                // Await large transcripts in wire order. Video never pays for a detached task.
+                if case .string(let text) = message, text.utf8.count > 4096 {
+                    let packet = await Task.detached(priority: .userInitiated) { RemotePacket.decode(text) }.value
+                    guard let self, self.connectionGeneration == gen, self.task === ws else { return }
+                    if let packet { self.handleDecodedPacket(packet, ws: ws, gen: gen) }
+                } else {
+                    guard let self, self.connectionGeneration == gen, self.task === ws else { return }
+                    self.handleMessage(message, ws: ws, gen: gen)
+                }
             }
         }
     }
@@ -1271,7 +1301,8 @@ final class RemoteClient: NSObject, ObservableObject {
         if videoSize != size { videoSize = size }
         lastVideoSequence = sequence
         videoFrames += 1
-        guard windowWaitStartedAt != nil else { return }
+        guard let start = windowWaitStartedAt else { return }
+        diagnostic.elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
         windowWaitStartedAt = nil
         autoReconnectAttempts = 0
         isSilentReconnecting = false
@@ -1379,7 +1410,7 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         guard case .string(let text) = message,
-              let pkt = try? JSONDecoder().decode(RemotePacket.self, from: Data(text.utf8)) else { return }
+              let pkt = RemotePacket.decode(text) else { return }
         handleDecodedPacket(pkt, ws: ws, gen: gen)
     }
 
@@ -1403,6 +1434,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 markValidProtocolResponse(ws, gen: gen)
                 if resuming {
                     resumePingAt = nil
+                    // A healthy control socket can still be showing the last pre-suspend frame.
+                    if wantsVideo, case .viewOnly = stage { windowWaitStartedAt = Date() }
                     showIslandDroplet("连接已恢复")
                     syncLiveActivity()
                 }
@@ -1612,8 +1645,8 @@ final class RemoteClient: NSObject, ObservableObject {
                     autoReconnectAttempts = 0
                     isSilentReconnecting = false
                     diagnostic.stage = "工作室已连接"
+                    diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
                 }
-                diagnostic.elapsedMs = Int(Date().timeIntervalSince(connectStartedAt) * 1000)
                 finishSelection()
                 syncLiveActivity()
             } else if studioReady, previousRows != dispatches || previousControl != controlEnabled || Date().timeIntervalSince(lastActivityUpdate) > 90 {
@@ -1640,6 +1673,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 let newName = pkt.name ?? slotDisplayName(newSlot)
                 if wantsVideo && newSlot == lockedSlot { clearVideo() }
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
+                if wantsVideo { diagnostic.stage = "等待窗口画面" }
+                syncLiveActivity()
                 showIslandDroplet("\(prevName) → \(newName)")
                 if let queued = pendingInitialSlot, queued != lockedSlot {
                     selectSlot(queued)
@@ -1979,7 +2014,7 @@ final class RemoteClient: NSObject, ObservableObject {
     var isInputReady: Bool { isViewReady && controlEnabled && !inputPaused }
 
     var canPoint: Bool {
-        isInputReady && !lockedManualOnly && lockedSlot != "full_screen" && videoSize != .zero
+        isInputReady && windowWaitStartedAt == nil && !lockedManualOnly && lockedSlot != "full_screen" && videoSize != .zero
     }
 
     func sendPointer(_ action: String, at point: CGPoint, wheel: Int = 0) {
@@ -2340,6 +2375,14 @@ extension RemoteClient {
         precondition(video.videoFPS == 1)
         video.sampleVideoFPS(at: video.sampleStart.addingTimeInterval(1))
         precondition(video.videoFPS == 0)
+        video.controlEnabled = true
+        video.lockedSlot = "codex"
+        video.resumePingAt = Date(timeIntervalSince1970: 2)
+        video.handleMessage(.string(#"{"type":"pong","ts":2000}"#), ws: ws, gen: 0)
+        video.resumeInput()
+        precondition(video.windowWaitStartedAt != nil && !video.canPoint)
+        video.handleMessage(.data(jpeg), ws: ws, gen: 0)
+        precondition(video.windowWaitStartedAt == nil && video.canPoint)
         video.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "lost")
         precondition(video.isSilentReconnecting && video.autoReconnectAttempts == 1 && video.wantsVideo)
         video.hasReceivedServerResponse = false
@@ -3833,14 +3876,9 @@ struct RemoteView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        let bubbles = StudioBubble.chat(output, agent: id.title, sent: lines.filter(\.sent).map(\.text),
-                                                        structured: messages)
-                        if bubbles.isEmpty {
-                            Text("暂无对话").foregroundStyle(.secondary)
-                        }
-                        ForEach(bubbles.indices, id: \.self) { index in
-                            StudioReplyCard(bubble: bubbles[index], agent: id.title)
-                        }
+                        StudioTranscript(agent: id.title, output: messages == nil ? output : "",
+                                         sent: lines.filter(\.sent).map(\.text), messages: messages)
+                            .equatable()
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
