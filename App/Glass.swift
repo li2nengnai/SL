@@ -62,80 +62,47 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         #endif
     }
 
-    private var legacyWhiteOpacity: Double {
-        switch style {
-        case .homeThin, .clear:
-            return 0.06
-        case .home, .sheetCard:
-            return scheme == .dark ? 0.08 : 0.09
-        case .remote:
-            return 0.08
-        }
-    }
-
-    private var legacyStrokeWidth: CGFloat {
-        switch style {
-        case .homeThin, .clear: return 0.5
-        case .home, .sheetCard, .remote: return 0.75
-        }
-    }
-
     func body(content: Content) -> some View {
+        if reduceTransparency || isReducedDemo {
+            content.background(opaqueFill, in: shape)
+        } else {
+            glass(content)
+                .overlay {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(0.72), location: 0),
+                                .init(color: .white.opacity(0.06), location: 0.48),
+                                .init(color: .white.opacity(0.32), location: 1)
+                            ],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.75
+                    )
+                    .allowsHitTesting(false)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func glass(_ content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), style == .homeThin, !reduceTransparency, !isReducedDemo {
+        if #available(iOS 26.0, *), style != .sheetCard {
             if interactive {
                 content.glassEffect(.clear.interactive(), in: shape)
             } else {
                 content.glassEffect(.clear, in: shape)
             }
         } else {
-            legacyBody(content)
+            content.background(film, in: shape)
         }
         #else
-        legacyBody(content)
+        content.background(film, in: shape)
         #endif
     }
 
-    @ViewBuilder
-    private func legacyBody(_ content: Content) -> some View {
-        if reduceTransparency || isReducedDemo {
-            content.background(opaqueFill, in: shape)
-        } else {
-            content
-                .background {
-                    ZStack {
-                        if style != .homeThin {
-                            shape.fill(.ultraThinMaterial).opacity(0.28)
-                        }
-                        shape.fill(Color.white.opacity(legacyWhiteOpacity))
-                        LinearGradient(
-                            colors: [
-                                .white.opacity(scheme == .dark ? 0.16 : 0.34),
-                                .white.opacity(scheme == .dark ? 0.03 : 0.06),
-                                .clear
-                            ],
-                            startPoint: .top,
-                            endPoint: UnitPoint(x: 0.5, y: 0.42)
-                        )
-                        .clipShape(shape)
-                    }
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .white.opacity(scheme == .dark ? 0.34 : 0.68), location: 0.0),
-                                .init(color: .white.opacity(scheme == .dark ? 0.05 : 0.10), location: 0.48),
-                                .init(color: .white.opacity(scheme == .dark ? 0.18 : 0.34), location: 1.0)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: legacyStrokeWidth
-                    )
-                }
-                .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.08), radius: 16, x: 0, y: 6)
-        }
+    private var film: Color {
+        (scheme == .dark ? Color.black : Color.white).opacity(style == .sheetCard ? 0.14 : 0.10)
     }
 }
 

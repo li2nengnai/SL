@@ -126,10 +126,12 @@ struct SLGlassTopBar: View {
             Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
         }
 
-        HStack(spacing: 6) {
-            studioBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
-            remoteBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
-            settingsBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+        SLGlassGroup(spacing: 0) {
+            HStack(spacing: 6) {
+                studioBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+                remoteBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+                settingsBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+            }
         }
     }
 }

@@ -1,7 +1,131 @@
 import SwiftUI
 
+struct RemoteVideoCanvas: View {
+    @ObservedObject var client: RemoteClient
+    let trackpad: Bool
+    @State private var zoom: CGFloat = 1
+    @State private var offset = CGSize.zero
+    @State private var cursor = CGPoint(x: 0.5, y: 0.5)
+
+    var body: some View {
+        GeometryReader { proxy in
+            let viewport = proxy.size
+            let source = client.videoSize
+            if source.width > 0 && source.height > 0 && viewport.width > 0 && viewport.height > 0 {
+                let fit = min(viewport.width / source.width, viewport.height / source.height)
+                let width = source.width * fit * zoom
+                let height = source.height * fit * zoom
+                let padWidth = min(width, viewport.width)
+                let padHeight = min(height, viewport.height)
+                let pointer = CGPoint(x: width / 2 - offset.width + (cursor.x - 0.5) * padWidth,
+                                      y: height / 2 - offset.height + (cursor.y - 0.5) * padHeight)
+                ZStack {
+                    Group {
+                        if let decoder = client.videoDecoder {
+                            SLVideoView(decoder: decoder)
+                        } else if let image = client.videoJPEG {
+                            Image(uiImage: image).resizable()
+                        }
+                    }
+                    .frame(width: width, height: height)
+                    .accessibilityLabel("远程电脑画面")
+                    .accessibilityIdentifier("remote-video")
+                    if trackpad {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.title2).foregroundStyle(.white, .black)
+                            .position(pointer)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(width: width, height: height)
+                .position(x: viewport.width / 2 + offset.width, y: viewport.height / 2 + offset.height)
+
+                RemoteCanvasGestures(trackpad: trackpad) { scale, anchor, delta in
+                    let next = min(5, max(1, zoom * scale))
+                    func axis(_ value: CGFloat, _ size: CGFloat, _ view: CGFloat, _ origin: CGFloat, _ pan: CGFloat) -> CGFloat {
+                        let limit = max(0, (size * next / zoom - view) / 2)
+                        let shifted = value + (origin - view / 2 - value) * (1 - next / zoom) + pan
+                        return min(limit, max(-limit, shifted))
+                    }
+                    offset = CGSize(width: axis(offset.width, width, viewport.width, anchor.x, delta.x),
+                                    height: axis(offset.height, height, viewport.height, anchor.y, delta.y))
+                    zoom = next
+                } move: { delta in
+                    cursor.x = min(1, max(0, cursor.x + delta.x / padWidth))
+                    cursor.y = min(1, max(0, cursor.y + delta.y / padHeight))
+                } click: {
+                    client.clickVideo(at: CGPoint(x: pointer.x / width, y: pointer.y / height))
+                }
+                .frame(width: viewport.width, height: viewport.height)
+            } else {
+                ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .clipped()
+    }
+}
+
+private struct RemoteCanvasGestures: UIViewRepresentable {
+    let trackpad: Bool
+    let transform: (CGFloat, CGPoint, CGPoint) -> Void
+    let move: (CGPoint) -> Void
+    let click: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let target = context.coordinator
+        let pinch = UIPinchGestureRecognizer(target: target, action: #selector(Coordinator.pinch))
+        let pan = UIPanGestureRecognizer(target: target, action: #selector(Coordinator.pan))
+        pinch.delegate = target
+        pan.delegate = target
+        view.addGestureRecognizer(pinch)
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(UITapGestureRecognizer(target: target, action: #selector(Coordinator.tap)))
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) { context.coordinator.input = self }
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var input: RemoteCanvasGestures
+        private var panning = false
+        init(_ input: RemoteCanvasGestures) { self.input = input }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            gestureRecognizer.view === other.view && !(other is UITapGestureRecognizer)
+        }
+
+        @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
+            guard gesture.state == .changed else { return }
+            input.transform(gesture.scale, gesture.location(in: gesture.view), .zero)
+            gesture.scale = 1
+        }
+
+        @objc func pan(_ gesture: UIPanGestureRecognizer) {
+            if gesture.state == .began { panning = !input.trackpad }
+            if gesture.numberOfTouches > 1 { panning = true }
+            guard gesture.state == .began || gesture.state == .changed else { return }
+            let delta = gesture.translation(in: gesture.view)
+            gesture.setTranslation(.zero, in: gesture.view)
+            if panning { input.transform(1, .zero, delta) }
+            else { input.move(delta) }
+        }
+
+        @objc func tap() {
+            if input.trackpad { input.click() }
+        }
+    }
+}
+
 struct RemoteVideoBar: View {
     @ObservedObject var client: RemoteClient
+    @Binding var trackpad: Bool
+    let landscape: Bool
+    let onRotate: () -> Void
     let onDraft: () -> Void
 
     private var status: String {
@@ -12,11 +136,12 @@ struct RemoteVideoBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             Menu {
                 Button("全屏", systemImage: "desktopcomputer") { client.selectSlot("full_screen") }
                 ForEach(client.slots.filter { !$0.manualOnly }) { slot in
-                    Button(slot.name, systemImage: slot.slot == client.lockedSlot ? "checkmark" : "macwindow") {
+                    Button(slot.inTray ? "\(slot.name) · 后台运行" : slot.name,
+                           systemImage: slot.slot == client.lockedSlot ? "checkmark" : "macwindow") {
                         client.selectSlot(slot.slot)
                     }
                     .disabled(!slot.online)
@@ -38,12 +163,30 @@ struct RemoteVideoBar: View {
                 Text(status)
                 Text("\(client.videoFPS) FPS").monospacedDigit()
             }
-            .font(.caption).lineLimit(1).fixedSize()
-            .padding(.horizontal, 9).frame(height: 28)
+            .font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+            .padding(.horizontal, 6).frame(height: 28)
             .background(.white.opacity(0.10), in: Capsule())
             .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(status)，\(client.videoFPS) FPS")
             .accessibilityIdentifier("remote-video-status")
 
+            Button(action: onRotate) {
+                Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(landscape ? "返回竖屏" : "横屏全屏")
+            Button {
+                if client.lockedSlot == "full_screen" {
+                    client.notifyUser("请先在左侧菜单选择要操控的窗口")
+                } else {
+                    trackpad.toggle()
+                }
+            } label: {
+                Image(systemName: "cursorarrow").frame(width: 44, height: 44)
+                    .foregroundStyle(trackpad && client.canPoint ? Color.cyan : .primary)
+            }
+            .accessibilityLabel(trackpad ? "关闭虚拟触控板" : "开启虚拟触控板")
+            .disabled(!client.canPoint && client.lockedSlot != "full_screen")
             if client.inputPaused && client.controlEnabled {
                 Button("恢复") { client.resumeInput() }.frame(minWidth: 44, minHeight: 44)
             } else {
@@ -58,7 +201,7 @@ struct RemoteVideoBar: View {
         }
         .buttonStyle(.plain).font(.subheadline.weight(.medium))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 6)
         .slGlass(in: Capsule(), style: .remote)
         .padding(.horizontal, 8).padding(.vertical, 4)
     }
@@ -74,7 +217,8 @@ struct RemoteAgentSlot: Identifiable, Codable, Equatable {
 
     var id: String { slot }
 
-    var onlineStatus: String { online ? (activeOutput ? "文字更新中" : "在线") : "离线" }
+    var inTray = false
+    var onlineStatus: String { inTray ? "后台运行" : online ? (activeOutput ? "文字更新中" : "在线") : "离线" }
 
     var symbolName: String {
         switch slot {

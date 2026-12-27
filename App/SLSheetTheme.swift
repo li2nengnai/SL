@@ -16,7 +16,7 @@ enum SLPalette {
 
     static func sheetFill(for scheme: ColorScheme, reduceTransparency: Bool, legacyOpacity: Double) -> Color {
         if reduceTransparency { return cardFill(for: scheme) }
-        return cardFill(for: scheme).opacity(scheme == .dark ? 0.28 : 0.76)
+        return cardFill(for: scheme).opacity(0.14)
     }
 
     static func divider(for scheme: ColorScheme) -> Color {
@@ -35,36 +35,15 @@ private struct SLSheetSurfaceModifier: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        let base = scheme == .dark ? SLPalette.charcoal : SLPalette.paper
         if reduceTransparency {
-            content.presentationBackground(base)
+            content.presentationBackground(scheme == .dark ? SLPalette.charcoal : SLPalette.paper)
         } else {
-            legacySheet(content, base: base)
-        }
-    }
-
-    private func legacySheet(_ content: Content, base: Color) -> some View {
-        let rim = UnevenRoundedRectangle(topLeadingRadius: 32, topTrailingRadius: 32, style: .continuous)
-        return content.presentationBackground {
-            LinearGradient(
-                colors: [base.opacity(0.10), base.opacity(0.06), Color.primary.opacity(0.09)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .background(.thinMaterial)
-            .overlay {
-                LinearGradient(colors: [.white.opacity(0.08), .clear], startPoint: .top, endPoint: .center)
-            }
-            .clipShape(rim)
-            .shadow(color: .black.opacity(0.12), radius: 22, y: 8)
-            .overlay {
-                rim.strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.50), .clear, .white.opacity(0.18)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.75
-                )
-            }
+            let rim = UnevenRoundedRectangle(topLeadingRadius: 32, topTrailingRadius: 32, style: .continuous)
+            content
+                .presentationBackground(.clear)
+                .background {
+                    Color.clear.slGlass(in: rim, style: .clear).ignoresSafeArea()
+                }
         }
     }
 }
@@ -84,8 +63,6 @@ extension View {
 }
 
 struct SLSheetCard<Content: View>: View {
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let header: String?
     let footer: String?
     @ViewBuilder let content: () -> Content
@@ -113,9 +90,8 @@ struct SLSheetCard<Content: View>: View {
             VStack(spacing: 0) {
                 content()
             }
-            .background(SLPalette.sheetFill(for: scheme, reduceTransparency: reduceTransparency,
-                                            legacyOpacity: 0.82), in: shape)
             .clipShape(shape)
+            .slGlass(in: shape, style: .sheetCard)
             .contentShape(shape)
 
             if let footer, !footer.isEmpty {

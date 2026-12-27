@@ -438,6 +438,8 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var videoDecoder: SLVideoDecoder?
     @Published private(set) var videoJPEG: UIImage?
     @Published private(set) var videoFPS = 0
+    @Published private(set) var videoSize = CGSize.zero
+    private var lastVideoSequence: UInt32 = 0
     private var videoFrames = 0
     private var sampleStart = Date()
     private(set) var wantsVideo = false
@@ -1125,6 +1127,9 @@ final class RemoteClient: NSObject, ObservableObject {
         guard elapsed >= 1 else { return }
         let fps = Int((Double(videoFrames) / elapsed).rounded())
         if fps != videoFPS { videoFPS = fps }
+        if videoFrames > 0, let rttMs {
+            sendJSON(["type": "frame_ack", "seq": lastVideoSequence, "rtt_ms": rttMs])
+        }
         videoFrames = 0
         sampleStart = now
     }
@@ -1196,11 +1201,19 @@ final class RemoteClient: NSObject, ObservableObject {
                     videoDecoder?.handleAVCCConfig(packet.payload)
                 } else {
                     videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
+                    let size = data.withUnsafeBytes { bytes in
+                        CGSize(width: Int(bytes.loadUnaligned(fromByteOffset: 18, as: UInt16.self).bigEndian),
+                               height: Int(bytes.loadUnaligned(fromByteOffset: 20, as: UInt16.self).bigEndian))
+                    }
+                    if videoSize != size { videoSize = size }
+                    lastVideoSequence = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 6, as: UInt32.self).bigEndian }
                     videoFrames += 1
                 }
             } else if let image = decodeSLF2(data, sid: sid) {
                 if videoDecoder != nil { videoDecoder = nil }
                 videoJPEG = image
+                if videoSize != image.size { videoSize = image.size }
+                lastVideoSequence = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 7, as: UInt32.self).bigEndian }
                 if data[data.startIndex + 4] & 1 != 0 { videoFrames += 1 }
             } else {
                 return
@@ -1424,7 +1437,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 if let st = row.state { nextSlotStates[row.slot] = st }
                 return RemoteAgentSlot(slot: row.slot, name: row.name, online: row.online, manualOnly: false,
-                                       activeOutput: active, collapseWhenOffline: row.collapse_when_offline ?? false)
+                                       activeOutput: active, collapseWhenOffline: row.collapse_when_offline ?? false,
+                                       inTray: row.slot == "antigravity" && row.state == "background")
             }
             if slotStates != nextSlotStates { slotStates = nextSlotStates }
             if slots != updated { slots = updated }
@@ -1467,6 +1481,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 expectedVer = ver
                 let prevName = slotDisplayName(lockedSlot)
                 let newName = pkt.name ?? slotDisplayName(newSlot)
+                if wantsVideo && newSlot == lockedSlot { clearVideo() }
                 updateWindow(slot: newSlot, manualOnly: pkt.manual_only)
                 showIslandDroplet("\(prevName) → \(newName)")
                 if let queued = pendingInitialSlot, queued != lockedSlot {
@@ -1711,6 +1726,7 @@ final class RemoteClient: NSObject, ObservableObject {
     private func clearVideo() {
         videoDecoder = nil
         videoJPEG = nil
+        videoSize = .zero
         videoFrames = 0
         videoFPS = 0
         sampleStart = Date()
@@ -1730,7 +1746,8 @@ final class RemoteClient: NSObject, ObservableObject {
         if !(wantsVideo && slot == "full_screen") {
             guard let id = StudioAgentID(rawValue: slot), id != .muse else { return }
         }
-        guard case .viewOnly = stage, slot != lockedSlot, selectingSlot == nil,
+        guard case .viewOnly = stage, slot != lockedSlot || slots.contains(where: { $0.slot == slot && $0.inTray }),
+              selectingSlot == nil,
               studioReady || slot == pendingInitialSlot, !isInBackground, resumePingAt == nil else { return }
         selectingSlot = slot
         windowWaitStartedAt = Date()
@@ -1793,6 +1810,16 @@ final class RemoteClient: NSObject, ObservableObject {
         return true
     }
     var isInputReady: Bool { isViewReady && controlEnabled && !inputPaused }
+
+    var canPoint: Bool {
+        isInputReady && !lockedManualOnly && lockedSlot != "full_screen" && videoSize != .zero
+    }
+
+    func clickVideo(at point: CGPoint) {
+        guard canPoint, let ver = inputVersion() else { return }
+        sendJSON(["type": "pointer_event", "action": "click", "slot": lockedSlot,
+                  "ver": ver, "nx": point.x, "ny": point.y])
+    }
 
     func resumeInput() {
         guard isViewReady, controlEnabled else { return }
@@ -2103,11 +2130,14 @@ extension RemoteClient {
         video.expectedVer = 7
         video.hasReceivedServerResponse = true
         video.windowWaitStartedAt = Date()
-        video.handleMessage(.string(#"{"type":"window_list","slots":[]}"#), ws: ws, gen: 0)
+        video.handleMessage(.string(#"{"type":"window_list","slots":[{"slot":"antigravity","name":"反重力","online":true,"state":"background"}]}"#), ws: ws, gen: 0)
+        precondition(video.slots.first?.onlineStatus == "后台运行")
         precondition(video.windowWaitStartedAt != nil && video.videoDecoder == nil)
         video.handleMessage(.data(config), ws: ws, gen: 0)
         precondition(video.windowWaitStartedAt == nil)
         video.handleMessage(.data(slv1), ws: ws, gen: 0)
+        precondition(video.videoSize == CGSize(width: 1920, height: 1080) && video.lastVideoSequence == 7)
+        precondition(!video.canPoint)
         precondition(video.videoDecoder != nil && video.windowWaitStartedAt == nil)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -2458,6 +2488,8 @@ struct RemoteView: View {
     @State private var alertPermissionDenied = false
     @State private var reviewSlot: String?
     @State private var showVideoDraft = false
+    @State private var trackpad = false
+    @State private var showLandscapeBar = false
     private var reviewingDraft: Bool { reviewSlot == client.lockedSlot }
     @State private var pasteOnly = false
     @State private var keyboardVisible = false
@@ -2552,6 +2584,7 @@ struct RemoteView: View {
             }
         }
         .onChange(of: client.lockedSlot) { _, slot in
+            trackpad = false
             showVideoDraft = false
             if reviewSlot != slot { reviewSlot = nil }
             inputFocused = false
@@ -3025,25 +3058,35 @@ struct RemoteView: View {
     @ViewBuilder
     private func connectedView(host: String) -> some View {
         if client.wantsVideo {
-            VStack(spacing: 0) {
-                ZStack {
-                    if let decoder = client.videoDecoder {
-                        SLVideoView(decoder: decoder)
-                            .accessibilityLabel("远程电脑画面")
-                            .accessibilityIdentifier("remote-video")
-                    } else if let image = client.videoJPEG {
-                        Image(uiImage: image).resizable().scaledToFit()
-                            .accessibilityLabel("远程电脑画面")
-                            .accessibilityIdentifier("remote-video")
-                    } else {
-                        ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
+            GeometryReader { room in
+                let landscape = room.size.width > room.size.height
+                ZStack(alignment: .bottom) {
+                    RemoteVideoCanvas(client: client, trackpad: trackpad && client.canPoint)
+                        .id(client.lockedSlot)
+                        .id(landscape)
+                        .ignoresSafeArea(.container, edges: landscape ? .all : [])
+                    VStack(spacing: 2) {
+                        if let message = client.actionFeedback {
+                            Text(message).font(.caption).padding(6).background(.black.opacity(0.65), in: Capsule())
+                        }
+                        if !landscape || showLandscapeBar {
+                            RemoteVideoBar(client: client, trackpad: $trackpad, landscape: landscape,
+                                           onRotate: { requestOrientation(landscape: !landscape) },
+                                           onDraft: { showVideoDraft = true })
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let message = client.actionFeedback {
-                    Text(message).font(.caption).foregroundStyle(.secondary)
+                .overlay(alignment: .topTrailing) {
+                    if landscape {
+                        Button { showLandscapeBar.toggle() } label: {
+                            Image(systemName: showLandscapeBar ? "chevron.down" : "ellipsis")
+                                .frame(width: 44, height: 44).slGlass(in: Circle(), style: .remote)
+                        }
+                        .buttonStyle(.plain).accessibilityLabel(showLandscapeBar ? "收起控制条" : "展开控制条")
+                    }
                 }
-                RemoteVideoBar(client: client) { showVideoDraft = true }
+                .statusBarHidden(landscape)
+                .onChange(of: landscape) { _, _ in showLandscapeBar = false }
             }
             .background(Color.black.ignoresSafeArea())
             .sheet(isPresented: $showVideoDraft, onDismiss: {
@@ -3062,6 +3105,7 @@ struct RemoteView: View {
                     }
                 }
                 .presentationDetents([.height(270), .medium])
+                .slSheetSurface()
                 .presentationDragIndicator(.visible)
             }
             .environment(\.colorScheme, .dark)
@@ -3154,6 +3198,7 @@ struct RemoteView: View {
     }
 
     private func partnerDutyLabel(for agent: StudioAgentID) -> String {
+        if client.slots.contains(where: { $0.slot == agent.rawValue && $0.inTray }) { return "后台运行" }
         let states = client.agentStates
         let state = states[agent] ?? .idle
         if client.isStudioDemoMode {
@@ -3317,10 +3362,17 @@ struct RemoteView: View {
         .accessibilityIdentifier("studio-partner-card")
     }
 
+    private func selectStudioAgent(_ id: StudioAgentID) {
+        client.studioAgent = id
+        if client.slots.contains(where: { $0.slot == id.rawValue && $0.inTray }) {
+            client.selectSlot(id.rawValue)
+        }
+    }
+
     private func openAgentCard(_ id: StudioAgentID) {
         inputFocused = false
         showBoard = false
-        client.studioAgent = id
+        selectStudioAgent(id)
         agentDraftInput = client.draftText(for: id.rawValue)
         inspectedAgent = id
     }
@@ -3441,7 +3493,7 @@ struct RemoteView: View {
             case .computer(let id):
                 inputFocused = false
                 showBoard = false
-                client.studioAgent = id
+                selectStudioAgent(id)
                 showLog = true
             case .agent(let id):
                 openAgentCard(id)
@@ -3460,7 +3512,7 @@ struct RemoteView: View {
                     Menu {
                         ForEach(StudioAgentID.allCases) { id in
                             Button(id.title) {
-                                client.studioAgent = id
+                                selectStudioAgent(id)
                                 showLog = false
                             }
                         }
@@ -3531,7 +3583,7 @@ struct RemoteView: View {
     private var boardRows: some View {
         ForEach(client.slots.filter { StudioAgentID(rawValue: $0.slot) != nil }) { slot in
             Button {
-                client.studioAgent = StudioAgentID(rawValue: slot.slot) ?? .muse
+                selectStudioAgent(StudioAgentID(rawValue: slot.slot) ?? .muse)
                 showBoard = false
                 showLog = false
             } label: {
