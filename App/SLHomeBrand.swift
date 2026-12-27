@@ -44,10 +44,10 @@ struct SLGlassTopBar: View {
             HStack(alignment: .center, spacing: 8) {
                 Text("SkyLine")
                     .font(.custom("Palatino-Roman", fixedSize: 36))
-                    .tracking(-0.65)
+                    .tracking(-0.35)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .foregroundStyle(skyInk)
+                    .foregroundStyle(darkSky ? Color(red: 0.94, green: 0.93, blue: 0.90) : skyInk)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.leading, 6)
 
@@ -205,9 +205,9 @@ struct SLCloudVerse: View {
                     .id(words[index])
                     .transition(.blurReplace)
             }
-            .tracking(0.18)
-            .foregroundStyle(Color(red: 0.93 + 0.06 * exposure, green: 0.92 + 0.06 * exposure,
-                                   blue: 0.89 + 0.06 * exposure))
+            .tracking(0.24)
+            .foregroundStyle(Color(red: 0.91 + 0.05 * exposure, green: 0.90 + 0.05 * exposure,
+                                   blue: 0.87 + 0.05 * exposure))
             .padding(.vertical, 1)
             .contentShape(Rectangle())
         }
