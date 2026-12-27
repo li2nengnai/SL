@@ -6,7 +6,9 @@ import UIKit
 struct SLVideoPacket {
     let isConfig: Bool
     let isIDR: Bool
+    let sequence: UInt32
     let ptsUs: UInt64
+    let size: CGSize
     let payload: Data
 
     init?(_ data: Data, sid: String) {
@@ -22,7 +24,10 @@ struct SLVideoPacket {
               data.dropFirst(header).prefix(sidLength).elementsEqual(sid.utf8) else { return nil }
         isConfig = flags & 1 != 0
         isIDR = flags & 2 != 0
+        sequence = bytes.dropFirst(6).prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
         ptsUs = bytes.dropFirst(10).prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        size = CGSize(width: Int(bytes[start + 18]) << 8 | Int(bytes[start + 19]),
+                      height: Int(bytes[start + 20]) << 8 | Int(bytes[start + 21]))
         payload = data.dropFirst(header + sidLength)
     }
 }
@@ -31,6 +36,7 @@ final class SLVideoDecoder {
     private let decodeQueue = DispatchQueue(label: "sl.video.h264.decode", qos: .userInteractive)
     private var formatDesc: CMVideoFormatDescription?
     private var waitingForIDR = true
+    private var fastestTransit = Double.infinity
     private var requestedIDR = false
     private let onRequestIDR: @MainActor () -> Void
     private let renderer: AVSampleBufferVideoRenderer
@@ -102,14 +108,24 @@ final class SLVideoDecoder {
         }
     }
 
-    func enqueueAVCCFrame(_ avcc: Data, ptsUs: UInt64, isIDR: Bool) {
+    func enqueueAVCCFrame(_ avcc: Data, ptsUs: UInt64, isIDR: Bool,
+                          completion: @escaping @MainActor (Bool) -> Void) {
         decodeQueue.async {
+            // ACK only after the renderer has accepted or discarded this frame.
+            var accepted = false
+            defer {
+                let result = accepted
+                DispatchQueue.main.async { completion(result) }
+            }
+            // Comparing offsets within one GOP cancels the two machines' clock difference.
+            let transit = CACurrentMediaTime() - Double(ptsUs) / 1_000_000
+            self.fastestTransit = isIDR ? transit : min(self.fastestTransit, transit)
             if self.renderer.status == .failed || self.renderer.requiresFlushToResumeDecoding {
                 self.renderer.flush()
                 self.waitingForIDR = true
             }
             guard let desc = self.formatDesc, isIDR || !self.waitingForIDR,
-                  isIDR || self.renderer.isReadyForMoreMediaData,
+                  isIDR || (self.renderer.isReadyForMoreMediaData && transit - self.fastestTransit < 0.080),
                   let sample = Self.sampleBuffer(avcc, ptsUs: ptsUs, format: desc) else {
                 self.requestIDR()
                 return
@@ -117,6 +133,7 @@ final class SLVideoDecoder {
             self.waitingForIDR = false
             self.requestedIDR = false
             self.renderer.enqueue(sample)
+            accepted = true
         }
     }
 

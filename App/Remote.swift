@@ -4,6 +4,7 @@ import Combine
 import UserNotifications
 import AVFoundation
 import CryptoKit
+import Network
 import Security
 
 enum RemoteStage: Equatable {
@@ -602,6 +603,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
     private var pendingFallbackEndpoints: [(url: URL, label: String)] = []
     private var activeFpBytes: Data?
+    private var routeProbes: [NWConnection] = []
 
     private var session: URLSession?
     private var task: URLSessionWebSocketTask?
@@ -680,7 +682,7 @@ final class RemoteClient: NSObject, ObservableObject {
             return
         }
         let candidates = Self.orderedCandidates(for: rec)
-        guard let first = candidates.first else {
+        guard !candidates.isEmpty else {
             isSilentReconnecting = false
             needsRepair = true
             recordTerminalError(domain: "SLRemote", code: "invalid_saved_host", reason: "已保存的电脑地址无效，请检查双地址设置或重新配对。")
@@ -697,16 +699,44 @@ final class RemoteClient: NSObject, ObservableObject {
         needsRepair = false
         isSilentReconnecting = silentResume
         activeFpBytes = fpBytes
-        pendingFallbackEndpoints = Array(candidates.dropFirst())
-        activeRouteLabel = first.label
-        startConnection(
-            url: first.url,
-            host: rec.host,
-            fpBytes: fpBytes,
-            code: "已配对",
-            pairToken: nil,
-            preserveStudio: silentResume
-        )
+        clearSession(endLiveActivity: false, preserveStudio: silentResume)
+        let generation = connectionGeneration
+        let connect: @MainActor (Int) -> Void = { [weak self] index in
+            guard let self, self.connectionGeneration == generation else { return }
+            self.pendingFallbackEndpoints = candidates
+            let route = self.pendingFallbackEndpoints.remove(at: index)
+            self.activeRouteLabel = route.label
+            self.startConnection(url: route.url, host: rec.host, fpBytes: fpBytes, code: "已配对",
+                                 pairToken: nil, preserveStudio: silentResume)
+        }
+        guard candidates.count > 1 else { connect(0); return }
+        if silentResume, autoReconnectAttempts == 1, activeRouteLabel == "直连",
+           let relay = candidates.firstIndex(where: { $0.label == "ECS 中转" }) {
+            connect(relay)
+            return
+        }
+
+        // Race TCP only. Exactly one pinned WSS connection may authenticate the paired device.
+        stage = .connecting(host: rec.host)
+        activeRouteLabel = "探测最快线路"
+        for (index, route) in candidates.prefix(2).enumerated() {
+            guard let host = route.url.host else { continue }
+            let probe = NWConnection(host: NWEndpoint.Host(host), port: 47831, using: .tcp)
+            routeProbes.append(probe)
+            probe.stateUpdateHandler = { state in
+                guard case .ready = state else { return }
+                Task { @MainActor in
+                    // Give the preferred route a small tie-break advantage.
+                    if index != 0 { try? await Task.sleep(for: .milliseconds(10)) }
+                    connect(index)
+                }
+            }
+            probe.start(queue: .main)
+        }
+        initialBudgetTask = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { connect(0) }
+        }
     }
 
     func updateDualEndpoints(lanRaw: String, wanRaw: String) -> String? {
@@ -770,8 +800,7 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     private static func orderedCandidates(for rec: TrustedHostRecord, preferDirect: Bool? = nil) -> [(url: URL, label: String)] {
-        let prefersDirect = preferDirect ?? UserDefaults.standard.bool(forKey: "sl.preferDirect")
-        let direct = prefersDirect && !shouldPromoteRelay(rec, connectedEndpoint: defaultRelayEndpoint)
+        let direct = preferDirect ?? UserDefaults.standard.bool(forKey: "sl.preferDirect")
         let routes = [(directEndpoint(for: rec), "直连"), (rec.wanEp ?? defaultRelayEndpoint, "ECS 中转")]
         var seen = Set<String>()
         let ordered = (direct ? routes : Array(routes.reversed())) + [(rec.ep, "备用地址")]
@@ -809,7 +838,6 @@ final class RemoteClient: NSObject, ObservableObject {
             isInBackground = false
             endBackgroundKeepAliveTask()
             guard wasBackground || suspendedInBackground else { return }
-            videoDecoder?.resetForForeground()
             if suspendedInBackground {
                 suspendedInBackground = false
                 guard pendingSaveRecord != nil || trustedHost != nil, !needsRepair else { return }
@@ -1045,6 +1073,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 "client_nonce": clientNonce,
                 "text_only": !wantsVideo,
                 "bin_frames": wantsVideo,
+                "frame_ack": wantsVideo,
+                "relay": activeRouteLabel == "ECS 中转",
                 "video_quality": videoQuality,
             ]
         }
@@ -1068,14 +1098,14 @@ final class RemoteClient: NSObject, ObservableObject {
             }
         }
 
-        // Probe direct routes briefly, including Tailscale when the phone has no VPN.
-        let hasFallback = activeRouteLabel == "直连" && !pendingFallbackEndpoints.isEmpty
+        // A responsive TCP listener can still fail to forward the TLS handshake.
+        let hasFallback = !isPairingFlow && !pendingFallbackEndpoints.isEmpty
         initialBudgetTask = Task { [weak self] in
             if hasFallback {
                 try? await Task.sleep(for: .milliseconds(1200))
                 guard !Task.isCancelled else { return }
                 guard let self, self.connectionGeneration == gen, self.task === ws, !self.hasReceivedServerResponse else { return }
-                self.recordTerminalError(domain: "SLTimeout", code: "lan_probe_timeout", reason: "直连超时，正在自动切换 ECS 中转。")
+                self.recordTerminalError(domain: "SLTimeout", code: "route_timeout", reason: "握手超时，正在切换备用线路。")
             } else {
                 try? await Task.sleep(for: .seconds(10.0))
                 guard !Task.isCancelled else { return }
@@ -1125,6 +1155,11 @@ final class RemoteClient: NSObject, ObservableObject {
                         return
                     }
                     if self.failIfWindowTimedOut(at: now) { return }
+                    if self.wantsVideo, !self.isInBackground, case .viewOnly = self.stage,
+                       now.timeIntervalSince(self.resumePingAt ?? self.lastInboundAt) > 4.5 {
+                        self.recordTerminalError(domain: "SLHeartbeat", code: "video_link_timeout", reason: "远程画面连接超时，正在重新连接。")
+                        return
+                    }
                     if now.timeIntervalSince(self.resumePingAt ?? self.lastInboundAt) > 12.0 {
                         self.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "与电脑端失去心跳，已安全断开。")
                         return
@@ -1157,11 +1192,12 @@ final class RemoteClient: NSObject, ObservableObject {
         guard elapsed >= 1 else { return }
         let fps = Int((Double(videoFrames) / elapsed).rounded())
         if fps != videoFPS { videoFPS = fps }
-        if videoFrames > 0, let rttMs {
-            sendJSON(["type": "frame_ack", "seq": lastVideoSequence, "rtt_ms": rttMs])
-        }
         videoFrames = 0
         sampleStart = now
+    }
+
+    private func acknowledgeFrame(_ sequence: UInt32) {
+        sendJSON(["type": "frame_ack", "seq": sequence, "rtt_ms": rttMs ?? 0])
     }
 
     private func failIfWindowTimedOut(at now: Date) -> Bool {
@@ -1219,9 +1255,11 @@ final class RemoteClient: NSObject, ObservableObject {
             guard wantsVideo, case .viewOnly = stage, !isInBackground, selectingSlot == nil,
                   let sid = expectedSid else { return }
             if let packet = SLVideoPacket(data, sid: sid) {
+                let version = expectedVer
                 if videoDecoder == nil {
                     videoDecoder = SLVideoDecoder { [weak self] in
                         guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
+                              self.expectedVer == version, self.selectingSlot == nil,
                               case .viewOnly = self.stage, !self.isInBackground else { return }
                         self.sendJSON(["type": "request_idr", "sid": sid])
                     }
@@ -1231,21 +1269,25 @@ final class RemoteClient: NSObject, ObservableObject {
                     lastInboundAt = Date()
                     return
                 } else {
-                    if packet.isIDR { videoJPEG = nil }
-                    videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
-                    let size = data.withUnsafeBytes { bytes in
-                        CGSize(width: Int(bytes.loadUnaligned(fromByteOffset: 18, as: UInt16.self).bigEndian),
-                               height: Int(bytes.loadUnaligned(fromByteOffset: 20, as: UInt16.self).bigEndian))
+                    if videoSize != packet.size { videoSize = packet.size }
+                    lastVideoSequence = packet.sequence
+                    let sequence = packet.sequence
+                    videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR) { [weak self] accepted in
+                        guard let self, self.connectionGeneration == gen, self.expectedSid == sid,
+                              self.expectedVer == version, self.selectingSlot == nil, !self.isInBackground else { return }
+                        if accepted, self.videoDecoder != nil {
+                            if self.videoJPEG != nil { self.videoJPEG = nil }
+                            self.videoFrames += 1
+                        }
+                        self.acknowledgeFrame(sequence)
                     }
-                    if videoSize != size { videoSize = size }
-                    lastVideoSequence = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 6, as: UInt32.self).bigEndian }
-                    videoFrames += 1
                 }
             } else if let image = decodeSLF2(data, sid: sid) {
                 if videoDecoder != nil { videoDecoder = nil }
                 videoJPEG = image
                 if videoSize != image.size { videoSize = image.size }
                 lastVideoSequence = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 7, as: UInt32.self).bigEndian }
+                acknowledgeFrame(lastVideoSequence)
                 if data[data.startIndex + 4] & 1 != 0 { videoFrames += 1 }
             } else {
                 return
@@ -1291,7 +1333,13 @@ final class RemoteClient: NSObject, ObservableObject {
                 if resuming, let target = pendingInitialSlot, target != lockedSlot {
                     selectSlot(target)
                 }
-                if resuming { requestWindowList() }
+                if resuming {
+                    if wantsVideo, selectingSlot == nil, let sid = expectedSid {
+                        if let videoDecoder { videoDecoder.resetForForeground() }
+                        else { sendJSON(["type": "request_idr", "sid": sid]) }
+                    }
+                    requestWindowList()
+                }
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
                     rttMs = max(1, Int(nowMs - sentTs))
@@ -1528,6 +1576,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 windowWaitStartedAt = nil
                 pendingPullClipboard = false
                 if pendingInitialSlot == newSlot { pendingInitialSlot = nil }
+                if wantsVideo, let sid = expectedSid { sendJSON(["type": "request_idr", "sid": sid]) }
                 showActionFeedback(Self.mapReason(pkt.reason ?? "select_failed"))
             }
 
@@ -1791,7 +1840,8 @@ final class RemoteClient: NSObject, ObservableObject {
         selectingSlot = slot
         windowWaitStartedAt = Date()
         sendJSON(["type": "select_window", "slot": slot, "narrow": false,
-                  "video": openVideo, "video_quality": videoQuality])
+                  "video": openVideo, "video_quality": videoQuality,
+                  "frame_ack": true, "relay": activeRouteLabel == "ECS 中转"])
     }
 
     func applyDeepLink(slot: String?, pullClipboard: Bool) {
@@ -1997,6 +2047,8 @@ final class RemoteClient: NSObject, ObservableObject {
             LiveActivityManager.shared.endAll()
         }
         connectionGeneration &+= 1
+        routeProbes.forEach { $0.cancel() }
+        routeProbes.removeAll()
         initialBudgetTask?.cancel()
         initialBudgetTask = nil
         heartbeatTask?.cancel()
@@ -2122,6 +2174,7 @@ extension RemoteClient {
                          7, 0x80, 4, 0x38, 0, 2, 1, 0, 0x73, 0x31, 0, 0, 0, 1, 0x65])
         let idr = SLVideoPacket(slv1, sid: "s1")
         precondition(idr?.isIDR == true && idr?.isConfig == false && idr?.ptsUs == 1_000_000)
+        precondition(idr?.sequence == 7 && idr?.size == CGSize(width: 1920, height: 1080))
         precondition(idr?.payload == Data([0, 0, 0, 1, 0x65]))
         var config = slv1
         config[5] = 1
@@ -2143,7 +2196,7 @@ extension RemoteClient {
         precondition(Data(hexString: " SHA256: " + String(repeating: "AB: ", count: 32))?.pinHex == pin)
         precondition(Data(hexString: "sha256:") == nil && Data(hexString: pin + "zz") == nil)
         let oldHost = TrustedHostRecord(host: "test", ep: defaultDirectEndpoint, fp: "", pairedAt: 1)
-        precondition(orderedCandidates(for: oldHost, preferDirect: true).map { $0.url.absoluteString } == [defaultRelayEndpoint, defaultDirectEndpoint])
+        precondition(orderedCandidates(for: oldHost, preferDirect: true).map { $0.url.absoluteString } == [defaultDirectEndpoint, defaultRelayEndpoint])
         precondition(pairingEndpoint(URL(string: defaultDirectEndpoint)!).absoluteString == defaultRelayEndpoint)
         precondition(pairingEndpoint(URL(string: wan)!).absoluteString == wan)
         precondition(shouldPromoteRelay(nil, connectedEndpoint: defaultRelayEndpoint))
