@@ -157,6 +157,7 @@ struct Home: View {
             .padding(.horizontal, 21)
             .padding(.top, 12)
             .padding(.bottom, 12)
+            .environment(\.colorScheme, .dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(homeForegroundHidden ? 0 : 1)
             .scaleEffect(homeForegroundHidden ? 0.97 : 1)
@@ -187,6 +188,8 @@ struct Home: View {
                 Sky(active: homeActive,
                     live: desk.data.motion, speed: desk.data.speed)
                 SLTyndallLayer(field: tyndall, running: beamRunning)
+                    .opacity(homeForegroundHidden ? 0 : 1)
+                    .animation(reduce ? nil : .easeInOut(duration: 0.35), value: homeForegroundHidden)
             }
         }
         .environment(\.slTyndall, SLTyndallContext(field: tyndall, running: beamRunning))
@@ -333,15 +336,6 @@ struct Home: View {
     private var canvas: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let brandFrame = CGRect(
-                x: 0,
-                y: max(0, size.height - 64),
-                width: min(size.width, 240),
-                height: min(size.height, 64)
-            )
-            let brandOccluded = size.height < 80 || visiblePins.contains { pin in
-                pin.frame(in: size).intersects(brandFrame)
-            }
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -366,13 +360,6 @@ struct Home: View {
                     if let item = desk.data.tool(pin.id) {
                         pinView(item, pin: pin, in: size)
                     }
-                }
-            }
-            .background(alignment: .bottomLeading) {
-                if !editing && !brandOccluded {
-                    SLHorizonBrandView(active: homeActive && page == nil, maxWidth: brandFrame.width)
-                        .padding(.bottom, 8)
-                        .allowsHitTesting(false)
                 }
             }
             .id(active.id).transition(.opacity)
@@ -447,21 +434,8 @@ struct Home: View {
         .zIndex(editing && draggingPinID == pin.id ? 1 : 0)
     }
 
-    private var primaryActionGradient: LinearGradient {
-        let colors: [Color] = scheme == .dark
-            ? [Color(red: 0.965, green: 0.961, blue: 0.941), Color(red: 0.906, green: 0.898, blue: 0.875)]
-            : [Color(red: 0.102, green: 0.114, blue: 0.125), Color(red: 0.051, green: 0.059, blue: 0.067)]
-        return LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
-    }
-
-    private var primaryActionInk: Color {
-        scheme == .dark
-            ? Color(red: 0.075, green: 0.082, blue: 0.094)
-            : Color(red: 0.980, green: 0.976, blue: 0.965)
-    }
-
     private var footer: some View {
-        SLGlassGroup(spacing: 12) {
+        Group {
             VStack(spacing: 10) {
                 if editing {
                     Text("拖动摆放，右下角切换大小")
@@ -481,24 +455,12 @@ struct Home: View {
                             Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
                         }
                         .font(.headline).frame(maxWidth: .infinity).frame(height: 54)
-                        .foregroundStyle(primaryActionInk)
-                        .background(primaryActionGradient, in: Capsule())
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: .white.opacity(0.14), location: 0.0),
-                                            .init(color: .clear, location: 0.32)
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    ),
-                                    lineWidth: 0.5
-                                )
-                        }
-                        .shadow(color: .black.opacity(scheme == .dark ? 0.24 : 0.14), radius: 14, y: 5)
-                    }.buttonStyle(SoftPress()).accessibilityIdentifier("main-action")
+                        .foregroundStyle(.primary)
+                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                        .contentShape(Capsule())
+                        .slGlass(in: Capsule(), style: .clear, interactive: true)
+                        .slLightCatch("main-action", in: Capsule())
+                    }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("main-action")
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)

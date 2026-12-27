@@ -11,9 +11,9 @@ final class SLTyndallField {
     }
 
     private(set) var canvas: CGSize = .zero
-    private var sunX = 0.22
+    private var sunX = 0.5
     private var sunVelocity = 0.0
-    private var angle = Double.pi * 0.42
+    private var angle = Double.pi / 2
     private var angularVelocity = 0.0
     private var userPoint: CGPoint?
     private var userUntil: TimeInterval = 0
@@ -24,9 +24,10 @@ final class SLTyndallField {
     private var anchors: [String: CGRect] = [:]
     private(set) var flash = 0.0
 
-    var sun: CGPoint { CGPoint(x: CGFloat(sunX) * canvas.width, y: -0.08 * canvas.height) }
+    /// The sun sits behind the cloud gap just below the top bar, so the glass there catches its glow.
+    var sun: CGPoint { CGPoint(x: CGFloat(sunX) * canvas.width, y: 0.24 * canvas.height) }
     var direction: CGVector { CGVector(dx: cos(angle), dy: sin(angle)) }
-    var width: Double { 0.11 + 0.012 * sin(clock * 0.47) + min(0.03, abs(angularVelocity) * 0.02) }
+    var width: Double { 0.3 + 0.03 * sin(clock * 0.41) + min(0.08, abs(angularVelocity) * 0.04) }
 
     func resize(_ size: CGSize) { canvas = size }
     func register(_ id: String, frame: CGRect) { anchors[id] = frame }
@@ -58,7 +59,7 @@ final class SLTyndallField {
                              y: cruisePoint.y + 0.02 * canvas.height * CGFloat(sin(time * 0.53)))
         }
 
-        let desiredSun = min(0.94, max(0.06, 0.22 + (Double(target.x / canvas.width) - 0.5) * 0.3))
+        let desiredSun = min(0.88, max(0.12, 0.5 + (Double(target.x / canvas.width) - 0.5) * 0.55))
         sunVelocity += ((desiredSun - sunX) * 3.2 - sunVelocity * 3.4) * dt
         sunX += sunVelocity * dt
 
@@ -80,17 +81,18 @@ final class SLTyndallField {
         let cosine = min(1, max(-1, (dx * dir.dx + dy * dir.dy) / length))
         let spread = Double(acos(cosine)) / width
         let cross = Double(dx * dir.dy - dy * dir.dx)
-        return Light(amount: min(1, exp(-spread * spread) * (1 + 0.35 * flash)),
+        let glow = exp(-Double(length) / max(0.32 * Double(canvas.height), 1)) * 0.75
+        return Light(amount: min(1, max(exp(-spread * spread), glow) * (1 + 0.35 * flash)),
                      toSun: CGVector(dx: -dx / length, dy: -dy / length),
                      offset: min(1.5, max(-1.5, -cross / max(Double(frame.width) / 2, 1))))
     }
 
     private func pickCruise(_ time: TimeInterval) {
-        if !anchors.isEmpty, Double.random(in: 0...1) < 0.4, let frame = anchors.values.randomElement() {
+        if !anchors.isEmpty, Double.random(in: 0...1) < 0.3, let frame = anchors.values.randomElement() {
             cruisePoint = CGPoint(x: frame.midX, y: frame.midY)
         } else {
-            cruisePoint = CGPoint(x: canvas.width * CGFloat.random(in: 0.15...0.85),
-                                  y: canvas.height * CGFloat.random(in: 0.25...0.75))
+            cruisePoint = CGPoint(x: canvas.width * CGFloat.random(in: 0.12...0.88),
+                                  y: canvas.height * CGFloat.random(in: 0.5...0.9))
         }
         nextCruise = time + Double.random(in: 3.2...5.0)
     }
@@ -112,7 +114,7 @@ extension EnvironmentValues {
     }
 }
 
-/// Volumetric beam drawn between the cloud film and the home foreground.
+/// Cloud-gap sun, dusk grade and crepuscular shafts drawn between the cloud film and the home foreground.
 struct SLTyndallLayer: View {
     @Environment(\.colorScheme) private var scheme
     let field: SLTyndallField
@@ -120,7 +122,7 @@ struct SLTyndallLayer: View {
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.animation(minimumInterval: nil, paused: !running)) { context in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !running)) { context in
                 let time = context.date.timeIntervalSinceReferenceDate
                 let _ = field.resize(geo.size)
                 let _ = field.step(time)
@@ -134,7 +136,8 @@ struct SLTyndallLayer: View {
 
     private func beam(time: TimeInterval, size: CGSize) -> some View {
         let dark = scheme == .dark
-        let tint = dark ? Color(red: 0.86, green: 0.91, blue: 1.0) : Color(red: 1.0, green: 0.87, blue: 0.64)
+        let warm = dark ? Color(red: 1.0, green: 0.84, blue: 0.62) : Color(red: 1.0, green: 0.74, blue: 0.40)
+        let shade = dark ? Color(red: 0.02, green: 0.025, blue: 0.04) : Color(red: 0.12, green: 0.13, blue: 0.17)
         let sun = field.sun
         let dir = field.direction
         return Rectangle()
@@ -145,9 +148,11 @@ struct SLTyndallLayer: View {
                 .float2(sun.x, sun.y),
                 .float2(dir.dx, dir.dy),
                 .float(field.width),
-                .float((dark ? 0.95 : 0.8) * (1 + 0.35 * field.flash)),
-                .color(tint),
-                .float(dark ? 1.6 : 0.9)
+                .float((dark ? 1.0 : 0.9) * (1 + 0.35 * field.flash)),
+                .color(warm),
+                .color(shade),
+                .float(dark ? 1.6 : 1.2),
+                .float(dark ? 0.6 : 1.0)
             ))
     }
 }
@@ -157,7 +162,6 @@ struct SLTyndallLayer: View {
 /// Everything scales with the light amount, so an unlit control is pure native glass.
 private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     @Environment(\.slTyndall) private var tyndall
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let id: String
     let shape: S
@@ -171,7 +175,7 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
             }
             .overlay {
                 if let tyndall, !reduceTransparency {
-                    TimelineView(.animation(minimumInterval: nil, paused: !tyndall.running)) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !tyndall.running)) { context in
                         let _ = tyndall.field.step(context.date.timeIntervalSinceReferenceDate)
                         glint(tyndall.field.light(on: frame))
                     }
@@ -185,7 +189,7 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     private func glint(_ light: SLTyndallField.Light) -> some View {
         let amount = light.amount
         if amount > 0.01 {
-            let lit = scheme == .dark ? Color(red: 0.92, green: 0.95, blue: 1.0) : Color(red: 1.0, green: 0.9, blue: 0.7)
+            let lit = Color(red: 1.0, green: 0.9, blue: 0.72)
             let start = UnitPoint(x: 0.5 + light.toSun.dx * 0.5, y: 0.5 + light.toSun.dy * 0.5)
             let end = UnitPoint(x: 0.5 - light.toSun.dx * 0.5, y: 0.5 - light.toSun.dy * 0.5)
             let entry = UnitPoint(x: 0.5 + light.offset * 0.5, y: 0.5 + light.toSun.dy * 0.35)
