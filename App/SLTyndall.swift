@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Shared light field for the home Tyndall beam. Deliberately not observable: every consumer
 /// reads it inside its own TimelineView, so the moving beam never invalidates the home layout.
@@ -22,10 +23,7 @@ final class SLTyndallField {
     private var shortcutX: CGFloat = 0.5
     private(set) var flash = 0.0
 
-    var sun: CGPoint {
-        let x = 0.54 + 0.29 * tanh(7 * (0.5 - focus.x / max(1, canvas.width)))
-        return CGPoint(x: canvas.width * x, y: min(canvas.height * 0.29, focus.y - canvas.height * 0.26))
-    }
+    var sun: CGPoint { CGPoint(x: canvas.width * 0.68, y: canvas.height * 0.045) }
 
     func resize(_ size: CGSize) {
         if canvas == .zero { focus = CGPoint(x: size.width * 0.33, y: size.height * 0.65) }
@@ -79,8 +77,15 @@ final class SLTyndallField {
             aim.x = frame.minX + shortcutX * frame.width
         }
         let blend: CGFloat = 1 - exp(-dt * (manual ? 13 : 2.65))
-        focus.x += (aim.x - focus.x) * blend
-        focus.y += (aim.y - focus.y) * blend
+        // Sweep about the fixed cloud opening, changing throw and angle independently.
+        let origin = sun
+        let dx = focus.x - origin.x, dy = focus.y - origin.y
+        let ax = aim.x - origin.x, ay = aim.y - origin.y
+        let angle = atan2(dx, dy)
+        let turn = atan2(ax, ay) - angle
+        let bearing = angle + atan2(sin(turn), cos(turn)) * blend
+        let distance = hypot(dx, dy) * (1 - blend) + hypot(ax, ay) * blend
+        focus = CGPoint(x: origin.x + sin(bearing) * distance, y: origin.y + cos(bearing) * distance)
         flash *= exp(-dt * 2.2)
     }
 
@@ -118,6 +123,7 @@ final class SLTyndallField {
     static func checkLight() {
         let field = SLTyndallField()
         field.resize(CGSize(width: 393, height: 852))
+        let origin = field.sun
         let word = CGRect(x: 24, y: 590, width: 52, height: 32)
         let next = word.offsetBy(dx: 60, dy: 0)
         let button = CGRect(x: 21, y: 752, width: 285, height: 54)
@@ -137,6 +143,7 @@ final class SLTyndallField {
         field.steer(to: CGPoint(x: 360, y: 90))
         for tick in 211...270 { field.step(Double(tick) / 60) }
         precondition(field.light(on: shortcuts, glass: true).offset > 0.6)
+        precondition(field.sun == origin)
     }
     #endif
 }
@@ -237,6 +244,20 @@ struct SLMeadowAction: ViewModifier {
             .onDisappear { tyndall?.field.register("main-action", frame: nil) }
     }
 
+    // Each row has the same silhouette under sky light and under the spotlight.
+    // Use a real RGBA source even when an effect is skipped by the compositor.
+    static let foliage: [(shade: Image, sun: Image)] = {
+        guard let path = Bundle.main.path(forResource: "Meadow", ofType: "png"),
+              let atlas = UIImage(contentsOfFile: path)?.cgImage else { return [] }
+        let w = CGFloat(atlas.width / 2), h = CGFloat(atlas.height / 3)
+        return (0..<3).compactMap { row in
+            let rect = CGRect(x: 0, y: CGFloat(row) * h, width: w, height: h)
+            guard let shade = atlas.cropping(to: rect),
+                  let sun = atlas.cropping(to: rect.offsetBy(dx: w, dy: 0)) else { return nil }
+            return (Image(decorative: shade, scale: 1), Image(decorative: sun, scale: 1))
+        }
+    }()
+
     private func meadow(time: TimeInterval, x: CGFloat, amount: CGFloat) -> some View {
         let entry = UnitPoint(x: x / frame.width, y: 0)
         let gold = Color(red: 1, green: 0.89, blue: 0.59)
@@ -250,16 +271,29 @@ struct SLMeadowAction: ViewModifier {
                     .shadow(color: gold, radius: 5)
                     .opacity(amount)
             }
-            Rectangle()
-                .fill(.black)
-                .frame(height: 40)
-                .colorEffect(ShaderLibrary.slMeadow(
-                    .float2(frame.width, 40), .image(Image("Meadow.png")),
-                    .float(time.truncatingRemainder(dividingBy: 72) / 72),
-                    .float(x), .float(amount)
-                ))
-                .offset(y: -30)
-                .shadow(color: .black.opacity(0.46), radius: 1.2, y: 1.4)
+            ZStack {
+                ForEach(Self.foliage.indices, id: \.self) { layer in
+                    let pair = Self.foliage[layer]
+                    pair.shade.resizable()
+                        .overlay {
+                            if amount > 0 {
+                                pair.sun.resizable()
+                                    .mask(RadialGradient(colors: [.white, .white.opacity(0.54), .clear],
+                                                         center: UnitPoint(x: entry.x, y: 0.36),
+                                                         startRadius: 4, endRadius: 92))
+                                    .opacity(amount * 0.76)
+                            }
+                        }
+                        .frame(width: frame.width, height: 40)
+                        .distortionEffect(ShaderLibrary.slMeadow(
+                            .float2(frame.width, 40),
+                            .float(time.truncatingRemainder(dividingBy: 72) / 72),
+                            .float(x), .float(amount), .float(Float(layer))
+                        ), maxSampleOffset: CGSize(width: 7, height: 17), isEnabled: tyndall?.running == true)
+                }
+            }
+            .offset(y: -27)
+            .shadow(color: .black.opacity(0.36), radius: 1.2, y: 1.4)
         }
         .frame(width: frame.width, height: frame.height, alignment: .top)
     }

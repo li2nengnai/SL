@@ -42,14 +42,21 @@ struct SLGlassTopBar: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                Text("SkyLine")
-                    .font(.custom("Palatino-Roman", fixedSize: 36))
-                    .tracking(-0.35)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(darkSky ? Color(red: 0.94, green: 0.93, blue: 0.90) : skyInk)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.leading, 6)
+                HStack(alignment: .firstTextBaseline, spacing: 0.5) {
+                    Text("Sky")
+                        .font(.custom("Palatino-Italic", fixedSize: 38))
+                        .tracking(-1.1)
+                    Text("Line")
+                        .font(.custom("Palatino-Roman", fixedSize: 34))
+                        .tracking(-0.7)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(darkSky ? Color(red: 0.94, green: 0.93, blue: 0.90) : skyInk)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("SkyLine")
+                .accessibilityAddTraits(.isHeader)
+                .padding(.leading, 6)
 
                 Spacer(minLength: 0)
 

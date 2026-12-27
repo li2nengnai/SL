@@ -78,7 +78,9 @@ float noise2(float2 p) {
         // Scatter past the anchor along the incident direction, with a longer, ragged lee side.
         float tail = beyond / (beyond < 0.0 ? 99.0 : 68.0);
         float wake = lateral / (65.0 + 24.0 * max(0.0, tail)) + 0.35 * tail + 0.45 * shear;
-        spill = exp(-tail * tail - wake * wake) * (0.48 + 1.15 * cloud);
+        float fog = exp(-tail * tail - wake * wake);
+        spill = fog * (0.48 + 1.15 * cloud) + 0.52 * fog * fog * fog;
+        penumbra += 0.58 * fog * (1.0 - fog) * (1.0 + shear);
     }
     float2 haze = float2(lateral / 93.0, (forward + 23.0) / 78.0);
     float core = mix(0.58 * exp(-length(d) / 37.0), 0.26 * exp(-dot(haze, haze)),
@@ -121,13 +123,11 @@ float noise2(float2 p) {
     return half4(rgb, half(alpha));
 }
 
-// The atlas pairs shade and backlight for each depth, from grasses to flowers to moss.
-// A complete cycle is 72 seconds. Integer harmonics keep the wind continuous at the wrap.
-[[ stitchable ]] half4 slMeadow(float2 position, half4 color, float2 size,
-                                 texture2d<half> atlas, float cycle, float spotX, float amount) {
-    constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-    float u = position.x / size.x;
-    float height = size.y - 7.0 - position.y;
+// SwiftUI draws each transparent PNG layer. Only displace its texels, never synthesize alpha.
+[[ stitchable ]] float2 slMeadow(float2 position, float2 size, float cycle,
+                                  float spotX, float amount, float layer) {
+    float u = position.x / max(size.x, 1.0);
+    float height = size.y * 0.75 - position.y;
     float distance = (position.x - spotX) / 60.0;
     float light = amount * exp(-distance * distance);
     float phase = cycle * 6.2831853;
@@ -135,30 +135,14 @@ float noise2(float2 p) {
     float buds = 0.5 + 0.5 * sin(phase * 9.0 - u * 26.0 + 0.82 * sin(phase * 2.0 + u * 11.0));
     float wind = sin(phase * 17.0 - u * 10.0) + 0.36 * sin(phase * 31.0 - u * 23.0);
     float tip = smoothstep(0.0, 24.0, height);
-    half4 plant = half4(0.0h);
-    for (int i = 0; i < 3; ++i) {
-        float layer = float(i);
-        float crest = 0.5 - 0.37 * cos(tide - layer * 0.29);
-        float delta = (u - crest) / (0.255 + 0.03 * layer);
-        float growth = mix(0.14 + 0.27 * buds * buds, 1.0, exp(-delta * delta));
-        float rustle = sin(phase * 39.0 - u * 54.0 + layer * 2.2);
-        float gust = wind + (0.38 + 0.19 * light) * rustle;
-
-        // New shoots emerge from behind the moss. Only the unfurled tips catch the wind.
-        float reach = i == 0 ? 17.0 : (i == 1 ? 13.5 : 1.6);
-        float lift = (growth - 1.0) * reach + light * (0.73 - 0.5 * growth) * reach;
-        float sway = (1.0 + 0.54 * light) * (2.05 - 0.38 * layer) * gust;
-        float x = u - tip * sway / size.x;
-        float rise = lift * smoothstep(0.0, 7.0, height) + tip * (0.49 * rustle - 0.24 * gust * gust);
-        float y = 0.75 - (height - rise) / 40.0;
-        if (x <= 0.004 || x >= 0.996 || y <= 0.004 || y >= 0.996) continue;
-        float2 uv = float2(x * 0.5, (y + layer) / 3.0);
-        half4 leaf = atlas.sample(linearSampler, uv);
-        if (light > 0.001) {
-            half4 sunlit = atlas.sample(linearSampler, uv + float2(0.5, 0.0));
-            leaf = mix(leaf, sunlit, half(light * (0.46 + 0.38 * tip)));
-        }
-        plant = leaf + plant * (1.0h - leaf.a);
-    }
-    return plant;
+    float crest = 0.5 - 0.37 * cos(tide - layer * 0.29);
+    float delta = (u - crest) / (0.265 + 0.03 * layer);
+    float growth = mix(0.17 + 0.29 * buds * buds, 1.0, exp(-delta * delta));
+    float rustle = sin(phase * 39.0 - u * 54.0 + layer * 2.2);
+    float gust = wind + (0.38 + 0.19 * light) * rustle;
+    float reach = layer < 0.5 ? 17.0 : (layer < 1.5 ? 13.5 : 1.6);
+    float lift = (growth - 1.0) * reach + light * (0.73 - 0.5 * growth) * reach;
+    float sway = (1.0 + 0.54 * light) * (2.05 - 0.38 * layer) * gust;
+    float rise = lift * smoothstep(0.0, 7.0, height) + tip * (0.49 * rustle - 0.24 * gust * gust);
+    return position + float2(-tip * sway, rise);
 }

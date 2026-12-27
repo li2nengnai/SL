@@ -249,6 +249,7 @@ struct Home: View {
             let env = ProcessInfo.processInfo.environment
             if env["SL_VALIDATE"] == "yes" {
                 SLTyndallField.checkLight()
+                precondition(SLMeadowAction.foliage.count == 3, "Missing RGBA meadow layers")
                 try! learning.checkOfflineStudy()
             }
             if let sheet = env["SL_CHECK_SHEET"] {
