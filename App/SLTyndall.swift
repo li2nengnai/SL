@@ -11,9 +11,15 @@ final class SLTyndallField {
     }
 
     private(set) var canvas: CGSize = .zero
-    private var sunX = 0.5
+    private static let shafts: [(slope: Double, radius: Double, gain: Double)] = [
+        (-1.02, 0.22, 0.68), (-0.66, 0.21, 0.83), (-0.35, 0.19, 0.69),
+        (0, 0.25, 1.00), (0.31, 0.17, 0.72), (0.61, 0.23, 0.87), (1.01, 0.26, 0.55)
+    ]
+    static let profile = shafts.flatMap { [Float($0.slope), Float($0.radius), Float($0.gain)] }
+
+    private var sunX = 0.66
     private var sunVelocity = 0.0
-    private var angle = Double.pi / 2
+    private var angle = 1.85
     private var angularVelocity = 0.0
     private var userPoint: CGPoint?
     private var userUntil: TimeInterval = 0
@@ -25,12 +31,12 @@ final class SLTyndallField {
     private(set) var flash = 0.0
 
     /// The sun sits behind the cloud gap just below the top bar, so the glass there catches its glow.
-    var sun: CGPoint { CGPoint(x: CGFloat(sunX) * canvas.width, y: 0.24 * canvas.height) }
+    var sun: CGPoint { CGPoint(x: CGFloat(sunX) * canvas.width, y: 0.275 * canvas.height) }
     var direction: CGVector { CGVector(dx: cos(angle), dy: sin(angle)) }
-    var width: Double { 0.3 + 0.03 * sin(clock * 0.41) + min(0.08, abs(angularVelocity) * 0.04) }
+    var width: Double { 0.38 + 0.024 * sin(clock * 0.41) }
 
     func resize(_ size: CGSize) { canvas = size }
-    func register(_ id: String, frame: CGRect) { anchors[id] = frame }
+    func register(_ id: String, frame: CGRect?) { anchors[id] = frame }
 
     func steer(to point: CGPoint) {
         if userPoint == nil || userUntil != .infinity { flash = 1 }
@@ -39,6 +45,11 @@ final class SLTyndallField {
     }
 
     func release() { userUntil = clock + 3.5 }
+
+    func attract(to point: CGPoint) {
+        steer(to: point)
+        release()
+    }
 
     /// Advances the spring once per frame; extra calls with the same timestamp are ignored.
     func step(_ time: TimeInterval) {
@@ -59,40 +70,88 @@ final class SLTyndallField {
                              y: cruisePoint.y + 0.02 * canvas.height * CGFloat(sin(time * 0.53)))
         }
 
-        let desiredSun = min(0.88, max(0.12, 0.5 + (Double(target.x / canvas.width) - 0.5) * 0.55))
+        let x = Double(target.x / canvas.width)
+        let desiredSun = target.y < sun.y ? min(0.84, max(0.16, x)) : 0.71 - 0.24 * x
         sunVelocity += ((desiredSun - sunX) * 3.2 - sunVelocity * 3.4) * dt
         sunX += sunVelocity * dt
 
         let s = sun
-        var diff = Double(atan2(target.y - s.y, target.x - s.x)) - angle
+        // Steering over the header moves the opening, without turning the shafts upside down.
+        let drop = max(target.y - s.y, canvas.height * 0.24)
+        var diff = Double(atan2(drop, target.x - s.x)) - angle
         diff = atan2(sin(diff), cos(diff))
-        angularVelocity += (diff * 7 - angularVelocity * 4) * dt
+        angularVelocity += (diff * 20 - angularVelocity * 8) * dt
         angle += angularVelocity * dt
         flash *= exp(-dt * 2.2)
     }
 
-    func light(on frame: CGRect) -> Light {
-        guard frame.width > 0, canvas.width > 0 else { return Light(amount: 0, toSun: CGVector(dx: 0, dy: -1), offset: 0) }
-        let s = sun
-        let dir = direction
-        let dx = frame.midX - s.x
-        let dy = frame.midY - s.y
+    func light(on frame: CGRect, glass: Bool = false) -> Light {
+        let unlit = Light(amount: 0, toSun: CGVector(dx: 0, dy: -1), offset: 0)
+        guard frame.width > 0, canvas.width > 0 else { return unlit }
+        let dx = Double(frame.midX - sun.x)
+        let dy = Double(frame.midY - sun.y)
         let length = max(hypot(dx, dy), 1)
-        let cosine = min(1, max(-1, (dx * dir.dx + dy * dir.dy) / length))
-        let spread = Double(acos(cosine)) / width
-        let cross = Double(dx * dir.dy - dy * dir.dx)
-        let glow = exp(-Double(length) / max(0.32 * Double(canvas.height), 1)) * 0.75
-        return Light(amount: min(1, max(exp(-spread * spread), glow) * (1 + 0.35 * flash)),
-                     toSun: CGVector(dx: -dx / length, dy: -dy / length),
-                     offset: min(1.5, max(-1.5, -cross / max(Double(frame.width) / 2, 1))))
+        let toSun = CGVector(dx: -dx / length, dy: -dy / length)
+        let reach = glass ? Double(frame.width) * 0.5 : 0
+        let vx = cos(angle), vy = sin(angle)
+        if dy < 0 {
+            // Above the opening, follow the reflection of the moving source.
+            let shift = dy * vx / max(vy, 0.45) - dx
+            let distance = abs(shift) / (reach + 0.27 * Double(canvas.width))
+            return Light(amount: pow(max(0, 1 - distance * distance), 2),
+                         toSun: toSun, offset: tanh(shift / max(reach, 1)))
+        }
+
+        let forward = dx * vx + dy * vy
+        guard forward > 0 else { return unlit }
+        let across = dx * vy - dy * vx
+        let spread = max(forward * width, 0.008 * Double(canvas.height))
+        var peak = 0.0
+        var moment = 0.0
+        var energy = 0.0
+        for ray in Self.shafts {
+            let delta = ray.slope * spread - across
+            let slope = vy - ray.slope * width * vx
+            let radius = ray.radius * spread + reach * abs(slope)
+            let u = min(1, abs(delta) / radius)
+            let power = ray.gain * (1 - u * u * (3 - 2 * u))
+            peak = max(peak, power)
+            if glass {
+                let weight = power * power * ray.gain
+                energy += weight
+                moment += weight * delta / max(slope, 0.2)
+            }
+        }
+        return Light(amount: min(1, peak * (1 + 0.28 * flash)), toSun: toSun,
+                     offset: tanh(moment / max(energy * reach, 0.01)))
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    static func checkLight() {
+        let field = SLTyndallField()
+        field.resize(CGSize(width: 393, height: 852))
+        var crossings = 0
+        var inside = false
+        for x in 0..<393 {
+            let point = CGRect(x: CGFloat(x), y: 384, width: 1, height: 1)
+            let lit = field.light(on: point).amount > 0.46
+            if lit && !inside { crossings += 1 }
+            inside = lit
+        }
+        precondition(crossings == shafts.count)
+        let word = CGRect(x: 24, y: 590, width: 52, height: 32)
+        field.attract(to: CGPoint(x: word.midX, y: word.midY))
+        for tick in 1...150 { field.step(Double(tick) / 60) }
+        precondition(field.light(on: word).amount > 0.9)
+    }
+    #endif
 
     private func pickCruise(_ time: TimeInterval) {
         if !anchors.isEmpty, Double.random(in: 0...1) < 0.3, let frame = anchors.values.randomElement() {
             cruisePoint = CGPoint(x: frame.midX, y: frame.midY)
         } else {
             cruisePoint = CGPoint(x: canvas.width * CGFloat.random(in: 0.12...0.88),
-                                  y: canvas.height * CGFloat.random(in: 0.5...0.9))
+                                  y: canvas.height * CGFloat.random(in: 0.62...0.9))
         }
         nextCruise = time + Double.random(in: 3.2...5.0)
     }
@@ -136,7 +195,7 @@ struct SLTyndallLayer: View {
 
     private func beam(time: TimeInterval, size: CGSize) -> some View {
         let dark = scheme == .dark
-        let warm = dark ? Color(red: 1.0, green: 0.95, blue: 0.86) : Color(red: 1.0, green: 0.94, blue: 0.82)
+        let warm = Color(red: 1.0, green: 0.975, blue: 0.91)
         let shade = dark ? Color(red: 0.01, green: 0.016, blue: 0.02) : Color(red: 0.08, green: 0.11, blue: 0.13)
         let sun = field.sun
         let dir = field.direction
@@ -148,11 +207,12 @@ struct SLTyndallLayer: View {
                 .float2(sun.x, sun.y),
                 .float2(dir.dx, dir.dy),
                 .float(field.width),
-                .float((dark ? 1.0 : 0.85) * (1 + 0.35 * field.flash)),
+                .floatArray(SLTyndallField.profile),
+                .float((dark ? 0.93 : 1.08) * (1 + 0.18 * field.flash)),
                 .color(warm),
                 .color(shade),
-                .float(dark ? 1.0 : 0.8),
-                .float(dark ? 0.5 : 0.9)
+                .float(dark ? 1.2 : 1.65),
+                .float(dark ? 0.45 : 1.0)
             ))
     }
 }
@@ -168,46 +228,47 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     @State private var frame: CGRect = .zero
 
     func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
-                frame = value
-                tyndall?.field.register(id, frame: value)
-            }
-            .overlay {
-                if let tyndall, !reduceTransparency {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !tyndall.running)) { context in
-                        let _ = tyndall.field.step(context.date.timeIntervalSinceReferenceDate)
-                        glint(tyndall.field.light(on: frame))
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: tyndall?.running != true || reduceTransparency)) { tick in
+            let _ = tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate)
+            let light = reduceTransparency || tyndall?.running != true ? nil : tyndall?.field.light(on: frame, glass: true)
+            let amount = light?.amount ?? 0
+            content
+                .shadow(color: silver.opacity(0.68 * amount), radius: 3.5)
+                .slGlass(in: shape, style: .clear, interactive: true)
+                .overlay {
+                    if let light, amount > 0.01 {
+                        glint(light).allowsHitTesting(false).accessibilityHidden(true)
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 }
-            }
+                .scaleEffect(1 + 0.011 * amount)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
+            frame = value
+            tyndall?.field.register(id, frame: value)
+        }
+        .onDisappear { tyndall?.field.register(id, frame: nil) }
     }
 
-    @ViewBuilder
+    private let silver = Color(red: 1, green: 0.96, blue: 0.84)
+
     private func glint(_ light: SLTyndallField.Light) -> some View {
         let amount = light.amount
-        if amount > 0.01 {
-            let lit = Color(red: 1.0, green: 0.9, blue: 0.72)
-            let start = UnitPoint(x: 0.5 + light.toSun.dx * 0.5, y: 0.5 + light.toSun.dy * 0.5)
-            let end = UnitPoint(x: 0.5 - light.toSun.dx * 0.5, y: 0.5 - light.toSun.dy * 0.5)
-            let entry = UnitPoint(x: 0.5 + light.offset * 0.5, y: 0.5 + light.toSun.dy * 0.35)
-            ZStack {
-                shape.fill(RadialGradient(colors: [lit.opacity(0.14 * amount), lit.opacity(0)],
-                                          center: entry, startRadius: 0, endRadius: 46))
-                shape.fill(RadialGradient(colors: [lit.opacity(0.1 * amount), lit.opacity(0)],
-                                          center: end, startRadius: 0, endRadius: 22))
-                shape.strokeBorder(
-                    LinearGradient(stops: [
-                        .init(color: .white.opacity(0.7 * amount), location: 0),
-                        .init(color: lit.opacity(0.18 * amount), location: 0.35),
-                        .init(color: .clear, location: 0.6),
-                        .init(color: lit.opacity(0.4 * amount), location: 1)
-                    ], startPoint: start, endPoint: end),
-                    lineWidth: 1
-                )
-            }
+        let x = 0.5 + 0.45 * light.offset
+        let edge = light.toSun.dy < 0 ? 0.0 : 1.0
+        let entry = UnitPoint(x: x, y: edge)
+        let exit = UnitPoint(x: x - light.toSun.dx * 0.19, y: 1 - edge)
+        let radius = min(76, max(30, frame.width * 0.32))
+        return ZStack {
+            shape.fill(RadialGradient(colors: [silver.opacity(0.31 * amount), .clear],
+                                      center: entry, startRadius: 0, endRadius: radius * 0.8))
+            shape.fill(RadialGradient(colors: [.white.opacity(0.54 * amount), silver.opacity(0.12 * amount), .clear],
+                                      center: exit, startRadius: 0, endRadius: 17))
+            shape.strokeBorder(RadialGradient(colors: [.white, silver.opacity(0.8), .clear],
+                                               center: entry, startRadius: 3, endRadius: radius), lineWidth: 1.35)
+                .opacity(amount)
+            shape.strokeBorder(RadialGradient(colors: [silver, .clear], center: exit,
+                                               startRadius: 1, endRadius: 26), lineWidth: 0.85)
+                .opacity(0.82 * amount)
         }
     }
 }

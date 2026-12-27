@@ -22,6 +22,7 @@ extension RemoteStage {
 
 struct SLGlassTopBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let darkSky: Bool
     let spaceName: String
     let stage: RemoteStage
     let onSpaceTap: () -> Void
@@ -34,12 +35,20 @@ struct SLGlassTopBar: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 19
 
-    private var ink: Color { reduceTransparency ? .white : .primary }
+    // The home controls inherit a forced dark appearance even over the daytime film.
+    private var skyInk: Color { darkSky ? .white : Color(red: 0.055, green: 0.115, blue: 0.16) }
+    private var ink: Color { reduceTransparency ? .white : skyInk }
 
     var body: some View {
         VStack(spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                SLSkyLineWordmark()
+                Text("SkyLine")
+                    .font(.custom("Baskerville-SemiBold", fixedSize: 35))
+                    .tracking(-0.55)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundStyle(skyInk)
+                    .accessibilityAddTraits(.isHeader)
                     .padding(.leading, 6)
 
                 Spacer(minLength: 0)
@@ -47,7 +56,6 @@ struct SLGlassTopBar: View {
                 HStack(spacing: 0) {
                     shortcut("SL 工作室", "sparkles", "quick-studio", onStudioTap)
                     shortcut("远程电脑", "desktopcomputer", "quick-remote", onRemoteTap)
-                        .foregroundStyle(stage.isConnected ? Color.accentColor : ink)
                         .accessibilityValue(stage.connectionLabel)
                     Capsule().fill(ink.opacity(0.18)).frame(width: 1, height: 17)
                         .accessibilityHidden(true)
@@ -59,7 +67,6 @@ struct SLGlassTopBar: View {
                 }
                 .padding(.horizontal, 4)
                 .fixedSize()
-                .slGlass(in: Capsule(), style: .clear, interactive: true)
                 .slLightCatch("top-shortcuts", in: Capsule())
             }
 
@@ -68,20 +75,17 @@ struct SLGlassTopBar: View {
                     HStack(spacing: 6) {
                         Image(systemName: "square.on.square")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ink.opacity(0.75))
                         Text(spaceName)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(ink.opacity(0.6))
                     }
                     .padding(.horizontal, 14)
                     .frame(height: 36)
-                    .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
+                    .foregroundStyle(ink)
                     .contentShape(Capsule())
                 }
-                .slGlass(in: Capsule(), style: .clear, interactive: true)
                 .slLightCatch("space-pill", in: Capsule())
                 .accessibilityIdentifier("spaces")
                 .accessibilityLabel("SkyLine · " + spaceName)
@@ -94,7 +98,7 @@ struct SLGlassTopBar: View {
                     HStack(spacing: 7) {
                         Image(systemName: "circle.fill")
                             .font(.system(size: 7))
-                            .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? .orange : ink.opacity(0.45))
+                            .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? .orange : ink.opacity(0.8))
                             .shadow(color: stage.isConnected ? .green.opacity(0.7) : .clear, radius: 4)
                             .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (stage.isConnecting || stage.isConnected))
                             .accessibilityLabel(stage.connectionLabel)
@@ -105,10 +109,9 @@ struct SLGlassTopBar: View {
                     }
                     .padding(.horizontal, 14)
                     .frame(height: 36)
-                    .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
+                    .foregroundStyle(ink)
                     .contentShape(Capsule())
                 }
-                .slGlass(in: Capsule(), style: .clear, interactive: true)
                 .slLightCatch("status-pill", in: Capsule())
                 .accessibilityIdentifier("home-status")
                 .accessibilityLabel("远程电脑")
@@ -128,10 +131,10 @@ struct SLGlassTopBar: View {
     private func shortcut(_ title: String, _ symbol: String, _ id: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .symbolRenderingMode(.hierarchical)
+                .symbolRenderingMode(.monochrome)
                 .font(.system(size: min(23, iconSize), weight: .medium))
                 .frame(width: 44, height: 48)
-                .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
+                .foregroundStyle(ink)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(title)
@@ -139,98 +142,87 @@ struct SLGlassTopBar: View {
     }
 }
 
-/// Floating SkyLine wordmark: full serif italic with depth, a cloud swash, and a sheen that tracks the beam.
-struct SLSkyLineWordmark: View {
-    @Environment(\.colorScheme) private var scheme
+struct SLCloudVerse: View {
     @Environment(\.slTyndall) private var tyndall
-    @State private var frame: CGRect = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let vocabulary = [
+        ["The", "Pale", "Soft", "Still", "Warm"],
+        ["light", "dawn", "mist", "rain", "dusk"],
+        ["drifts,", "lingers,", "settles,", "unfolds,", "returns,"],
+        ["while", "when", "as"],
+        ["you", "we", "birds", "stars"],
+        ["rest.", "dream.", "sleep.", "wake.", "wait."]
+    ]
 
-    private var dark: Bool { scheme == .dark }
-
-    private var face: some View {
-        Text("SkyLine")
-            .font(.system(size: 31, weight: .bold, design: .serif).italic())
-            .tracking(-0.2)
-            .lineLimit(1)
-            .fixedSize()
-    }
-
-    private var fill: LinearGradient {
-        LinearGradient(
-            colors: dark
-                ? [.white, Color(red: 0.80, green: 0.87, blue: 0.94)]
-                : [Color(red: 0.13, green: 0.21, blue: 0.26), Color(red: 0.27, green: 0.39, blue: 0.45)],
-            startPoint: .top, endPoint: .bottom
-        )
-    }
-
-    private var swashInk: Color {
-        dark ? .white : Color(red: 0.2, green: 0.31, blue: 0.36)
-    }
+    @State private var words = SLCloudVerse.vocabulary.map { $0[0] }
+    @State private var frames = Array(repeating: CGRect.zero, count: SLCloudVerse.vocabulary.count)
+    @State private var lastChange = Array(repeating: 0.0, count: SLCloudVerse.vocabulary.count)
+    @State private var warming: Int?
+    @State private var nextSweep = 0.0
 
     var body: some View {
-        face
-            .foregroundStyle(fill)
-            .shadow(color: dark ? .black.opacity(0.45) : .white.opacity(0.75), radius: 0, x: 0, y: 1.2)
-            .shadow(color: .black.opacity(dark ? 0.32 : 0.12), radius: 9, x: 0, y: 4)
-            .overlay {
-                if let tyndall {
-                    TimelineView(.animation(minimumInterval: nil, paused: !tyndall.running)) { context in
-                        let _ = tyndall.field.step(context.date.timeIntervalSinceReferenceDate)
-                        let light = tyndall.field.light(on: frame)
-                        LinearGradient(stops: [
-                            .init(color: .white.opacity(0), location: 0),
-                            .init(color: .white.opacity(0.95 * light.amount), location: 0.5),
-                            .init(color: .white.opacity(0), location: 1)
-                        ], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 64)
-                        .offset(x: CGFloat(light.offset) * frame.width / 2)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .mask { face }
-                    .allowsHitTesting(false)
-                }
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: tyndall?.running != true)) { tick in
+            let _ = tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 7) { word(0); word(1) }
+                    .font(.custom("Baskerville", fixedSize: 32))
+                word(2)
+                    .font(.custom("Baskerville-Italic", fixedSize: 38))
+                HStack(spacing: 6) { word(3); word(4); word(5) }
+                    .font(.custom("Baskerville", fixedSize: 27))
             }
-            .overlay(alignment: .bottom) {
-                SLSwash()
-                    .stroke(
-                        LinearGradient(stops: [
-                            .init(color: swashInk.opacity(0), location: 0),
-                            .init(color: swashInk.opacity(0.8), location: 0.35),
-                            .init(color: swashInk.opacity(0.25), location: 0.75),
-                            .init(color: swashInk.opacity(0), location: 1)
-                        ], startPoint: .leading, endPoint: .trailing),
-                        style: StrokeStyle(lineWidth: 1.1, lineCap: .round)
-                    )
-                    .frame(height: 9)
-                    .padding(.leading, 4)
-                    .padding(.trailing, -22)
-                    .offset(y: 8)
-                    .allowsHitTesting(false)
+            .lineLimit(1)
+            .minimumScaleFactor(0.78)
+            .buttonStyle(.plain)
+            .shadow(color: .black.opacity(0.46), radius: 2, y: 1)
+        }
+        .task(id: warming) {
+            guard let index = warming else { return }
+            try? await Task.sleep(for: .milliseconds(360))
+            guard !Task.isCancelled else { return }
+            let choices = Self.vocabulary[index].filter { $0 != words[index] }
+            guard let replacement = choices.randomElement() else { return }
+            withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 0.74)) {
+                words[index] = replacement
+                warming = nil
             }
-            .overlay(alignment: .topTrailing) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(swashInk.opacity(0.85))
-                    .offset(x: 11, y: 1)
-            }
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in frame = value }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("SkyLine")
-            .accessibilityAddTraits(.isHeader)
+        }
     }
-}
 
-private struct SLSwash: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.midY + rect.height * 0.25))
-        path.addCurve(
-            to: CGPoint(x: rect.maxX, y: rect.minY),
-            control1: CGPoint(x: rect.minX + rect.width * 0.35, y: rect.maxY + rect.height * 0.3),
-            control2: CGPoint(x: rect.minX + rect.width * 0.62, y: rect.minY - rect.height * 0.4)
-        )
-        return path
+    private func word(_ index: Int) -> some View {
+        let frame = frames[index]
+        let amount = tyndall?.field.light(on: frame).amount ?? 0
+        let glow = warming == index ? 1.0 : amount
+        return Button {
+            if let tyndall, tyndall.running {
+                tyndall.field.attract(to: CGPoint(x: frame.midX, y: frame.midY))
+            }
+            illuminate(index, tapped: true)
+        } label: {
+            ZStack(alignment: .leading) {
+                Text(words[index])
+                    .id(words[index])
+                    .transition(.blurReplace)
+            }
+            .foregroundStyle(Color.white.opacity(0.87 + 0.13 * glow))
+            .shadow(color: Color(red: 1, green: 0.92, blue: 0.68).opacity(0.85 * glow), radius: 6)
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("sky-word-\(index)")
+        .accessibilityHint("让光照向这个词并换词")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames[index] = $0 }
+        .onChange(of: amount > 0.46) { _, lit in
+            if lit && tyndall?.running == true { illuminate(index, tapped: false) }
+        }
+    }
+
+    private func illuminate(_ index: Int, tapped: Bool) {
+        let now = Date.timeIntervalSinceReferenceDate
+        guard tapped || (now >= nextSweep && now - lastChange[index] >= 8) else { return }
+        lastChange[index] = now
+        nextSweep = now + 1.5
+        withAnimation(.easeOut(duration: 0.18)) { warming = index }
     }
 }
 

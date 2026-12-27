@@ -248,6 +248,7 @@ struct Home: View {
             #if DEBUG && targetEnvironment(simulator)
             let env = ProcessInfo.processInfo.environment
             if env["SL_VALIDATE"] == "yes" {
+                SLTyndallField.checkLight()
                 try! learning.checkOfflineStudy()
             }
             if let sheet = env["SL_CHECK_SHEET"] {
@@ -309,6 +310,7 @@ struct Home: View {
                 }
             } else {
                 SLGlassTopBar(
+                    darkSky: scheme == .dark,
                     spaceName: active.name,
                     stage: remoteClient.stage,
                     onSpaceTap: { page = .spaces },
@@ -342,9 +344,10 @@ struct Home: View {
                 width: min(size.width, 240),
                 height: min(size.height, 64)
             )
-            let brandOccluded = size.height < 80 || visiblePins.contains { pin in
-                pin.frame(in: size).intersects(brandFrame)
-            }
+            let verseFrame = CGRect(x: 0, y: brandFrame.minY - 138, width: min(size.width, 248), height: 128)
+            let pinFrames = visiblePins.map { $0.frame(in: size) }
+            let brandOccluded = size.height < 80 || pinFrames.contains { $0.intersects(brandFrame) }
+            let verseOccluded = verseFrame.minY < 8 || pinFrames.contains { $0.intersects(verseFrame) }
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -369,6 +372,14 @@ struct Home: View {
                     if let item = desk.data.tool(pin.id) {
                         pinView(item, pin: pin, in: size)
                     }
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !editing && !verseOccluded {
+                    SLCloudVerse()
+                        .frame(width: verseFrame.width, height: verseFrame.height, alignment: .bottomLeading)
+                        .padding(.bottom, size.height - verseFrame.maxY)
+                        .transition(.opacity)
                 }
             }
             .background(alignment: .bottomLeading) {
@@ -475,14 +486,12 @@ struct Home: View {
                         .foregroundStyle(.primary)
                         .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
                         .contentShape(Capsule())
-                        .slGlass(in: Capsule(), style: .clear, interactive: true)
                         .slLightCatch("main-action", in: Capsule())
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("main-action")
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
                             .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
-                            .slGlass(in: Circle(), style: .clear, interactive: true)
                             .slLightCatch("library", in: Circle())
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                     .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
