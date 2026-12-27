@@ -41,7 +41,7 @@ struct RemoteVideoCanvas: View {
                 .frame(width: width, height: height)
                 .position(x: viewport.width / 2 + offset.width, y: viewport.height / 2 + offset.height)
 
-                RemoteCanvasGestures(trackpad: trackpad) { scale, anchor, delta in
+                RemoteCanvasGestures(trackpad: trackpad, zoom: zoom) { scale, anchor, delta in
                     let next = min(5, max(1, zoom * scale))
                     func axis(_ value: CGFloat, _ size: CGFloat, _ view: CGFloat, _ origin: CGFloat, _ pan: CGFloat) -> CGFloat {
                         let limit = max(0, (size * next / zoom - view) / 2)
@@ -54,17 +54,39 @@ struct RemoteVideoCanvas: View {
                 } move: { delta in
                     cursor.x = min(1, max(0, cursor.x + delta.x / padWidth))
                     cursor.y = min(1, max(0, cursor.y + delta.y / padHeight))
-                } tap: { location in
+                } pointerEvent: { action, location, wheel in
                     let x = location.x - (viewport.width - width) / 2 - offset.width
                     let y = location.y - (viewport.height - height) / 2 - offset.height
                     guard client.canPoint, x >= 0, x < width, y >= 0, y < height else {
-                        toggleControls()
+                        if action == "click" { toggleControls() }
                         return
                     }
                     let point = trackpad ? pointer : CGPoint(x: x, y: y)
-                    client.clickVideo(at: CGPoint(x: point.x / width, y: point.y / height))
+                    client.sendPointer(action, at: CGPoint(x: point.x / width, y: point.y / height), wheel: wheel)
                 }
                 .frame(width: viewport.width, height: viewport.height)
+                .onChange(of: viewport) { old, new in
+                    guard old.width > 0, old.height > 0 else { return }
+                    let ratio = fit / min(old.width / source.width, old.height / source.height)
+                    let dx = max(0, (width - new.width) / 2)
+                    let dy = max(0, (height - new.height) / 2)
+                    offset = CGSize(width: min(dx, max(-dx, offset.width * ratio)),
+                                    height: min(dy, max(-dy, offset.height * ratio)))
+                }
+                .overlay(alignment: .topTrailing) {
+                    if zoom > 1 {
+                        Button {
+                            zoom = 1
+                            offset = .zero
+                        } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .frame(width: 44, height: 44)
+                                .background(.black.opacity(0.7), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("还原画面大小")
+                    }
+                }
             } else {
                 ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -78,9 +100,10 @@ struct RemoteVideoCanvas: View {
 
 private struct RemoteCanvasGestures: UIViewRepresentable {
     let trackpad: Bool
+    let zoom: CGFloat
     let transform: (CGFloat, CGPoint, CGPoint) -> Void
     let move: (CGPoint) -> Void
-    let tap: (CGPoint) -> Void
+    let pointerEvent: (String, CGPoint, Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -93,7 +116,15 @@ private struct RemoteCanvasGestures: UIViewRepresentable {
         pan.delegate = target
         view.addGestureRecognizer(pinch)
         view.addGestureRecognizer(pan)
-        view.addGestureRecognizer(UITapGestureRecognizer(target: target, action: #selector(Coordinator.tap)))
+        let tap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.tap))
+        let zoomTap = UITapGestureRecognizer(target: target, action: #selector(Coordinator.toggleZoom))
+        zoomTap.numberOfTouchesRequired = 2
+        let press = UILongPressGestureRecognizer(target: target, action: #selector(Coordinator.rightClick))
+        press.minimumPressDuration = 0.45
+        tap.require(toFail: press)
+        view.addGestureRecognizer(press)
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(zoomTap)
         return view
     }
 
@@ -102,11 +133,12 @@ private struct RemoteCanvasGestures: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var input: RemoteCanvasGestures
         private var panning = false
+        private var scrollOrigin = CGPoint.zero
         init(_ input: RemoteCanvasGestures) { self.input = input }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            gestureRecognizer.view === other.view && !(other is UITapGestureRecognizer)
+            gestureRecognizer.view === other.view && (other is UIPanGestureRecognizer || other is UIPinchGestureRecognizer)
         }
 
         @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
@@ -116,17 +148,40 @@ private struct RemoteCanvasGestures: UIViewRepresentable {
         }
 
         @objc func pan(_ gesture: UIPanGestureRecognizer) {
-            if gesture.state == .began { panning = !input.trackpad }
-            if gesture.numberOfTouches > 1 { panning = true }
             guard gesture.state == .began || gesture.state == .changed else { return }
+            if gesture.state == .began {
+                panning = !input.trackpad && input.zoom > 1
+                scrollOrigin = gesture.location(in: gesture.view)
+            }
+            if gesture.numberOfTouches > 1 { panning = true }
             let delta = gesture.translation(in: gesture.view)
+            if panning {
+                input.transform(1, .zero, delta)
+            } else if input.trackpad {
+                input.move(delta)
+            } else {
+                // Keep the fractional wheel movement between callbacks.
+                let steps = Int(delta.y / 32)
+                guard steps != 0 else { return }
+                input.pointerEvent("scroll", scrollOrigin, steps * 120)
+                gesture.setTranslation(CGPoint(x: 0, y: delta.y - CGFloat(steps * 32)), in: gesture.view)
+                return
+            }
             gesture.setTranslation(.zero, in: gesture.view)
-            if panning { input.transform(1, .zero, delta) }
-            else { input.move(delta) }
         }
 
         @objc func tap(_ gesture: UITapGestureRecognizer) {
-            input.tap(gesture.location(in: gesture.view))
+            input.pointerEvent("click", gesture.location(in: gesture.view), 0)
+        }
+
+        @objc func rightClick(_ gesture: UILongPressGestureRecognizer) {
+            if gesture.state == .began {
+                input.pointerEvent("right_click", gesture.location(in: gesture.view), 0)
+            }
+        }
+
+        @objc func toggleZoom(_ gesture: UITapGestureRecognizer) {
+            input.transform(input.zoom > 1 ? 1 / input.zoom : 2, gesture.location(in: gesture.view), .zero)
         }
     }
 }
@@ -143,7 +198,8 @@ struct RemoteVideoBar: View {
         if client.isSilentReconnecting { return "重连中" }
         if client.isSelectingWindow { return "切换中" }
         if !client.isViewReady { return "同步中" }
-        return client.isInputReady && !client.lockedManualOnly ? "可控" : "只读"
+        if client.lockedSlot == "full_screen" && client.isInputReady { return "切窗可控" }
+        return client.canPoint ? "可控" : "只读"
     }
 
     private func tool(_ title: String, _ icon: String) -> some View {
@@ -163,6 +219,12 @@ struct RemoteVideoBar: View {
                 Text(status)
                 if client.videoFPS > 0 && !client.isSelectingWindow {
                     Text("\(client.videoFPS) FPS").monospacedDigit()
+                    if let rtt = client.rttMs {
+                        Text("\(rtt) ms").monospacedDigit()
+                            .foregroundStyle(rtt > 150 ? Color.orange : .white)
+                    }
+                    Image(systemName: client.activeRouteLabel == "直连" ? "bolt.fill" : "globe")
+                        .accessibilityLabel(client.activeRouteLabel)
                 }
                 Image(systemName: "chevron.down")
             }
@@ -186,6 +248,9 @@ struct RemoteVideoBar: View {
                     .disabled(!slot.online)
                 }
                 Button("刷新窗口", systemImage: "arrow.clockwise") { client.requestWindowList() }
+                Button("画面手势", systemImage: "hand.tap") {
+                    client.notifyUser("长按右键，双指轻点缩放。直点模式上下滑动滚屏，放大后拖动画面。")
+                }
             } label: {
                 tool("切窗", "rectangle.on.rectangle")
             }

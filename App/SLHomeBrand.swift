@@ -31,108 +31,97 @@ struct SLGlassTopBar: View {
     let onRecentTap: () -> Void
     let onEditDesktopTap: () -> Void
 
-    private var statusColor: Color {
-        if stage.isConnected { return .green }
-        if stage.isConnecting { return .orange }
-        return .secondary.opacity(0.6)
-    }
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 19
+
+    private var ink: Color { reduceTransparency ? .white : .primary }
 
     var body: some View {
+        SLGlassGroup(spacing: 4) {
+            HStack(spacing: 4) {
+                Button(action: onSpaceTap) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 9) {
+                            wordmark
+                            spaceLabel.font(.subheadline.weight(.semibold))
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(spacing: 0) {
+                            wordmark
+                            spaceLabel.font(.caption2.weight(.medium))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 48)
+                    .contentShape(Capsule())
+                }
+                .slGlass(in: Capsule(), style: .clear, interactive: true)
+                .accessibilityIdentifier("spaces")
+                .accessibilityLabel("SkyLine · " + spaceName)
+                .accessibilityValue(stage.connectionLabel)
+                .accessibilityHint("切换或新建空间")
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 0) {
+                    shortcut("SL 工作室", "sparkles", "quick-studio", onStudioTap)
+                    shortcut("远程电脑", "desktopcomputer", "quick-remote", onRemoteTap)
+                        .foregroundStyle(stage.isConnected ? Color.accentColor : ink)
+                        .accessibilityValue(stage.connectionLabel)
+                    Capsule().fill(ink.opacity(0.18)).frame(width: 1, height: 17)
+                        .accessibilityHidden(true)
+                    shortcut("空间设置", "gearshape", "options", onSettingsTap)
+                        .contextMenu {
+                            Button("最近打开", systemImage: "clock", action: onRecentTap)
+                            Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
+                        }
+                }
+                .padding(.horizontal, 4)
+                .fixedSize()
+                .slGlass(in: Capsule(), style: .clear, interactive: true)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(ink)
+        }
+    }
+
+    private var wordmark: some View {
+        let capital = Font.custom("Georgia-BoldItalic", fixedSize: 23)
+        return Text("\(Text("S").font(capital))ky\(Text("L").font(capital))ine")
+            .font(.system(size: 16, weight: .semibold, design: .rounded))
+            .tracking(-0.4)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private var spaceLabel: some View {
         HStack(spacing: 4) {
-            leftCapsule
-            Spacer(minLength: 0)
-            rightIconCluster
+            Image(systemName: "circle.fill")
+                .font(.system(size: 7))
+                .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? .orange : ink.opacity(0.45))
+                .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (stage.isConnecting || stage.isConnected))
+                .accessibilityLabel(stage.connectionLabel)
+                .accessibilityIdentifier("home-connection")
+            Text(spaceName)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(ink.opacity(0.65))
         }
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 
-    private var leftCapsule: some View {
-        Button(action: onSpaceTap) {
-            HStack(spacing: 6) {
-                let capital = Font.custom("Georgia-BoldItalic", fixedSize: 25)
-                Text("\(Text("S").font(capital))ky\(Text("L").font(capital))ine")
-                    .font(.system(size: 17, weight: .medium, design: .rounded))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.76)
-                    .layoutPriority(1)
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 7))
-                    .foregroundStyle(statusColor)
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (stage.isConnecting || stage.isConnected))
-                    .accessibilityLabel(stage.connectionLabel)
-                    .accessibilityIdentifier("home-connection")
-                HStack(spacing: 3) {
-                    Text(spaceName)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .font(.system(size: 14, weight: .semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 11)
-            .frame(height: 44)
-            .contentShape(Capsule())
+    private func shortcut(_ title: String, _ symbol: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: min(23, iconSize), weight: .medium))
+                .frame(width: 44, height: 48)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("spaces")
-        .accessibilityLabel("SkyLine · " + spaceName)
-        .accessibilityValue(stage.connectionLabel)
-        .accessibilityHint("切换或新建空间")
-        .slGlass(in: Capsule(), style: .clear, interactive: true)
-    }
-
-    @ViewBuilder
-    private var rightIconCluster: some View {
-        let studioBtn = Button(action: onStudioTap) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("SL 工作室")
-        .accessibilityIdentifier("quick-studio")
-
-        let remoteBtn = Button(action: onRemoteTap) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                if stage.isConnected {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 7, height: 7)
-                        .offset(x: -9, y: 9)
-                }
-            }
-            .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("远程电脑")
-        .accessibilityIdentifier("quick-remote")
-
-        let settingsBtn = Button(action: onSettingsTap) {
-            Image(systemName: "slider.horizontal.3")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("空间设置")
-        .accessibilityIdentifier("options")
-        .contextMenu {
-            Button("最近打开", systemImage: "clock", action: onRecentTap)
-            Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
-        }
-
-        SLGlassGroup(spacing: 6) {
-            HStack(spacing: 6) {
-                studioBtn.slGlass(in: Circle(), style: .clear, interactive: true)
-                remoteBtn.slGlass(in: Circle(), style: .clear, interactive: true)
-                settingsBtn.slGlass(in: Circle(), style: .clear, interactive: true)
-            }
-        }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
     }
 }
 

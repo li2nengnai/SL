@@ -2,20 +2,19 @@ import XCTest
 
 final class SLUITests: XCTestCase {
     @MainActor
-    func testDraftReview() {
+    func testDirectSend() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SL_CHECK_REMOTE_DEMO"] = "review"
         app.launch()
-        let edit = app.buttons["继续编辑"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 12))
-        XCTAssertTrue(app.buttons["确认发送并回车"].exists)
-        edit.tap()
         let draft = app.descendants(matching: .any)["remote-draft"].firstMatch
-        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        XCTAssertTrue(draft.waitForExistence(timeout: 12))
         XCTAssertEqual(draft.value as? String, "请整理本轮测试结果，标出还需要我确认的项目。")
-        app.buttons["review-draft"].tap()
-        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        let send = app.buttons["remote-send"]
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertFalse(app.buttons["确认发送并回车"].exists)
+        XCTAssertFalse(app.buttons["继续编辑"].exists)
         app.terminate()
     }
 

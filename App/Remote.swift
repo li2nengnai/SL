@@ -471,6 +471,11 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var wantsVideo = false
     @Published private(set) var smoothVideo = false
     private var videoQuality: String { smoothVideo ? "smooth" : "clear" }
+    private var videoFrameLimit: Int {
+        let screen = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?.screen
+        return (screen?.maximumFramesPerSecond ?? 60) >= 120 && !ProcessInfo.processInfo.isLowPowerModeEnabled ? 120 : 60
+    }
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
     @Published fileprivate var conversations: [StudioAgentID: [StudioMessage]] = [:]
@@ -540,7 +545,7 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var pendingSaveRecord: TrustedHostRecord?
     @Published private(set) var diagnostic = RemoteDiagnostic()
     @Published private(set) var needsRepair = false
-    private var rttMs: Int?
+    @Published private(set) var rttMs: Int?
     @Published private(set) var slots: [RemoteAgentSlot] = RemoteAgentSlot.defaults
     @Published private(set) var lockedSlot: String = "full_screen"
     @Published private(set) var lockedManualOnly: Bool = false
@@ -1074,6 +1079,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 "text_only": !wantsVideo,
                 "bin_frames": wantsVideo,
                 "frame_ack": wantsVideo,
+                "max_fps": videoFrameLimit,
                 "relay": activeRouteLabel == "ECS 中转",
                 "video_quality": videoQuality,
             ]
@@ -1841,7 +1847,7 @@ final class RemoteClient: NSObject, ObservableObject {
         windowWaitStartedAt = Date()
         sendJSON(["type": "select_window", "slot": slot, "narrow": false,
                   "video": openVideo, "video_quality": videoQuality,
-                  "frame_ack": true, "relay": activeRouteLabel == "ECS 中转"])
+                  "frame_ack": true, "max_fps": videoFrameLimit, "relay": activeRouteLabel == "ECS 中转"])
     }
 
     func applyDeepLink(slot: String?, pullClipboard: Bool) {
@@ -1905,10 +1911,10 @@ final class RemoteClient: NSObject, ObservableObject {
         isInputReady && !lockedManualOnly && lockedSlot != "full_screen" && videoSize != .zero
     }
 
-    func clickVideo(at point: CGPoint) {
+    func sendPointer(_ action: String, at point: CGPoint, wheel: Int = 0) {
         guard canPoint, let ver = inputVersion() else { return }
-        sendJSON(["type": "pointer_event", "action": "click", "slot": lockedSlot,
-                  "ver": ver, "nx": point.x, "ny": point.y])
+        sendJSON(["type": "pointer_event", "action": action, "slot": lockedSlot,
+                  "ver": ver, "nx": point.x, "ny": point.y, "delta_y": wheel])
     }
 
     func resumeInput() {
@@ -1961,8 +1967,14 @@ final class RemoteClient: NSObject, ObservableObject {
         syncLiveActivity()
     }
 
-    func sendDraft(autoEnter: Bool = true) {
-        sendInstruction(commandDraft, source: .draft, autoEnter: autoEnter)
+    var canSendDraft: Bool {
+        isInputReady && !lockedManualOnly && pendingPaste == nil && dispatchStatus[lockedSlot] != .uncertain
+            && commandDraft.contains(where: { !$0.isWhitespace })
+    }
+
+    func sendDraft() {
+        guard canSendDraft else { return }
+        sendInstruction(commandDraft, source: .draft, autoEnter: true)
     }
 
     private func sendInstruction(_ text: String, source: PasteSource, autoEnter: Bool, sourceText: String? = nil) {
@@ -2288,7 +2300,10 @@ extension RemoteClient {
         client.suspendSocketForBackground()
         precondition(!client.suspendedInBackground)
         client.task = ws
+        client.commandDraft = "   "
+        precondition(!client.canSendDraft)
         client.commandDraft = "one"
+        precondition(client.canSendDraft)
         client.sendDraft()
         precondition(client.pendingPaste != nil && client.commandDraft == "one")
         client.handleMessage(.string(#"{"type":"paste_ack","ok":true,"sha256":"wrong"}"#), ws: ws, gen: 0)
@@ -2468,7 +2483,7 @@ extension RemoteClient {
         client.updateWindow(slot: "codex", manualOnly: false)
         client.commandDraft = "听写草稿"
         client.sendDraft()
-        precondition(client.pendingPaste?.enter == true)
+        precondition(client.pendingPaste?.enter == true && !client.canSendDraft)
         client.clearSession(endLiveActivity: false, preserveStudio: true)
         precondition(client.dispatchStatus["codex"] == .uncertain && client.pendingPaste == nil)
         precondition(client.commandDraft == "听写草稿")
@@ -2585,13 +2600,10 @@ struct RemoteView: View {
     @State private var agentDraftInput = ""
     @AppStorage("slReviewAlerts") private var reviewAlerts = false
     @State private var alertPermissionDenied = false
-    @State private var reviewSlot: String?
     @State private var showVideoDraft = false
     @State private var trackpad = false
     @State private var videoControlsVisible = true
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    private var reviewingDraft: Bool { reviewSlot == client.lockedSlot }
-    @State private var pasteOnly = false
     @State private var keyboardVisible = false
     @FocusState private var inputFocused: Bool
     @State private var showDualAddressSheet = false
@@ -2683,17 +2695,15 @@ struct RemoteView: View {
                 homeEntryView
             }
         }
-        .onChange(of: client.lockedSlot) { _, slot in
+        .onChange(of: client.lockedSlot) { _, _ in
             trackpad = false
             showVideoDraft = false
-            if reviewSlot != slot { reviewSlot = nil }
             inputFocused = false
         }
         .onChange(of: client.stage) { _, newStage in
             switch newStage {
             case .viewOnly: break
             default:
-                reviewSlot = nil
                 showVideoDraft = false
                 videoControlsVisible = true
             }
@@ -2705,10 +2715,7 @@ struct RemoteView: View {
                 break
             }
         }
-        .onChange(of: client.studioAgent) { _, agent in
-            inputFocused = false
-            if reviewSlot != agent.rawValue { reviewSlot = nil }
-        }
+        .onChange(of: client.studioAgent) { _, _ in inputFocused = false }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardVisible = true
         }
@@ -2725,7 +2732,6 @@ struct RemoteView: View {
                 if demo == "orb" { showBoard = true }
                 if demo == "review" {
                     client.commandDraft = "请整理本轮测试结果，标出还需要我确认的项目。"
-                    reviewSlot = client.lockedSlot
                 }
                 if demo == "receipts" { showLog = true }
                 return
@@ -3046,52 +3052,51 @@ struct RemoteView: View {
                     .accessibilityLabel("剪贴板取回与粘贴")
                 }
 
-                HStack(alignment: .bottom, spacing: 2) {
-                    TextField(
-                        "",
-                        text: $client.commandDraft,
-                        prompt: Text(
-                            client.lockedManualOnly
-                                ? "粘贴到 \(client.slotDisplayName(client.lockedSlot))（不回车）"
-                                : "向 \(client.slotDisplayName(client.lockedSlot)) 输入…"
-                        ).foregroundStyle(Color.primary.opacity(0.62)),
-                        axis: .vertical
-                    )
-                    .accessibilityIdentifier("remote-draft")
-                    .focused($inputFocused)
-                    .lineLimit(1...3)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .submitLabel(.done)
-                    .onSubmit { inputFocused = false }
-                    .padding(.leading, 12)
-                    .padding(.vertical, 10)
+                HStack(alignment: .bottom, spacing: 0) {
+                    TextField("", text: $client.commandDraft,
+                              prompt: Text("发给 \(client.slotDisplayName(client.lockedSlot))").foregroundStyle(.secondary),
+                              axis: .vertical)
+                        .accessibilityIdentifier("remote-draft")
+                        .focused($inputFocused)
+                        .lineLimit(1...3)
+                        .font(.body)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(.leading, 14)
+                        .padding(.vertical, 11)
 
-                    Button {
-                        reviewDraft(pasteOnly: client.lockedManualOnly)
-                    } label: {
-                        Text("核对")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(client.commandDraft.isEmpty ? Color.primary.opacity(0.35) : Color.primary)
-                            .frame(width: 44, height: 44)
+                    if client.commandDraft.isEmpty {
+                        Button { inputFocused = true } label: {
+                            Image(systemName: "mic.fill").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("使用键盘听写")
+                    } else {
+                        Button {
+                            client.sendDraft()
+                            if client.wantsVideo, client.dispatchStatus[client.lockedSlot] == .sending {
+                                dismissVideoDraft()
+                            }
+                        } label: {
+                            if client.dispatchStatus[client.lockedSlot] == .sending {
+                                ProgressView().frame(width: 44, height: 44)
+                            } else {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 32, weight: .semibold))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(client.wantsVideo ? Color.black : Color.white,
+                                                     client.wantsVideo ? Color.cyan : Color.accentColor)
+                                    .frame(width: 44, height: 44)
+                            }
+                        }
+                        .disabled(!client.canSendDraft)
+                        .accessibilityLabel("发送并回车")
+                        .accessibilityHint("发送到\(client.slotDisplayName(client.lockedSlot))")
+                        .accessibilityIdentifier("remote-send")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(client.commandDraft.isEmpty)
-                    .accessibilityLabel("核对草稿和目标窗口")
-                    .accessibilityIdentifier("review-draft")
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-
-                Button {
-                    inputFocused = true
-                } label: {
-                    Image(systemName: "mic.fill")
-                        .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("语音草稿，使用键盘听写")
-
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .padding(.horizontal, client.wantsVideo ? 4 : 12).padding(.bottom, 2)
@@ -3117,48 +3122,8 @@ struct RemoteView: View {
         .slGlass(in: Capsule(), style: .home, interactive: status.needsAttention)
     }
 
-    private func reviewDraft(pasteOnly: Bool) {
-        self.pasteOnly = pasteOnly
-        inputFocused = false
-        reviewSlot = client.lockedSlot
-    }
-
-    private var draftReview: some View {
-        let manual = pasteOnly || client.lockedManualOnly
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("核对草稿 · \(client.slotDisplayName(client.lockedSlot))")
-                .font(.subheadline.weight(.semibold)).lineLimit(1)
-            ScrollView {
-                Text(verbatim: client.commandDraft)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 100)
-            SLGlassGroup {
-                HStack {
-                    Button("继续编辑") {
-                        reviewSlot = nil
-                        inputFocused = true
-                    }.buttonStyle(.plain).frame(minHeight: 44)
-                    Spacer()
-                    Button(manual ? "确认仅粘贴" : "确认发送并回车") {
-                        client.sendDraft(autoEnter: !manual)
-                        showVideoDraft = false
-                        reviewSlot = nil
-                    }
-                    .buttonStyle(.plain).frame(minHeight: 44)
-                    .foregroundStyle(client.wantsVideo ? Color.cyan : Color.accentColor)
-                    .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending || client.dispatchStatus[client.lockedSlot] == .uncertain)
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .slGlass(in: RoundedRectangle(cornerRadius: 26))
-        .padding(.horizontal, 12)
-    }
-
     private func dismissVideoDraft() {
         inputFocused = false
-        reviewSlot = nil
         showVideoDraft = false
     }
 
@@ -3167,20 +3132,16 @@ struct RemoteView: View {
             if let status = client.dispatchStatus[client.lockedSlot], status.needsAttention {
                 receiptBar(status)
             }
-            if reviewingDraft {
-                draftReview
-            } else {
-                HStack(spacing: 0) {
-                    if client.isInputReady && !client.lockedManualOnly {
-                        inputBar.onAppear { inputFocused = true }
-                    } else {
-                        Text("当前窗口只读").frame(maxWidth: .infinity)
-                    }
-                    Button(action: dismissVideoDraft) {
-                        Image(systemName: "chevron.down").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("收起输入，保留草稿")
+            HStack(spacing: 0) {
+                if client.isInputReady && !client.lockedManualOnly {
+                    inputBar.onAppear { inputFocused = true }
+                } else {
+                    Text("当前窗口只读").frame(maxWidth: .infinity)
                 }
+                Button(action: dismissVideoDraft) {
+                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("收起输入，保留草稿")
             }
         }
         .foregroundStyle(.white).tint(.cyan)
@@ -3210,8 +3171,13 @@ struct RemoteView: View {
                         .buttonStyle(.plain).accessibilityLabel("展开控制条")
                     }
                 }
-                if let message = client.actionFeedback {
-                    Text(message).font(.caption).lineLimit(2).padding(4)
+                .overlay(alignment: .top) {
+                    if let message = client.actionFeedback {
+                        Text(message).font(.caption.weight(.medium)).lineLimit(2)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(.black.opacity(0.78), in: Capsule())
+                            .padding(6).allowsHitTesting(false)
+                    }
                 }
                 if showVideoDraft {
                     videoDraftBar
@@ -3834,8 +3800,6 @@ struct RemoteView: View {
                     Button("恢复操控") { client.resumeInput() }.slGlassButton()
                 } else if !client.controlEnabled || client.lockedManualOnly {
                     Text("只读").font(.footnote)
-                } else if reviewingDraft {
-                    draftReview
                 } else {
                     inputBar
                 }

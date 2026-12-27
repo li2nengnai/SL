@@ -178,7 +178,11 @@ struct SLVideoView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
-            videoLayer?.frame = bounds
+            guard let videoLayer, videoLayer.frame != bounds else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            videoLayer.frame = bounds
+            CATransaction.commit()
         }
     }
 
