@@ -102,7 +102,8 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     private var film: Color {
-        (scheme == .dark ? Color.black : Color.white).opacity(style == .sheetCard ? 0.14 : 0.10)
+        if style == .sheetCard { return SLPalette.sheetFill(for: scheme) }
+        return (scheme == .dark ? Color.black : Color.white).opacity(0.10)
     }
 }
 

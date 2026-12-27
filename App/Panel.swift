@@ -5,7 +5,6 @@ struct Panel: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var client: RemoteClient
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let start: Page
     let choose: (Tool) -> Void
     let edit: () -> Void
@@ -70,33 +69,35 @@ struct Panel: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                switch mode {
-                case .options: options
-                case .spaces: spaces
-                default: catalog
+        Group {
+            switch mode {
+            case .options: options
+            case .spaces: spaces
+            default: catalog
+            }
+        }
+        .navigationTitle(mode.rawValue)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if primaryList || recentList {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("返回") {
+                        primaryList = false
+                        recentList = false
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if mode == .spaces {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
+                        .buttonStyle(.plain)
                 }
             }
-            .navigationTitle(mode.rawValue)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if primaryList || recentList {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("返回") {
-                            primaryList = false
-                            recentList = false
-                        }
-                    }
-                } else if mode == .spaces {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(reorder ? "保存" : "排序") { withAnimation { reorder.toggle() } }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成", action: close)
-                        .accessibilityIdentifier("done")
-                }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成", action: close)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .accessibilityIdentifier("done")
             }
         }
         .slPanelSheet()
@@ -106,10 +107,8 @@ struct Panel: View {
                 desk.addPin(saved)
             }
         }) { item in
-            NavigationStack {
-                ToolEditor(item: item, pinNew: true, onPinNew: { pendingPin = $0 }) { saved in
-                    if mode == .primary { desk.data.active.primary = saved.id }
-                }
+            ToolEditor(item: item, pinNew: true, onPinNew: { pendingPin = $0 }) { saved in
+                if mode == .primary { desk.data.active.primary = saved.id }
             }
             .slPanelSheet()
         }
@@ -568,9 +567,8 @@ struct Panel: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
-                .background(SLPalette.sheetFill(for: scheme, reduceTransparency: reduceTransparency,
-                                                legacyOpacity: 1), in: searchShape)
                 .clipShape(searchShape)
+                .slGlass(in: searchShape, style: .sheetCard)
 
                 if mode == .library || mode == .add {
                     SLSheetCard {

@@ -180,7 +180,7 @@ struct Home: View {
             .environmentObject(remoteClient)
         }
         .sheet(item: $editor, onDismiss: consumeDeferredRemoteLinkIfIdle) { item in
-            NavigationStack { ToolEditor(item: item, pinNew: false) }
+            ToolEditor(item: item, pinNew: false)
                 .slPanelSheet()
         }
         .sheet(isPresented: $graph) { GraphLab() }

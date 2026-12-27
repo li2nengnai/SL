@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum SLPalette {
     static let paper = Color(red: 248.0 / 255.0, green: 247.0 / 255.0, blue: 243.0 / 255.0)
@@ -14,9 +15,8 @@ enum SLPalette {
         scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
     }
 
-    static func sheetFill(for scheme: ColorScheme, reduceTransparency: Bool, legacyOpacity: Double) -> Color {
-        if reduceTransparency { return cardFill(for: scheme) }
-        return cardFill(for: scheme).opacity(0.14)
+    static func sheetFill(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.28)
     }
 
     static func divider(for scheme: ColorScheme) -> Color {
@@ -48,13 +48,49 @@ private struct SLSheetSurfaceModifier: ViewModifier {
     }
 }
 
+private struct PanelBackgroundClearer: UIViewControllerRepresentable {
+    final class Controller: UIViewController {
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            // 只沿当前弹层的容器链清底，不进入 presentingViewController。
+            var host: UIViewController? = self
+            while let current = host {
+                current.viewIfLoaded?.backgroundColor = .clear
+                host = current.parent
+            }
+            navigationController?.view.backgroundColor = .clear
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), let item = navigationController?.topViewController?.navigationItem {
+                for button in (item.leftBarButtonItems ?? []) + (item.rightBarButtonItems ?? []) {
+                    if !button.hidesSharedBackground { button.hidesSharedBackground = true }
+                }
+            }
+            #endif
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+}
+
 extension View {
     func slPanelSheet() -> some View {
-        scrollContentBackground(.hidden)
-            .slSheetSurface()
-            .presentationDetents([.fraction(0.92), .large])
-            .presentationContentInteraction(.scrolls)
-            .presentationDragIndicator(.visible)
+        let shell = RoundedRectangle(cornerRadius: 32, style: .continuous)
+        return NavigationStack {
+            self.scrollContentBackground(.hidden)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .background { PanelBackgroundClearer().allowsHitTesting(false) }
+        }
+        .background {
+            Color.clear.slGlass(in: shell, style: .homeThin)
+                .ignoresSafeArea(.container)
+                .allowsHitTesting(false)
+        }
+        .presentationBackground(.clear)
+        .presentationCornerRadius(32)
+        .presentationDetents([.fraction(0.92), .large])
+        .presentationContentInteraction(.scrolls)
+        .presentationDragIndicator(.visible)
     }
 
     func slSheetSurface() -> some View {

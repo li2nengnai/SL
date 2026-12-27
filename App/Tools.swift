@@ -116,35 +116,40 @@ struct ToolEditor: View {
                 }.padding(.horizontal, 20)
             } else {
                 Form {
-                    Section("名称") {
-                        TextField("在桌面上显示的名字", text: $item.name)
-                    }
-                    switch item.kind {
-                    case .link:
-                        Section("网址") {
-                            TextField("https://", text: $item.value).keyboardType(.URL)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Group {
+                        Section("名称") {
+                            TextField("在桌面上显示的名字", text: $item.name)
                         }
-                    case .shortcut:
-                        Section {
-                            TextField("快捷指令的完整名称", text: $item.value)
-                        } footer: { Text("轻点入口后，在「快捷指令」中运行你已有的同名指令。") }
-                    case .counter:
-                        Section {
-                            Stepper("当前计数  " + item.value, onIncrement: { item.value = String((Int(item.value) ?? 0) + 1) },
-                                    onDecrement: { item.value = String((Int(item.value) ?? 0) - 1) })
-                            Button("归零") { item.value = "0" }
-                        } footer: { Text("每次轻点桌面上的计数器，数值加一。") }
-                    case .countdown:
-                        DatePicker("目标日", selection: $item.date, displayedComponents: [.date])
-                    case .photo:
-                        PhotosPicker(selection: $selection, matching: .images) { Label("选择照片", systemImage: "photo") }
-                        if let preview = image ?? UIImage(contentsOfFile: Desk.photo(item.id).path) {
-                            Image(uiImage: preview).resizable().scaledToFit()
+                        switch item.kind {
+                        case .link:
+                            Section("网址") {
+                                TextField("https://", text: $item.value).keyboardType(.URL)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            }
+                        case .shortcut:
+                            Section {
+                                TextField("快捷指令的完整名称", text: $item.value)
+                            } footer: { Text("轻点入口后，在「快捷指令」中运行你已有的同名指令。") }
+                        case .counter:
+                            Section {
+                                Stepper("当前计数  " + item.value, onIncrement: { item.value = String((Int(item.value) ?? 0) + 1) },
+                                        onDecrement: { item.value = String((Int(item.value) ?? 0) - 1) })
+                                Button("归零") { item.value = "0" }
+                            } footer: { Text("每次轻点桌面上的计数器，数值加一。") }
+                        case .countdown:
+                            DatePicker("目标日", selection: $item.date, displayedComponents: [.date])
+                        case .photo:
+                            PhotosPicker(selection: $selection, matching: .images) { Label("选择照片", systemImage: "photo") }
+                            if let preview = image ?? UIImage(contentsOfFile: Desk.photo(item.id).path) {
+                                Image(uiImage: preview).resizable().scaledToFit()
+                            }
+                        default: EmptyView()
                         }
-                    default: EmptyView()
+                        if saved { deleteButton }
                     }
-                    if saved { deleteButton }
+                    .listRowBackground(
+                        Color.clear.slGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), style: .sheetCard)
+                    )
                 }
             }
         }
