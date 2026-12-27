@@ -336,6 +336,15 @@ struct Home: View {
     private var canvas: some View {
         GeometryReader { proxy in
             let size = proxy.size
+            let brandFrame = CGRect(
+                x: 0,
+                y: max(0, size.height - 64),
+                width: min(size.width, 240),
+                height: min(size.height, 64)
+            )
+            let brandOccluded = size.height < 80 || visiblePins.contains { pin in
+                pin.frame(in: size).intersects(brandFrame)
+            }
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onLongPressGesture(minimumDuration: 0.4) { if !editing { beginEdit() } }
@@ -360,6 +369,14 @@ struct Home: View {
                     if let item = desk.data.tool(pin.id) {
                         pinView(item, pin: pin, in: size)
                     }
+                }
+            }
+            .background(alignment: .bottomLeading) {
+                if !editing && !brandOccluded {
+                    SLHorizonBrandView(active: homeActive && page == nil, maxWidth: brandFrame.width)
+                        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                        .padding(.bottom, 8)
+                        .allowsHitTesting(false)
                 }
             }
             .id(active.id).transition(.opacity)
@@ -456,7 +473,7 @@ struct Home: View {
                         }
                         .font(.headline).frame(maxWidth: .infinity).frame(height: 54)
                         .foregroundStyle(.primary)
-                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                        .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
                         .contentShape(Capsule())
                         .slGlass(in: Capsule(), style: .clear, interactive: true)
                         .slLightCatch("main-action", in: Capsule())
@@ -464,6 +481,7 @@ struct Home: View {
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
+                            .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
                             .slGlass(in: Circle(), style: .clear, interactive: true)
                             .slLightCatch("library", in: Circle())
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")

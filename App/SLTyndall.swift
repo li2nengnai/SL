@@ -136,8 +136,8 @@ struct SLTyndallLayer: View {
 
     private func beam(time: TimeInterval, size: CGSize) -> some View {
         let dark = scheme == .dark
-        let warm = dark ? Color(red: 1.0, green: 0.84, blue: 0.62) : Color(red: 1.0, green: 0.74, blue: 0.40)
-        let shade = dark ? Color(red: 0.02, green: 0.025, blue: 0.04) : Color(red: 0.12, green: 0.13, blue: 0.17)
+        let warm = dark ? Color(red: 1.0, green: 0.95, blue: 0.86) : Color(red: 1.0, green: 0.94, blue: 0.82)
+        let shade = dark ? Color(red: 0.01, green: 0.016, blue: 0.02) : Color(red: 0.08, green: 0.11, blue: 0.13)
         let sun = field.sun
         let dir = field.direction
         return Rectangle()
@@ -148,11 +148,11 @@ struct SLTyndallLayer: View {
                 .float2(sun.x, sun.y),
                 .float2(dir.dx, dir.dy),
                 .float(field.width),
-                .float((dark ? 1.0 : 0.9) * (1 + 0.35 * field.flash)),
+                .float((dark ? 1.0 : 0.85) * (1 + 0.35 * field.flash)),
                 .color(warm),
                 .color(shade),
-                .float(dark ? 1.6 : 1.2),
-                .float(dark ? 0.6 : 1.0)
+                .float(dark ? 1.0 : 0.8),
+                .float(dark ? 0.5 : 0.9)
             ))
     }
 }
@@ -194,13 +194,13 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
             let end = UnitPoint(x: 0.5 - light.toSun.dx * 0.5, y: 0.5 - light.toSun.dy * 0.5)
             let entry = UnitPoint(x: 0.5 + light.offset * 0.5, y: 0.5 + light.toSun.dy * 0.35)
             ZStack {
-                shape.fill(RadialGradient(colors: [lit.opacity(0.24 * amount), lit.opacity(0)],
+                shape.fill(RadialGradient(colors: [lit.opacity(0.14 * amount), lit.opacity(0)],
                                           center: entry, startRadius: 0, endRadius: 46))
-                shape.fill(RadialGradient(colors: [lit.opacity(0.15 * amount), lit.opacity(0)],
+                shape.fill(RadialGradient(colors: [lit.opacity(0.1 * amount), lit.opacity(0)],
                                           center: end, startRadius: 0, endRadius: 22))
                 shape.strokeBorder(
                     LinearGradient(stops: [
-                        .init(color: .white.opacity(0.85 * amount), location: 0),
+                        .init(color: .white.opacity(0.7 * amount), location: 0),
                         .init(color: lit.opacity(0.18 * amount), location: 0.35),
                         .init(color: .clear, location: 0.6),
                         .init(color: lit.opacity(0.4 * amount), location: 1)

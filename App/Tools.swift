@@ -40,6 +40,7 @@ struct PinFace: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == 0 ? .center : .leading)
+                .shadow(color: .black.opacity(0.4), radius: 2.5, y: 1)
                 .slGlass(in: shape, style: .clear, interactive: true)
             }
         }
