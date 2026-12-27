@@ -232,20 +232,72 @@ private struct RemoteSlotDTO: Decodable {
     let collapse_when_offline: Bool?
 }
 
-fileprivate struct StudioLine: Identifiable {
-    let id = UUID()
-    let time = Date()
+private struct StudioBubble: Equatable {
     let text: String
     let sent: Bool
-}
 
-extension StudioAgentID {
-    var title: String { StudioCharacterSkin.defaultSkins[self]?.displayName ?? rawValue }
+    private static let controls: Set<String> = [
+        "最小化", "最大化", "还原", "关闭", "返回", "前进", "菜单", "设置", "帮助", "更多", "搜索",
+        "首页", "新对话", "新建对话", "开启新对话", "历史对话", "最近对话", "搜索对话", "智能体", "我的收藏",
+        "展开侧边栏", "收起侧边栏", "登录", "退出登录", "个人中心", "账户", "账号", "我的账号", "切换账号",
+        "新建聊天", "历史记录", "最近使用", "文件", "编辑", "查看", "收藏", "下载", "清空对话", "深度思考", "联网搜索",
+        "发送", "停止生成", "复制", "复制代码", "重新生成", "重新回答", "朗读", "点赞", "点踩", "分享",
+        "minimize", "maximize", "close", "settings", "new chat", "search", "copy", "send", "regenerate"
+    ]
+
+    static func chat(_ output: String, agent: String, sent: [String]) -> [Self] {
+        func lines(_ text: String) -> [String] {
+            text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+
+        var messages: [Self] = []
+        let drafts = sent.map(lines)
+        var nextDraft = 0
+        var paragraph: [String] = []
+        func flush() {
+            guard !paragraph.isEmpty else { return }
+            messages.append(Self(text: paragraph.joined(separator: "\n"), sent: false))
+            paragraph.removeAll(keepingCapacity: true)
+        }
+
+        let rows = lines(output)
+        var index = 0
+        while index < rows.count {
+            let row = rows[index]
+            index += 1
+            let mine = row.hasPrefix("我：") || row.hasPrefix("我:")
+            let text = mine ? String(row.dropFirst(2)).trimmingCharacters(in: .whitespaces) : row
+            // UIA can echo a confirmed draft, including several lines, between two replies.
+            if !text.isEmpty, let match = drafts[nextDraft...].firstIndex(where: { parts in
+                return parts.first == text && rows[index...].starts(with: parts.dropFirst())
+            }) {
+                flush()
+                messages += sent[nextDraft...match].map { Self(text: $0, sent: true) }
+                index += drafts[match].count - 1
+                nextDraft = match + 1
+            } else if mine && !text.isEmpty {
+                flush()
+                messages.append(Self(text: text, sent: true))
+            } else if row.isEmpty || row == agent || controls.contains(row.lowercased())
+                        || (row.count <= 12 && (row.hasSuffix(" 按钮") || row.hasSuffix(" button")))
+                        || ["账号：", "账号:", "账户：", "账户:", "当前账号：", "已登录为", "Account:"].contains(where: row.hasPrefix) {
+                flush()
+            } else if row.hasPrefix(agent + "：") || row.hasPrefix(agent + ":") {
+                flush()
+                let reply = row.dropFirst(agent.count + 1).trimmingCharacters(in: .whitespaces)
+                if !reply.isEmpty { paragraph.append(reply) }
+            } else {
+                paragraph.append(row)
+            }
+        }
+        flush()
+        let unseen = sent[nextDraft...].map { Self(text: $0, sent: true) }
+        return nextDraft == 0 ? unseen + messages : messages + unseen
+    }
 }
 
 fileprivate extension RemoteAgentSlot {
-    var onlineStatus: String { online ? (activeOutput ? "文字更新中" : "在线") : "离线" }
-
     func workState(_ dispatch: SLDispatch.Status?, stateOverride: String?) -> StudioAgentWorkState {
         guard online else { return .resting }
         switch stateOverride {
@@ -385,6 +437,9 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var studioReady = false
     @Published private(set) var videoDecoder: SLVideoDecoder?
     @Published private(set) var videoJPEG: UIImage?
+    @Published private(set) var videoFPS = 0
+    private var videoFrames = 0
+    private var sampleStart = Date()
     private(set) var wantsVideo = false
     @Published private(set) var studioStatus: StudioStatusSnapshot?
     @Published private(set) var output: [StudioAgentID: String] = [:]
@@ -1032,6 +1087,7 @@ final class RemoteClient: NSObject, ObservableObject {
                 switch self.stage {
                 case .connecting, .waiting, .hostStatus, .viewOnly:
                     let now = Date()
+                    if self.wantsVideo { self.sampleVideoFPS(at: now) }
                     if let paste = self.pendingPaste, now.timeIntervalSince(paste.started) > 12 {
                         self.recordTerminalError(domain: "SLProtocol", code: "paste_timeout", reason: "未收到粘贴回执，请先核对电脑上的内容再重试。")
                         return
@@ -1062,6 +1118,15 @@ final class RemoteClient: NSObject, ObservableObject {
                 ticks += 1
             }
         }
+    }
+
+    private func sampleVideoFPS(at now: Date) {
+        let elapsed = now.timeIntervalSince(sampleStart)
+        guard elapsed >= 1 else { return }
+        let fps = Int((Double(videoFrames) / elapsed).rounded())
+        if fps != videoFPS { videoFPS = fps }
+        videoFrames = 0
+        sampleStart = now
     }
 
     private func failIfWindowTimedOut(at now: Date) -> Bool {
@@ -1131,10 +1196,12 @@ final class RemoteClient: NSObject, ObservableObject {
                     videoDecoder?.handleAVCCConfig(packet.payload)
                 } else {
                     videoDecoder?.enqueueAVCCFrame(packet.payload, ptsUs: packet.ptsUs, isIDR: packet.isIDR)
+                    videoFrames += 1
                 }
             } else if let image = decodeSLF2(data, sid: sid) {
                 if videoDecoder != nil { videoDecoder = nil }
                 videoJPEG = image
+                if data[data.startIndex + 4] & 1 != 0 { videoFrames += 1 }
             } else {
                 return
             }
@@ -1641,10 +1708,17 @@ final class RemoteClient: NSObject, ObservableObject {
         updateWindow(slot: lockedSlot, manualOnly: packet.manual_only)
     }
 
+    private func clearVideo() {
+        videoDecoder = nil
+        videoJPEG = nil
+        videoFrames = 0
+        videoFPS = 0
+        sampleStart = Date()
+    }
+
     private func updateWindow(slot: String, manualOnly: Bool?) {
         if slot != lockedSlot {
-            videoDecoder = nil
-            videoJPEG = nil
+            clearVideo()
             lockedSlot = slot
             lockedManualOnly = false
         }
@@ -1653,7 +1727,9 @@ final class RemoteClient: NSObject, ObservableObject {
     }
 
     func selectSlot(_ slot: String) {
-        guard let id = StudioAgentID(rawValue: slot), id != .muse else { return }
+        if !(wantsVideo && slot == "full_screen") {
+            guard let id = StudioAgentID(rawValue: slot), id != .muse else { return }
+        }
         guard case .viewOnly = stage, slot != lockedSlot, selectingSlot == nil,
               studioReady || slot == pendingInitialSlot, !isInBackground, resumePingAt == nil else { return }
         selectingSlot = slot
@@ -1890,8 +1966,7 @@ final class RemoteClient: NSObject, ObservableObject {
         clipboardPayload = nil
         transitionBanner = nil
         actionFeedback = nil
-        videoDecoder = nil
-        videoJPEG = nil
+        clearVideo()
         expectedSid = nil
         expectedVer = nil
     }
@@ -1965,6 +2040,11 @@ final class RemoteClient: NSObject, ObservableObject {
 #if DEBUG && targetEnvironment(simulator)
 extension RemoteClient {
     static func checkRemoteProtocol() {
+        let chat = StudioBubble.chat("新对话\r\n账号：测试\n我：检查\n草稿\n豆包：好\n复制\n复制\n反馈 按钮\n设置\n继续",
+                                     agent: "豆包", sent: ["检查\n草稿"])
+        precondition(chat == [StudioBubble(text: "检查\n草稿", sent: true), StudioBubble(text: "好", sent: false),
+                              StudioBubble(text: "继续", sent: false)])
+        precondition(StudioBubble.chat("搜索\n关闭", agent: "Codex", sent: ["收到"]) == [StudioBubble(text: "收到", sent: true)])
         let slv1 = Data([0x53, 0x4C, 0x56, 0x31, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0x0F, 0x42, 0x40,
                          7, 0x80, 4, 0x38, 0, 2, 1, 0, 0x73, 0x31, 0, 0, 0, 1, 0x65])
         let idr = SLVideoPacket(slv1, sid: "s1")
@@ -2038,6 +2118,10 @@ extension RemoteClient {
         precondition(video.decodeSLF2(jpeg, sid: "s2") == nil)
         video.handleMessage(.data(jpeg), ws: ws, gen: 0)
         precondition(video.videoJPEG?.size == size && video.videoDecoder == nil && video.windowWaitStartedAt == nil)
+        video.sampleVideoFPS(at: video.sampleStart.addingTimeInterval(1))
+        precondition(video.videoFPS == 2)
+        video.sampleVideoFPS(at: video.sampleStart.addingTimeInterval(1))
+        precondition(video.videoFPS == 0)
         video.recordTerminalError(domain: "SLHeartbeat", code: "timeout_12s", reason: "lost")
         precondition(video.isSilentReconnecting && video.autoReconnectAttempts == 1 && video.wantsVideo)
         video.hasReceivedServerResponse = false
@@ -2373,6 +2457,7 @@ struct RemoteView: View {
     @AppStorage("slReviewAlerts") private var reviewAlerts = false
     @State private var alertPermissionDenied = false
     @State private var reviewSlot: String?
+    @State private var showVideoDraft = false
     private var reviewingDraft: Bool { reviewSlot == client.lockedSlot }
     @State private var pasteOnly = false
     @State private var keyboardVisible = false
@@ -2467,6 +2552,7 @@ struct RemoteView: View {
             }
         }
         .onChange(of: client.lockedSlot) { _, slot in
+            showVideoDraft = false
             if reviewSlot != slot { reviewSlot = nil }
             inputFocused = false
         }
@@ -2851,7 +2937,7 @@ struct RemoteView: View {
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.caption.weight(.bold))
-                            .frame(width: 22, height: 22)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonBorderShape(.circle)
                     .buttonStyle(.plain)
@@ -2905,31 +2991,33 @@ struct RemoteView: View {
 
     private var draftReview: some View {
         let manual = pasteOnly || client.lockedManualOnly
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 6) {
             Text("核对草稿 · \(client.slotDisplayName(client.lockedSlot))")
-                .font(.headline)
+                .font(.subheadline.weight(.semibold)).lineLimit(1)
             ScrollView {
                 Text(verbatim: client.commandDraft)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 128)
+            .frame(maxHeight: 100)
             SLGlassGroup {
                 HStack {
                     Button("继续编辑") {
                         reviewSlot = nil
                         inputFocused = true
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).frame(minHeight: 44)
                     Spacer()
                     Button(manual ? "确认仅粘贴" : "确认发送并回车") {
                         client.sendDraft(autoEnter: !manual)
+                        showVideoDraft = false
                         reviewSlot = nil
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).frame(minHeight: 44)
+                    .foregroundStyle(Color.accentColor)
                     .disabled(!client.isInputReady || client.commandDraft.isEmpty || client.dispatchStatus[client.lockedSlot] == .sending || client.dispatchStatus[client.lockedSlot] == .uncertain)
                 }
             }
         }
-        .padding(16)
+        .padding(.horizontal, 14).padding(.vertical, 10)
         .slGlass(in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 12)
     }
@@ -2937,25 +3025,44 @@ struct RemoteView: View {
     @ViewBuilder
     private func connectedView(host: String) -> some View {
         if client.wantsVideo {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let decoder = client.videoDecoder {
-                    SLVideoView(decoder: decoder)
-                        .accessibilityLabel("远程电脑画面")
-                        .accessibilityIdentifier("remote-video")
-                } else if let image = client.videoJPEG {
-                    Image(uiImage: image).resizable().scaledToFit()
-                        .accessibilityLabel("远程电脑画面")
-                        .accessibilityIdentifier("remote-video")
-                } else {
-                    ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
+            VStack(spacing: 0) {
+                ZStack {
+                    if let decoder = client.videoDecoder {
+                        SLVideoView(decoder: decoder)
+                            .accessibilityLabel("远程电脑画面")
+                            .accessibilityIdentifier("remote-video")
+                    } else if let image = client.videoJPEG {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .accessibilityLabel("远程电脑画面")
+                            .accessibilityIdentifier("remote-video")
+                    } else {
+                        ProgressView(client.isSilentReconnecting ? "正在恢复远程画面…" : "正在接收远程画面…")
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let message = client.actionFeedback {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                RemoteVideoBar(client: client) { showVideoDraft = true }
             }
-            .overlay(alignment: .topTrailing) {
-                Button("结束") { client.cancelToDisconnected() }
-                    .frame(minWidth: 60, minHeight: 44)
-                    .slGlass(in: Capsule(), style: .remote, interactive: true)
-                    .padding(.horizontal, 12)
+            .background(Color.black.ignoresSafeArea())
+            .sheet(isPresented: $showVideoDraft, onDismiss: {
+                inputFocused = false
+                reviewSlot = nil
+            }) {
+                VStack(spacing: 10) {
+                    if let status = client.dispatchStatus[client.lockedSlot] { receiptBar(status) }
+                    if !client.isInputReady || client.lockedManualOnly {
+                        Text("当前窗口只读")
+                    } else if reviewingDraft {
+                        draftReview
+                    } else {
+                        Text("使用键盘听写，点勾核对草稿和目标窗口").font(.footnote)
+                        inputBar.onAppear { inputFocused = true }
+                    }
+                }
+                .presentationDetents([.height(270), .medium])
+                .presentationDragIndicator(.visible)
             }
             .environment(\.colorScheme, .dark)
         } else {
@@ -3367,10 +3474,13 @@ struct RemoteView: View {
                         .lineLimit(1).frame(minHeight: 44)
                     }
                     Spacer()
-                    Picker("频道", selection: $showLog) {
-                        Text("对话").tag(false)
-                        Text("执行日志").tag(true)
-                    }.pickerStyle(.segmented).frame(maxWidth: 180)
+                    Button {
+                        showLog.toggle()
+                    } label: {
+                        Label(showLog ? "气泡" : "原始日志", systemImage: showLog ? "bubble.left" : "text.alignleft")
+                            .font(.subheadline).frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("studio-toggle-log")
                 }
                 .padding(.horizontal, 6)
             }
@@ -3459,8 +3569,8 @@ struct RemoteView: View {
                         } else {
                             boardRows
                         }
-                    } else {
-                        ForEach(lines.filter { showLog || $0.sent }) { line in
+                    } else if showLog {
+                        ForEach(lines) { line in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(line.sent ? "我" : id.title)
@@ -3469,13 +3579,30 @@ struct RemoteView: View {
                                 Text(verbatim: line.text)
                             }
                         }
-                        Text(showLog ? "\(id.title) · 实时终端" : "\(id.title) · 当前窗口文字")
+                        Text("\(id.title) · 原始日志")
                             .font(.caption).foregroundStyle(.secondary)
                         if !output.isEmpty {
                             Text(verbatim: output)
                         } else {
                             Text("暂无可读文字")
                                 .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        let bubbles = StudioBubble.chat(output, agent: id.title, sent: lines.filter(\.sent).map(\.text))
+                        if bubbles.isEmpty {
+                            Text("暂无对话").foregroundStyle(.secondary)
+                        }
+                        ForEach(bubbles.indices, id: \.self) { index in
+                            let bubble = bubbles[index]
+                            VStack(alignment: bubble.sent ? .trailing : .leading, spacing: 4) {
+                                Text(bubble.sent ? "我" : id.title).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: bubble.text)
+                                    .padding(.horizontal, 13).padding(.vertical, 9)
+                                    .background(bubble.sent ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07),
+                                                in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+                            }
+                            .padding(bubble.sent ? .leading : .trailing, 36)
+                            .frame(maxWidth: .infinity, alignment: bubble.sent ? .trailing : .leading)
                         }
                     }
                     Color.clear.frame(height: 1).id("end")

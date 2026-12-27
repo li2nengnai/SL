@@ -1,5 +1,69 @@
 import SwiftUI
 
+struct RemoteVideoBar: View {
+    @ObservedObject var client: RemoteClient
+    let onDraft: () -> Void
+
+    private var status: String {
+        if client.isSilentReconnecting { return "重连中" }
+        if client.isSelectingWindow { return "切换中" }
+        if !client.isViewReady { return "同步中" }
+        return client.isInputReady && !client.lockedManualOnly ? "可控" : "只读"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Button("全屏", systemImage: "desktopcomputer") { client.selectSlot("full_screen") }
+                ForEach(client.slots.filter { !$0.manualOnly }) { slot in
+                    Button(slot.name, systemImage: slot.slot == client.lockedSlot ? "checkmark" : "macwindow") {
+                        client.selectSlot(slot.slot)
+                    }
+                    .disabled(!slot.online)
+                }
+                Button("刷新窗口", systemImage: "arrow.clockwise") { client.requestWindowList() }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(client.slotDisplayName(client.lockedSlot)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(!client.isViewReady)
+            .accessibilityHint("切换窗口或 Agent")
+            .accessibilityIdentifier("remote-window-menu")
+
+            HStack(spacing: 5) {
+                Circle().fill(client.isViewReady ? Color.green : .orange).frame(width: 6, height: 6)
+                Text(status)
+                Text("\(client.videoFPS) FPS").monospacedDigit()
+            }
+            .font(.caption).lineLimit(1).fixedSize()
+            .padding(.horizontal, 9).frame(height: 28)
+            .background(.white.opacity(0.10), in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("remote-video-status")
+
+            if client.inputPaused && client.controlEnabled {
+                Button("恢复") { client.resumeInput() }.frame(minWidth: 44, minHeight: 44)
+            } else {
+                Button(action: onDraft) {
+                    Image(systemName: client.commandDraft.isEmpty ? "mic" : "square.and.pencil")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("语音草稿，使用键盘听写")
+                .disabled(!client.isInputReady || client.lockedManualOnly)
+            }
+            Button("结束") { client.cancelToDisconnected() }.frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.plain).font(.subheadline.weight(.medium))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.horizontal, 12)
+        .slGlass(in: Capsule(), style: .remote)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+    }
+}
+
 struct RemoteAgentSlot: Identifiable, Codable, Equatable {
     let slot: String
     let name: String
@@ -9,6 +73,8 @@ struct RemoteAgentSlot: Identifiable, Codable, Equatable {
     let collapseWhenOffline: Bool
 
     var id: String { slot }
+
+    var onlineStatus: String { online ? (activeOutput ? "文字更新中" : "在线") : "离线" }
 
     var symbolName: String {
         switch slot {
@@ -36,6 +102,17 @@ struct RemoteClipboardPayload: Equatable {
     let utf8Bytes: Int
     let charCount: Int
     let preview: String
+}
+
+extension StudioAgentID {
+    var title: String { StudioCharacterSkin.defaultSkins[self]?.displayName ?? rawValue }
+}
+
+struct StudioLine: Identifiable {
+    let id = UUID()
+    let time = Date()
+    let text: String
+    let sent: Bool
 }
 
 /// Top liquid droplet banner emerging cleanly below the Dynamic Island for ~0.8s on Agent switches.

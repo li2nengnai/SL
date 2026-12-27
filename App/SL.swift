@@ -254,7 +254,7 @@ struct Home: View {
                                 .font(.subheadline.weight(.medium))
                                 .lineLimit(1).minimumScaleFactor(0.75)
                                 .padding(.horizontal, 15).frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .slGlass(in: Capsule(), style: .homeThin, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false, nativeGlass: true))
@@ -269,7 +269,7 @@ struct Home: View {
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1).minimumScaleFactor(0.75)
                                 .padding(.horizontal, 16).frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .slGlass(in: Capsule(), style: .homeThin, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(SoftPress(fade: false, nativeGlass: true))
@@ -441,7 +441,7 @@ struct Home: View {
                             .font(.footnote.weight(.medium))
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .padding(.horizontal, 14).frame(minHeight: 36)
-                            .slGlass(in: Capsule(), style: .home)
+                            .slGlass(in: Capsule(), style: .homeThin)
                     } else {
                         HStack(spacing: 8) {
                             Button { studio = true } label: {
@@ -452,7 +452,7 @@ struct Home: View {
                                 .font(.subheadline.weight(.semibold))
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: 36)
-                                .slGlass(in: Capsule(), style: .home, interactive: true)
+                                .slGlass(in: Capsule(), style: .homeThin, interactive: true)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                             }
@@ -469,7 +469,7 @@ struct Home: View {
                                     .font(.subheadline.weight(.semibold))
                                     .padding(.horizontal, 15)
                                     .frame(minHeight: 36)
-                                    .slGlass(in: Capsule(), style: .home, interactive: true)
+                                    .slGlass(in: Capsule(), style: .homeThin, interactive: true)
                                     .frame(minWidth: 44, minHeight: 44)
                                     .contentShape(Rectangle())
                                 }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityIdentifier("resume")
@@ -488,7 +488,7 @@ struct Home: View {
                                 .font(.system(size: 20, weight: .medium))
                                 .frame(width: 54, height: 54)
                                 .contentShape(Circle())
-                                .slGlass(in: Circle(), style: .home, interactive: true)
+                                .slGlass(in: Circle(), style: .homeThin, interactive: true)
                         }
                         .buttonStyle(SoftPress(fade: false, nativeGlass: true))
                         .accessibilityLabel("创作")
@@ -524,7 +524,7 @@ struct Home: View {
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
-                            .slGlass(in: Circle(), style: .home, interactive: true)
+                            .slGlass(in: Circle(), style: .homeThin, interactive: true)
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                     .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
                 }

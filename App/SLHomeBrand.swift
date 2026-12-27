@@ -21,6 +21,7 @@ extension RemoteStage {
 }
 
 struct SLGlassTopBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let spaceName: String
     let stage: RemoteStage
     let onSpaceTap: () -> Void
@@ -37,21 +38,26 @@ struct SLGlassTopBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             leftCapsule
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
             rightIconCluster
         }
     }
 
     private var leftCapsule: some View {
         Button(action: onSpaceTap) {
-            HStack(spacing: 8) {
-                Text("SL")
-                    .font(.custom("Georgia-BoldItalic", size: 18))
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 6.5, height: 6.5)
+            HStack(spacing: 6) {
+                let capital = Font.custom("Georgia-BoldItalic", fixedSize: 25)
+                Text("\(Text("S").font(capital))ky\(Text("L").font(capital))ine")
+                    .font(.system(size: 17, weight: .medium, design: .rounded))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+                    .layoutPriority(1)
+                Image(systemName: "circle.fill")
+                    .font(.system(size: 7))
+                    .foregroundStyle(statusColor)
+                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && (stage.isConnecting || stage.isConnected))
                     .accessibilityLabel(stage.connectionLabel)
                     .accessibilityIdentifier("home-connection")
                 HStack(spacing: 3) {
@@ -64,16 +70,16 @@ struct SLGlassTopBar: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 11)
             .frame(height: 44)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("spaces")
-        .accessibilityLabel("SL · " + spaceName)
+        .accessibilityLabel("SkyLine · " + spaceName)
         .accessibilityValue(stage.connectionLabel)
         .accessibilityHint("切换或新建空间")
-        .slGlass(in: Capsule(), style: .home)
+        .slGlass(in: Capsule(), style: .homeThin, interactive: true)
     }
 
     @ViewBuilder
@@ -120,10 +126,10 @@ struct SLGlassTopBar: View {
             Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
         }
 
-        HStack(spacing: 8) {
-            studioBtn.slGlass(in: Circle(), style: .home)
-            remoteBtn.slGlass(in: Circle(), style: .home)
-            settingsBtn.slGlass(in: Circle(), style: .home)
+        HStack(spacing: 6) {
+            studioBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+            remoteBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
+            settingsBtn.slGlass(in: Circle(), style: .homeThin, interactive: true)
         }
     }
 }

@@ -7,7 +7,12 @@ enum SLGlassStyle {
     case remote
     case clear
 
-    static let usesNativeLiquidGlass = false
+    static var usesNativeLiquidGlass: Bool {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) { return true }
+        #endif
+        return false
+    }
 }
 
 struct SLGlassGroup<Content: View>: View {
@@ -37,6 +42,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
     let style: SLGlassStyle
+    let interactive: Bool
 
     private var opaqueFill: Color {
         switch style {
@@ -75,7 +81,19 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), style == .homeThin, !reduceTransparency, !isReducedDemo {
+            if interactive {
+                content.glassEffect(.clear.interactive(), in: shape)
+            } else {
+                content.glassEffect(.clear, in: shape)
+            }
+        } else {
+            legacyBody(content)
+        }
+        #else
         legacyBody(content)
+        #endif
     }
 
     @ViewBuilder
@@ -86,7 +104,9 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
             content
                 .background {
                     ZStack {
-                        shape.fill(.ultraThinMaterial).opacity(0.28)
+                        if style != .homeThin {
+                            shape.fill(.ultraThinMaterial).opacity(0.28)
+                        }
                         shape.fill(Color.white.opacity(legacyWhiteOpacity))
                         LinearGradient(
                             colors: [
@@ -144,7 +164,7 @@ extension View {
         tint: Color? = nil,
         interactive: Bool = false
     ) -> some View {
-        modifier(SLGlassModifier(shape: shape, style: style))
+        modifier(SLGlassModifier(shape: shape, style: style, interactive: interactive))
     }
 
     @ViewBuilder
