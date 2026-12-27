@@ -19,12 +19,14 @@ public enum StudioAgentWorkState: Equatable, Sendable {
     case thinking(summary: String? = nil)
     case streaming(summary: String? = nil)
     case resting
+    case waiting
+    case completed
     case overworked(summary: String? = nil)
 
     public var isWorking: Bool {
         switch self {
         case .thinking, .streaming, .overworked: return true
-        case .idle, .resting: return false
+        case .idle, .resting, .waiting, .completed: return false
         }
     }
 
@@ -32,6 +34,8 @@ public enum StudioAgentWorkState: Equatable, Sendable {
         switch self {
         case .thinking(let s), .streaming(let s), .overworked(let s): return s
         case .resting: return "zZz"
+        case .waiting: return "等你回复"
+        case .completed: return "完成了"
         case .idle: return nil
         }
     }
@@ -222,6 +226,7 @@ private final class StudioAgentActor {
     let skin: StudioCharacterSkin
     let container: SKNode
     let sprite: SKSpriteNode
+    let seat: SLStudioSeat?
     let activeAura: SKShapeNode
     let selectionRing: SKShapeNode
     let bubbleNode: SKNode
@@ -237,6 +242,7 @@ private final class StudioAgentActor {
 
     init(skin: StudioCharacterSkin, stageSize: CGSize) {
         self.skin = skin
+        self.seat = SLStudioSeat(skin: skin)
         self.container = SKNode()
         self.container.name = "agent_\(skin.agentID.rawValue)"
 
@@ -288,7 +294,14 @@ private final class StudioAgentActor {
         self.container.addChild(activeAura)
         self.container.addChild(selectionRing)
         self.container.addChild(sprite)
+        if let seat { container.addChild(seat.node) }
         self.container.addChild(bubbleNode)
+    }
+
+    func stand() {
+        if let seat, !seat.node.isHidden { seat.stand() }
+        sprite.isHidden = false
+        bubbleNode.position.y = sprite.size.height + 10
     }
 
     func setActiveHighlight(_ active: Bool) {
@@ -312,7 +325,7 @@ private final class StudioAgentActor {
             bubbleNode.isHidden = true
             return
         }
-        let clipped = text.count > 14 ? String(text.prefix(13)) + "…" : text
+        let clipped = text.count > 9 ? String(text.prefix(8)) + "…" : text
         bubbleLabel.text = clipped
         let padX: CGFloat = 10
         let w = max(34, bubbleLabel.frame.width + padX * 2)
@@ -423,6 +436,36 @@ public final class SLStudioScene: SKScene {
         bg.zPosition = 0
         addChild(bg)
         self.backgroundNode = bg
+        SLStudioSeat.installDesks(in: self)
+        let amber = UIColor(red: 0.95, green: 0.67, blue: 0.29, alpha: 0.4)
+        for x: CGFloat in [394, 666, 943] {
+            let light = SKShapeNode(rectOf: CGSize(width: 93, height: 2), cornerRadius: 1)
+            light.position = denormalize(CGPoint(x: x / 1344, y: 1 - 134 / 756.0))
+            light.zPosition = 1
+            light.strokeColor = amber
+            light.fillColor = amber
+            light.glowWidth = 8
+            light.alpha = 0.3
+            light.run(.repeatForever(.sequence([
+                .fadeAlpha(to: 0.74, duration: Double.random(in: 2.7...4.5)),
+                .fadeAlpha(to: 0.3, duration: 3.3)
+            ])))
+            addChild(light)
+        }
+        let curl = CGMutablePath()
+        curl.move(to: .zero)
+        curl.addCurve(to: CGPoint(x: 3, y: 22), control1: CGPoint(x: -10, y: 7), control2: CGPoint(x: 12, y: 14))
+        let steam = SKShapeNode(path: curl)
+        steam.strokeColor = UIColor(white: 0.26, alpha: 0.65)
+        steam.zPosition = 2
+        let origin = denormalize(CGPoint(x: 0.876, y: 0.562))
+        steam.position = origin
+        steam.run(.repeatForever(.sequence([
+            .fadeAlpha(to: 0.6, duration: 0.6),
+            .group([.moveBy(x: 5, y: 15, duration: 1.9), .fadeOut(withDuration: 1.9)]),
+            .move(to: origin, duration: 0), .wait(forDuration: 0.65)
+        ])))
+        addChild(steam)
     }
 
     private func setupHotspotsAndScreens() {
@@ -443,8 +486,9 @@ public final class SLStudioScene: SKScene {
             let cursor = SKShapeNode(rectOf: CGSize(width: 14, height: 4), cornerRadius: 2)
             cursor.position = pt
             cursor.fillColor = UIColor(white: 0.15, alpha: 0.75)
-            cursor.strokeColor = .clear
-            cursor.zPosition = 8
+            cursor.zPosition = 18
+            cursor.glowWidth = 2.8
+            cursor.strokeColor = UIColor(red: 0.86, green: 0.61, blue: 0.23, alpha: 0.6)
             cursor.isHidden = true
             addChild(cursor)
             computerCursors[agentID] = cursor
@@ -456,20 +500,16 @@ public final class SLStudioScene: SKScene {
             guard let skin = skins[id] else { continue }
             let actor = StudioAgentActor(skin: skin, stageSize: size)
             actor.container.position = denormalize(skin.workAnchor)
-            actor.nextPatrolTime = TimeInterval.random(in: 2.0...5.0)
-            updateDepth(for: actor)
             addChild(actor.container)
             actors[id] = actor
+            applyState(latestStates[id] ?? .idle, to: actor)
         }
         setSelectedAgent(selectedAgent)
     }
 
     private func patrolPoint(for skin: StudioCharacterSkin) -> CGPoint {
         let targetX = CGFloat.random(in: skin.patrolXRange)
-        let minY = max(walkwayYRange.lowerBound, skin.workAnchor.y - 0.045)
-        let maxY = min(0.50, skin.workAnchor.y + 0.015)
-        let targetY = minY <= maxY ? CGFloat.random(in: minY...maxY) : skin.workAnchor.y
-        return CGPoint(x: targetX, y: targetY)
+        return CGPoint(x: targetX, y: CGFloat.random(in: walkwayYRange))
     }
 
     // MARK: - Public Sync API (Called from SwiftUI / WSS Store)
@@ -593,54 +633,48 @@ public final class SLStudioScene: SKScene {
     private func applyState(_ newState: StudioAgentWorkState, to actor: StudioAgentActor) {
         let wasWorking = actor.state.isWorking
         actor.state = newState
-        actor.setActiveHighlight(newState.isWorking)
+        actor.idleElapsed = 0
+        actor.setActiveHighlight(newState.isWorking || newState == .waiting)
         updateComputerCursor(for: actor.skin.agentID, active: newState.isWorking)
-
         switch newState {
         case .idle:
-            actor.idleElapsed = 0
-            if wasWorking {
-                actor.showBubble("搞定!", autoHideAfter: 1.8)
-            } else {
-                actor.showBubble(nil)
-            }
-            // Gently walk near the character's own workstation without crossing seats
-            let walkTarget = patrolPoint(for: actor.skin)
-            move(actor: actor, toNormalized: walkTarget) { [weak self] in
-                guard let self, case .idle = actor.state else { return }
-                self.setIdlePose(for: actor)
-            }
-
-        case .thinking(let summary), .streaming(let summary):
-            actor.idleElapsed = 0
-            actor.showBubble(summary ?? (actor.skin.agentID == .muse ? "派单中..." : "狂敲中..."))
-            move(actor: actor, toNormalized: actor.skin.workAnchor) { [weak self] in
-                guard let self, actor.state.isWorking else { return }
-                let shouldBeMessy = actor.workElapsed >= self.overworkThresholdSeconds
-                self.setActionPose(for: actor, messy: shouldBeMessy)
-            }
-
+            actor.nextPatrolTime = TimeInterval.random(in: 24...46)
+            actor.showBubble(wasWorking ? "告一段落" : nil, autoHideAfter: 1.8)
+        case .thinking(let summary):
+            actor.showBubble(summary ?? "想一想")
+        case .streaming(let summary):
+            actor.showBubble(summary ?? "正在写")
         case .overworked(let summary):
-            actor.workElapsed = max(actor.workElapsed, overworkThresholdSeconds)
-            move(actor: actor, toNormalized: actor.skin.workAnchor) { [weak self] in
-                self?.enterMessyMode(for: actor, customText: summary ?? "配额告急...")
-            }
-
-        case .resting:
+            actor.workElapsed = overworkThresholdSeconds
+            actor.showBubble(summary ?? "歇一会儿")
+        case .resting, .waiting, .completed:
             actor.workElapsed = 0
             actor.isMessyVisualActive = false
-            actor.sprite.removeAction(forKey: "messy_jitter")
-            actor.sprite.position = .zero
-            let restPoint = actor.skin.prefersBeanbagOnRest ? CGPoint(x: 0.89, y: 0.29) : actor.skin.workAnchor
-            move(actor: actor, toNormalized: restPoint) { [weak self] in
-                guard let self else { return }
-                let texName = actor.skin.actionFrameSuffix == "nap"
-                    ? "\(actor.skin.skinID)_nap"
-                    : "\(actor.skin.skinID)_idle"
-                actor.sprite.texture = StudioSkinLoader.shared.texture(named: texName)
-                actor.showBubble("zZz")
-                self.startGentleBreathing(for: actor)
-            }
+            actor.showBubble(newState == .resting ? nil : newState.bubbleText,
+                             autoHideAfter: newState == .completed ? 2.0 : nil)
+        }
+        move(actor: actor, toNormalized: actor.skin.workAnchor) { [weak self, weak actor] in
+            guard let self, let actor else { return }
+            self.sit(actor)
+        }
+    }
+
+    private func sit(_ actor: StudioAgentActor) {
+        actor.sprite.removeAllActions()
+        actor.sprite.position = .zero
+        actor.sprite.setScale(1)
+        actor.sprite.zRotation = 0
+        if actor.state.isWorking && actor.workElapsed >= overworkThresholdSeconds {
+            enterMessyMode(for: actor, customText: actor.state.bubbleText)
+        } else if let seat = actor.seat {
+            actor.sprite.isHidden = true
+            actor.container.zPosition = 10
+            actor.bubbleNode.position.y = 124
+            seat.pose(actor.state)
+        } else if actor.state.isWorking {
+            setActionPose(for: actor)
+        } else {
+            setIdlePose(for: actor)
         }
     }
 
@@ -663,11 +697,18 @@ public final class SLStudioScene: SKScene {
 
         guard dist > 6 else {
             actor.isWalking = false
+            actor.container.position = dest
+            updateDepth(for: actor)
             completion?()
             return
         }
 
+        actor.stand()
+        actor.sprite.removeAction(forKey: "messy_jitter")
+        actor.sprite.position = .zero
+        actor.sprite.setScale(1)
         actor.isWalking = true
+        updateDepth(for: actor)
         if abs(dx) > 4 {
             actor.sprite.xScale = dx < 0 ? -1.0 : 1.0
         }
@@ -714,12 +755,8 @@ public final class SLStudioScene: SKScene {
         startGentleBreathing(for: actor)
     }
 
-    private func setActionPose(for actor: StudioAgentActor, messy: Bool) {
+    private func setActionPose(for actor: StudioAgentActor) {
         actor.sprite.removeAction(forKey: "work_bob")
-        if messy {
-            enterMessyMode(for: actor, customText: actor.state.bubbleText)
-            return
-        }
         actor.isMessyVisualActive = false
         actor.sprite.removeAction(forKey: "messy_jitter")
         actor.sprite.position = .zero
@@ -736,6 +773,8 @@ public final class SLStudioScene: SKScene {
     }
 
     private func enterMessyMode(for actor: StudioAgentActor, customText: String?) {
+        actor.stand()
+        updateDepth(for: actor)
         actor.isMessyVisualActive = true
         actor.sprite.removeAction(forKey: "work_bob")
         actor.sprite.xScale = 1.0
@@ -802,16 +841,16 @@ public final class SLStudioScene: SKScene {
                 if actor.isMessyVisualActive && actor.idleElapsed >= autoRecoverIdleSeconds {
                     actor.workElapsed = 0
                     actor.isMessyVisualActive = false
-                    setIdlePose(for: actor)
+                    if !actor.isWalking { sit(actor) }
                 }
-
-                // Autonomous idle patrol strictly near each character's own workstation
-                if !actor.isWalking && currentTime >= actor.nextPatrolTime {
-                    actor.nextPatrolTime = currentTime + TimeInterval.random(in: 4.0...8.5)
-                    let dest = patrolPoint(for: actor.skin)
-                    move(actor: actor, toNormalized: dest) { [weak self] in
-                        guard let self, case .idle = actor.state else { return }
-                        self.setIdlePose(for: actor)
+                if !actor.isWalking && actor.idleElapsed >= actor.nextPatrolTime {
+                    actor.idleElapsed = 0
+                    actor.nextPatrolTime = TimeInterval.random(in: 24...46)
+                    move(actor: actor, toNormalized: patrolPoint(for: actor.skin)) { [weak self, weak actor] in
+                        guard let self, let actor, actor.state == .idle else { return }
+                        self.move(actor: actor, toNormalized: actor.skin.workAnchor) { [weak self, weak actor] in
+                            if let actor { self?.sit(actor) }
+                        }
                     }
                 }
             }
@@ -824,11 +863,22 @@ public final class SLStudioScene: SKScene {
         guard let touch = touches.first else { return }
         let location = touch.location(in: self)
 
+        // The monitor in front of a seated actor owns its small overlapping hit region.
+        for (id, anchor) in computerScreenAnchors {
+            let point = denormalize(anchor)
+            if abs(point.x - location.x) < 19, abs(point.y - location.y) < 15 {
+                haptic.impactOccurred()
+                setSelectedAgent(id)
+                onInteract?(.computer(id))
+                return
+            }
+        }
         // 1. Check characters first (front-most zPosition wins)
         let sortedActors = actors.values.sorted { $0.container.zPosition > $1.container.zPosition }
         for actor in sortedActors {
             let localPt = actor.container.convert(location, from: self)
-            let hitRect = actor.sprite.frame.insetBy(dx: -8, dy: -8)
+            let hitRect = actor.sprite.isHidden ? CGRect(x: -47, y: -16, width: 94, height: 126)
+                : actor.sprite.frame.insetBy(dx: -8, dy: -8)
             if hitRect.contains(localPt) {
                 haptic.impactOccurred()
                 bounceAgent(actor)
@@ -856,7 +906,12 @@ public final class SLStudioScene: SKScene {
             .scale(to: 1.12, duration: 0.08),
             .scale(to: 1.0, duration: 0.12)
         ])
-        actor.sprite.run(pop)
+        if actor.sprite.isHidden {
+            actor.seat?.node.run(.sequence([.moveBy(x: 0, y: 4, duration: 0.09),
+                                           .moveBy(x: 0, y: -4, duration: 0.14)]))
+        } else {
+            actor.sprite.run(pop)
+        }
         if actor.state == .idle {
             let quips: [StudioAgentID: String] = [
                 .muse: "催一下进度",
@@ -895,8 +950,14 @@ public final class SLStudioScene: SKScene {
         case .coffeeMachine:
             triggerCoffeeRefresh()
         case .beanbag:
-            if !demonstratingOverwork, let doubao = actors[.doubao], !doubao.state.isWorking {
+            if !demonstratingOverwork, !isCoffeeBreakActive, let doubao = actors[.doubao],
+               !doubao.state.isWorking, !doubao.isWalking, doubao.state != .waiting {
                 applyState(.resting, to: doubao)
+                doubao.stand()
+                updateDepth(for: doubao)
+                doubao.sprite.texture = StudioSkinLoader.shared.texture(named: "\(doubao.skin.skinID)_nap")
+                doubao.showBubble("zZz")
+                startGentleBreathing(for: doubao)
             }
         case .computer(let id):
             setSelectedAgent(id)

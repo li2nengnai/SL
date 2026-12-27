@@ -227,7 +227,8 @@ struct Home: View {
         }
         .sheet(isPresented: $graph) { GraphLab() }
         .fullScreenCover(isPresented: $studio, onDismiss: afterStudioDismiss) {
-            SLStudioStageHostView(client: remoteClient, onConnectRemote: {
+            SLStudioStageHostView(client: remoteClient, onConnectRemote: { selected in
+                remoteTargetSlot = selected == .muse ? nil : selected.rawValue
                 pendingRemoteAfterStudio = true
                 studio = false
             })
@@ -730,7 +731,7 @@ private struct SLStudioStageHostView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @ObservedObject var client: RemoteClient
-    let onConnectRemote: () -> Void
+    let onConnectRemote: (StudioAgentID) -> Void
 
     @State private var selectedAgent: StudioAgentID = .muse
     @State private var statusHint = "轻点小动物、电脑、白板或咖啡机互动"
@@ -796,7 +797,7 @@ private struct SLStudioStageHostView: View {
             .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
             .accessibilityIdentifier("studio-orientation-toggle")
 
-            Button(action: onConnectRemote) {
+            Button { onConnectRemote(selectedAgent) } label: {
                 Label("连接电脑", systemImage: "display")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)

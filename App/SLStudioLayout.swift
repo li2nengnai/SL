@@ -5,16 +5,16 @@ struct SLStudioDeskAnchor {
     let y: CGFloat
     let coffeePos: CGPoint
 
-    // Artwork uses a top-left origin. SpriteKit positions the actor's feet from the bottom.
-    var workPosition: CGPoint { CGPoint(x: x, y: (100 - y * 100).rounded() / 100) }
+    // Seat contact on the 1344 × 756 illustration, measured from its top left.
+    var workPosition: CGPoint { CGPoint(x: x / 1344, y: 1 - y / 756) }
 }
 
 enum SLStudioAnchors {
-    static let muse = SLStudioDeskAnchor(x: 0.21, y: 0.63, coffeePos: CGPoint(x: 0.60, y: 0.28))
-    static let antigravity = SLStudioDeskAnchor(x: 0.35, y: 0.68, coffeePos: CGPoint(x: 0.67, y: 0.25))
-    static let codex = SLStudioDeskAnchor(x: 0.54, y: 0.63, coffeePos: CGPoint(x: 0.74, y: 0.29))
-    static let dsh = SLStudioDeskAnchor(x: 0.74, y: 0.65, coffeePos: CGPoint(x: 0.81, y: 0.25))
-    static let doubao = SLStudioDeskAnchor(x: 0.87, y: 0.71, coffeePos: CGPoint(x: 0.88, y: 0.29))
+    static let muse = SLStudioDeskAnchor(x: 285, y: 456, coffeePos: CGPoint(x: 0.60, y: 0.28))
+    static let antigravity = SLStudioDeskAnchor(x: 440, y: 473, coffeePos: CGPoint(x: 0.67, y: 0.25))
+    static let codex = SLStudioDeskAnchor(x: 721, y: 469, coffeePos: CGPoint(x: 0.74, y: 0.29))
+    static let dsh = SLStudioDeskAnchor(x: 963, y: 472, coffeePos: CGPoint(x: 0.81, y: 0.25))
+    static let doubao = SLStudioDeskAnchor(x: 1251, y: 491, coffeePos: CGPoint(x: 0.88, y: 0.29))
 
     static func desk(for id: StudioAgentID) -> SLStudioDeskAnchor {
         switch id {

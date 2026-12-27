@@ -235,7 +235,7 @@ private struct RemoteSlotDTO: Decodable {
 }
 
 private struct StudioMessage: Decodable, Equatable {
-    enum Role: String, Decodable { case user, assistant }
+    enum Role: String, Decodable { case user, assistant, tool }
     let role: Role
     let text: String
 }
@@ -243,6 +243,14 @@ private struct StudioMessage: Decodable, Equatable {
 private struct StudioBubble: Equatable {
     let text: String
     let sent: Bool
+    var isTool = false
+
+    var code: Bool { text.contains("```") }
+
+    var folds: Bool {
+        isTool || code || text.prefix(361).count > 360 ||
+            text.split(separator: "\n", maxSplits: 6, omittingEmptySubsequences: false).count > 6
+    }
 
     private static let controls: Set<String> = [
         "最小化", "最大化", "还原", "关闭", "返回", "前进", "菜单", "设置", "帮助", "更多", "搜索",
@@ -260,14 +268,13 @@ private struct StudioBubble: Equatable {
             var cards: [Self] = []
             for message in structured {
                 var mine = message.role == .user
-                if mine || agent != "Codex", let index = sent[next...].firstIndex(of: message.text) {
+                if message.role != .tool, mine || agent != "Codex", let index = sent[next...].firstIndex(of: message.text) {
                     next = index + 1
                     mine = true
                 }
-                let paragraphs = message.text.count > 480 ? message.text.components(separatedBy: "\n\n") : [message.text]
-                for paragraph in paragraphs where !paragraph.isEmpty {
-                    cards.append(Self(text: paragraph, sent: mine))
-                }
+                guard !message.text.isEmpty else { continue }
+                let tool = message.role == .tool || message.text.hasPrefix("工具输出") || message.text.hasPrefix("Tool output:")
+                cards.append(Self(text: message.text, sent: mine, isTool: tool))
             }
             return cards + sent[next...].map { Self(text: $0, sent: true) }
         }
@@ -322,9 +329,55 @@ private struct StudioBubble: Equatable {
     }
 }
 
+private struct StudioReplyCard: View {
+    let bubble: StudioBubble
+    let agent: String
+    @State private var expanded = false
+
+    var body: some View {
+        let compact = bubble.folds && !expanded
+        let technical = bubble.code || bubble.isTool
+        let title = bubble.sent ? "我" : (bubble.isTool ? "工具输出" : agent)
+        let icon = bubble.sent ? "person.fill" : (technical ? "terminal" : "bubble.left")
+        VStack(alignment: .leading, spacing: 7) {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(bubble.sent ? Color.accentColor : Color.secondary)
+            Text(verbatim: compact ? String(bubble.text.prefix(240)) : bubble.text)
+                .font(technical ? .footnote.monospaced() : .body)
+                .lineLimit(compact ? 4 : nil)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+            if bubble.folds {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Label(expanded ? "收起" : (technical ? "展开输出" : "阅读全文"),
+                          systemImage: expanded ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(bubble.sent ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(bubble.sent ? .leading : .trailing, 28)
+        .frame(maxWidth: .infinity, alignment: bubble.sent ? .trailing : .leading)
+    }
+}
+
 fileprivate extension RemoteAgentSlot {
     func workState(_ dispatch: SLDispatch.Status?, stateOverride: String?) -> StudioAgentWorkState {
         guard online else { return .resting }
+        switch dispatch {
+        case .review, .uncertain, .pasted: return .waiting
+        case .done where !activeOutput && stateOverride != "overworked": return .completed
+        case .sending, .submitted: return activeOutput ? .streaming() : .thinking()
+        default: break
+        }
         switch stateOverride {
         case "overworked": return .overworked()
         case "streaming": return .streaming()
@@ -333,7 +386,7 @@ fileprivate extension RemoteAgentSlot {
         case "idle": return .idle
         default:
             if activeOutput { return .streaming() }
-            if dispatch == .submitted || dispatch == .sending { return .thinking() }
+            if dispatch == .running { return .streaming() }
             return .idle
         }
     }
@@ -510,10 +563,21 @@ final class RemoteClient: NSObject, ObservableObject {
                 : (status.stage.isEmpty ? "在岗" : status.stage)
             var result: [StudioAgentID: StudioAgentWorkState] = [:]
             for id in StudioAgentID.allCases {
-                if !status.isDemo && !status.alive {
+                if let dispatch = dispatchStatus[id.rawValue],
+                   let slot = slots.first(where: { $0.slot == id.rawValue && $0.online }),
+                   dispatch != .ready && dispatch != .rejected {
+                    result[id] = slot.workState(dispatch, stateOverride: slotStates[id.rawValue])
+                } else if !status.isDemo && !status.alive {
                     result[id] = .resting
                 } else if let work = status.agents[id.rawValue] {
-                    result[id] = work.isEmpty ? .resting : .streaming(summary: work)
+                    switch work.lowercased() {
+                    case "": result[id] = .resting
+                    case "idle": result[id] = .idle
+                    case "thinking": result[id] = .thinking()
+                    case "waiting", "awaiting_reply", "needs_input": result[id] = .waiting
+                    case "done", "completed": result[id] = .completed
+                    default: result[id] = .streaming(summary: work)
+                    }
                 } else if id == active {
                     result[id] = status.isDemo ? .thinking(summary: summary) : .streaming(summary: summary)
                 } else {
@@ -2189,6 +2253,12 @@ extension RemoteClient {
         precondition(StudioBubble.chat("8d\n设置", agent: "Codex", sent: ["检查", "继续"], structured: messages) ==
                      [StudioBubble(text: "检查", sent: true), StudioBubble(text: "已完成", sent: false),
                       StudioBubble(text: "继续", sent: true)])
+        let code = "```swift\nlet x = 1\n\n" + String(repeating: "print(x)\n", count: 60) + "```"
+        let tools = StudioBubble.chat("", agent: "Codex", sent: [], structured: [
+            StudioMessage(role: .assistant, text: code), StudioMessage(role: .tool, text: "exit 0")
+        ])
+        precondition(tools.count == 2 && tools[0].text == code && tools.allSatisfy(\.folds) && tools[1].isTool)
+        precondition(!chat[0].folds)
         let slv1 = Data([0x53, 0x4C, 0x56, 0x31, 1, 2, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0x0F, 0x42, 0x40,
                          7, 0x80, 4, 0x38, 0, 2, 1, 0, 0x73, 0x31, 0, 0, 0, 1, 0x65])
         let idr = SLVideoPacket(slv1, sid: "s1")
@@ -2437,11 +2507,15 @@ extension RemoteClient {
         precondition(client.agentStates[.antigravity] == .thinking())
         precondition(client.agentStates[.muse]?.isWorking == true)
         // Studio 2.0: studio_status live/demo sync, 5 anchors, draft-only guard
-        precondition(StudioCharacterSkin.defaultSkins[.muse]?.workAnchor == CGPoint(x: 0.21, y: 0.37))
-        precondition(StudioCharacterSkin.defaultSkins[.antigravity]?.workAnchor == CGPoint(x: 0.35, y: 0.32))
-        precondition(StudioCharacterSkin.defaultSkins[.codex]?.workAnchor == CGPoint(x: 0.54, y: 0.37))
-        precondition(StudioCharacterSkin.defaultSkins[.dsh]?.workAnchor == CGPoint(x: 0.74, y: 0.35))
-        precondition(StudioCharacterSkin.defaultSkins[.doubao]?.workAnchor == CGPoint(x: 0.87, y: 0.29))
+        let contacts: [StudioAgentID: CGPoint] = [
+            .muse: CGPoint(x: 285, y: 456), .antigravity: CGPoint(x: 440, y: 473),
+            .codex: CGPoint(x: 721, y: 469), .dsh: CGPoint(x: 963, y: 472), .doubao: CGPoint(x: 1251, y: 491)
+        ]
+        for (id, point) in contacts {
+            let anchor = StudioCharacterSkin.defaultSkins[id]!.workAnchor
+            precondition(abs(anchor.x * 1344 - point.x) < 1 && abs((1-anchor.y) * 756 - point.y) < 1)
+        }
+        client.dispatchStatus.removeAll()
         client.handleMessage(.string(#"{"type":"studio_status","ticket":"SL-Studio-2.0","stage":"coding","agent":"antigravity","alive":true,"last_poll":"14:20:00","demo":false,"ts":1798266000}"#), ws: ws, gen: 0)
         precondition(client.studioStatus?.ticket == "SL-Studio-2.0" && client.studioStatus?.alive == true && !client.isStudioDemoMode)
         precondition(client.agentStates[.antigravity]?.isWorking == true && client.agentStates[.codex] == .resting)
@@ -2450,6 +2524,11 @@ extension RemoteClient {
         client.handleMessage(.string(#"{"type":"studio_status","agent":"codex","alive":true,"agents":{"codex":"exec","dsh":"review","muse":""}}"#), ws: ws, gen: 0)
         precondition(client.agentStates[.codex]?.isWorking == true && client.agentStates[.dsh]?.isWorking == true)
         precondition(client.agentStates[.muse] == .resting)
+        client.dispatchStatus["antigravity"] = .review
+        precondition(client.agentStates[.antigravity] == .waiting)
+        client.dispatchStatus["antigravity"] = .done
+        precondition(client.agentStates[.antigravity] == .completed)
+        client.dispatchStatus.removeAll()
         client.writeDraftOnly("仅写草稿不回车", for: "dsh")
         precondition(client.commandDraft == "仅写草稿不回车" && client.pendingPaste == nil)
         // P2-01: deep-link slot survives background suspend resume and resume-probe reconnect
@@ -3299,6 +3378,10 @@ struct RemoteView: View {
             return s.map { "在岗 · \($0)" } ?? "在岗"
         case .overworked(let s):
             return s.map { "过劳 · \($0)" } ?? "过劳"
+        case .waiting:
+            return "等你回复"
+        case .completed:
+            return "已完成"
         case .resting:
             return "休息中"
         case .idle:
@@ -3598,8 +3681,11 @@ struct RemoteView: View {
             case .computer(let id):
                 inputFocused = false
                 showBoard = false
-                selectStudioAgent(id)
-                showLog = true
+                showLog = false
+                client.studioAgent = id
+                if client.isViewReady, client.slots.contains(where: { $0.slot == id.rawValue && $0.online }) {
+                    client.selectSlot(id.rawValue, openVideo: true)
+                }
             case .agent(let id):
                 openAgentCard(id)
             case .coffeeMachine:
@@ -3753,20 +3839,7 @@ struct RemoteView: View {
                             Text("暂无对话").foregroundStyle(.secondary)
                         }
                         ForEach(bubbles.indices, id: \.self) { index in
-                            let bubble = bubbles[index]
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label(bubble.sent ? "我" : id.title, systemImage: bubble.sent ? "person.fill" : "sparkles")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(bubble.sent ? Color.accentColor : Color.secondary)
-                                Text(verbatim: bubble.text)
-                                    .lineSpacing(3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(bubble.sent ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.06),
-                                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .padding(bubble.sent ? .leading : .trailing, 28)
-                            .frame(maxWidth: .infinity, alignment: bubble.sent ? .trailing : .leading)
+                            StudioReplyCard(bubble: bubbles[index], agent: id.title)
                         }
                     }
                     Color.clear.frame(height: 1).id("end")
@@ -3778,7 +3851,12 @@ struct RemoteView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(id == .muse ? .top : .bottom)
-            .onChange(of: output) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: output) { _, _ in
+                if showLog || messages == nil { proxy.scrollTo("end", anchor: .bottom) }
+            }
+            .onChange(of: messages?.count) { _, _ in
+                if !showLog { proxy.scrollTo("end", anchor: .bottom) }
+            }
             .onChange(of: lines.last?.id) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
         }
         .id(id)
