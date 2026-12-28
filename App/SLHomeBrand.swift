@@ -20,6 +20,105 @@ extension RemoteStage {
     }
 }
 
+/// A 131 × 34 optical grid. The oblique cuts echo the opening in the sky.
+private struct SkylineWordmark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width / 131, rect.height / 34)
+        return Self.outline.applying(CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                                       tx: rect.minX, ty: rect.midY - 16 * scale))
+    }
+
+    private static let outline: Path = {
+        var path = Path()
+        func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: CGPoint(x: x, y: y)) }
+        func line(_ x: CGFloat, _ y: CGFloat) { path.addLine(to: CGPoint(x: x, y: y)) }
+        func curve(_ ax: CGFloat, _ ay: CGFloat, _ bx: CGFloat, _ by: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+            path.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: ax, y: ay), control2: CGPoint(x: bx, y: by))
+        }
+
+        // Sky
+        move(19.2, 6.2)
+        curve(17.9, 2.4, 14.4, 0.5, 9.8, 0.5)
+        curve(4.7, 0.5, 0.9, 3.4, 0.9, 7.9)
+        curve(0.9, 16.9, 15.9, 13.1, 15.9, 19.1)
+        curve(15.9, 21.6, 13.5, 23, 10.2, 23)
+        curve(6.8, 23, 4.4, 21.6, 3.5, 18.5)
+        line(0, 20)
+        curve(1.3, 24.4, 5.1, 26.5, 10.1, 26.5)
+        curve(15.8, 26.5, 19.9, 23.6, 19.9, 18.9)
+        curve(19.9, 9.4, 4.9, 13.1, 4.9, 7.6)
+        curve(4.9, 5.3, 7.1, 4, 9.8, 4)
+        curve(12.7, 4, 14.8, 5.1, 15.7, 7.7)
+        path.closeSubpath()
+
+        move(23.4, 1.6)
+        line(27.2, 0)
+        line(27.2, 15.1)
+        line(34.6, 7.8)
+        line(39.5, 7.8)
+        line(31.6, 15.5)
+        line(40.1, 26)
+        line(35.2, 26)
+        line(28.9, 18)
+        line(27.2, 19.7)
+        line(27.2, 26)
+        line(23.4, 26)
+        path.closeSubpath()
+
+        move(40.9, 7.8)
+        line(45.1, 7.8)
+        line(50.8, 21.6)
+        line(56.1, 7.8)
+        line(60.2, 7.8)
+        line(49.7, 33.3)
+        line(45.6, 33.3)
+        line(48.8, 26)
+        path.closeSubpath()
+
+        // Line
+        move(63.2, 1)
+        line(66.5, 1)
+        line(66.5, 23)
+        line(81.5, 23)
+        line(80.2, 26)
+        line(63.2, 26)
+        path.closeSubpath()
+        path.addEllipse(in: CGRect(x: 84.2, y: 0.9, width: 3.8, height: 3.8))
+        path.addRect(CGRect(x: 84.7, y: 7.8, width: 2.8, height: 18.2))
+
+        move(92.5, 7.8)
+        line(95.3, 7.8)
+        line(95.3, 10.6)
+        curve(96.6, 8.5, 98.7, 7.4, 101.8, 7.4)
+        curve(106.2, 7.4, 109, 10.4, 109, 15.3)
+        line(109, 26)
+        line(106.1, 26)
+        line(106.1, 15.5)
+        curve(106.1, 12, 104.3, 10, 101.2, 10)
+        curve(97.7, 10, 95.4, 12.5, 95.4, 16.4)
+        line(95.4, 26)
+        line(92.5, 26)
+        path.closeSubpath()
+
+        move(130.5, 17.9)
+        line(115.5, 17.9)
+        curve(115.9, 21.7, 118.5, 23.9, 122.1, 23.9)
+        curve(124.8, 23.9, 126.6, 22.8, 127.9, 20.7)
+        line(130.1, 22)
+        curve(128.5, 24.9, 125.6, 26.4, 122, 26.4)
+        curve(116.3, 26.4, 112.5, 22.5, 112.5, 16.9)
+        curve(112.5, 11.4, 116.4, 7.4, 121.7, 7.4)
+        curve(127.4, 7.4, 131, 11.6, 130.5, 17.9)
+        path.closeSubpath()
+        move(115.6, 15.5)
+        line(127.6, 15.5)
+        curve(127.2, 12.1, 125, 9.9, 121.7, 9.9)
+        curve(118.5, 9.9, 116.2, 12.2, 115.6, 15.5)
+        path.closeSubpath()
+        return path
+    }()
+}
+
 struct SLGlassTopBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.slTyndall) private var tyndall
@@ -45,22 +144,17 @@ struct SLGlassTopBar: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 0.5) {
-                    Text("Sky")
-                        .font(.custom("Palatino-Italic", fixedSize: 38))
-                        .tracking(-1.1)
-                    Text("Line")
-                        .font(.custom("Palatino-Roman", fixedSize: 34))
-                        .tracking(-0.7)
-                }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .foregroundStyle(darkSky ? Color(red: 0.94, green: 0.93, blue: 0.90) : skyInk)
-                .shadow(color: halo, radius: 1.6, y: 0.5)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("SkyLine")
-                .accessibilityAddTraits(.isHeader)
-                .padding(.leading, 6)
+                SkylineWordmark()
+                    .fill(darkSky ? Color(red: 0.94, green: 0.93, blue: 0.90) : skyInk,
+                          style: FillStyle(eoFill: true))
+                    .frame(maxWidth: 134)
+                    .frame(height: 38)
+                    .shadow(color: halo, radius: 1.4)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("SkyLine")
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.leading, 6)
+                    .layoutPriority(1)
 
                 Spacer(minLength: 0)
 

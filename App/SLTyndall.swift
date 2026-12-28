@@ -22,6 +22,8 @@ final class SLTyndallField {
     @ObservationIgnored private var canvas: CGSize = .zero
     @ObservationIgnored private var anchors: [String: CGRect] = [:]
     @ObservationIgnored private(set) var focus: CGPoint = .zero
+    @ObservationIgnored private var guide: CGPoint = .zero
+    @ObservationIgnored private(set) var slope: CGFloat = 0.4
     @ObservationIgnored private(set) var target = "sky-word-1"
     @ObservationIgnored private var lastStep: TimeInterval = 0
     @ObservationIgnored private var nextCruise: TimeInterval = 0
@@ -51,7 +53,10 @@ final class SLTyndallField {
     var interval: Double { lowPower ? 1.0 / 30 : (fast ? 1.0 / 120 : 1.0 / 60) }
 
     func resize(_ size: CGSize) {
-        if canvas == .zero { focus = CGPoint(x: size.width * 0.33, y: size.height * 0.65) }
+        if canvas == .zero {
+            focus = CGPoint(x: size.width * 0.33, y: size.height * 0.65)
+            guide = focus
+        }
         canvas = size
     }
 
@@ -129,17 +134,19 @@ final class SLTyndallField {
         } else if target == "top-shortcuts" {
             aim.x = frame.minX + shortcutX * frame.width
         }
-        let blend: CGFloat = 1 - exp(-dt * (manual ? 13 : 2.65))
-        // Sweep about the fixed cloud opening, changing throw and angle independently.
+        // Two short eases keep the landing responsive without snapping when the nearest word changes.
         let previous = focus
-        let origin = sun
-        let dx = focus.x - origin.x, dy = focus.y - origin.y
-        let ax = aim.x - origin.x, ay = aim.y - origin.y
-        let angle = atan2(dx, dy)
-        let turn = atan2(ax, ay) - angle
-        let bearing = angle + atan2(sin(turn), cos(turn)) * blend
-        let distance = hypot(dx, dy) * (1 - blend) + hypot(ax, ay) * blend
-        focus = CGPoint(x: origin.x + sin(bearing) * distance, y: origin.y + cos(bearing) * distance)
+        let blend = CGFloat(1 - exp(-dt * (manual ? 17.5 : 4.3)))
+        guide.x += (aim.x - guide.x) * blend
+        guide.y += (aim.y - guide.y) * blend
+        focus.x += (guide.x - focus.x) * blend
+        focus.y += (guide.y - focus.y) * blend
+
+        // The high veil follows a narrower arc than the pool of light on the foreground.
+        let aspect = canvas.width / canvas.height
+        let run = (sun.x - focus.x) / max(canvas.height * 0.52, focus.y - sun.y) / aspect
+        let slant = aspect * (0.84 + 0.46 * tanh(2.1 * (run - 0.825)))
+        slope += (slant - slope) * CGFloat(1 - exp(-dt * (manual ? 4.2 : 2.55)))
         let speed = Double(hypot(focus.x - previous.x, focus.y - previous.y)) / dt
 
         if pendingLanding, manual, hypot(aim.x - focus.x, aim.y - focus.y) < 6 {
@@ -243,6 +250,11 @@ final class SLTyndallField {
         field.steer(to: CGPoint(x: 360, y: 90))
         for tick in 211...270 { field.step(Double(tick) / 60) }
         precondition(field.light(on: shortcuts, glass: true).offset > 0.6)
+        field.register("library", frame: CGRect(x: 318, y: 752, width: 54, height: 54))
+        field.steer(to: CGPoint(x: 345, y: 779))
+        for tick in 271...336 { field.step(Double(tick) / 60) }
+        precondition(abs(field.focus.x - 345) < 1 && abs(field.focus.y - 779) < 1)
+        precondition(origin.x - (field.focus.y - origin.y) * field.slope < 393 * 0.72)
         precondition(field.sun == origin && origin.x > 393)
     }
     #endif
@@ -334,7 +346,9 @@ struct SLTyndallLayer: View {
                 .float(time.truncatingRemainder(dividingBy: 10_000)),
                 .float2(sun.x, sun.y),
                 .float2(focus.x, focus.y),
-                .float((dark ? 0.93 : 1.08) * (0.82 + 0.5 * c) * (1 + 0.18 * field.flash + 0.25 * field.bloom)),
+                .float(field.slope),
+                .float(0.10 * field.flash + 0.28 * field.bloom),
+                .float((dark ? 0.93 : 1.08) * (0.82 + 0.5 * c)),
                 .color(warm),
                 .color(shade),
                 .float((dark ? 1.2 : 1.65) * (0.75 + 0.6 * c)),
@@ -397,14 +411,29 @@ struct SLMeadowAction: ViewModifier {
         }
     }()
 
-    /// A handful of dew points on the flower heads; they only catch light inside the beam.
-    private static let dew: [(x: CGFloat, y: CGFloat, size: CGFloat, speed: Double, phase: Double)] =
-        (0..<9).map { index in
-            let f = Double(index)
-            func fraction(_ v: Double) -> Double { v - floor(v) }
-            return (CGFloat(fraction(0.137 + f * 0.618)), CGFloat(7 + fraction(f * 0.431) * 9),
-                    CGFloat(fraction(f * 0.73)), 0.9 + fraction(f * 0.37) * 0.8, f * 2.1)
+    // Flower centres in the middle 1024 × 160 crop. Warp the glints with the petals.
+    private static let flowers = [
+        CGPoint(x: 138, y: 68), CGPoint(x: 157, y: 31), CGPoint(x: 317, y: 47),
+        CGPoint(x: 430, y: 53), CGPoint(x: 459, y: 31), CGPoint(x: 531, y: 45),
+        CGPoint(x: 681, y: 73), CGPoint(x: 745, y: 52), CGPoint(x: 840, y: 31), CGPoint(x: 871, y: 67)
+    ]
+
+    private func dew(time: TimeInterval, x: CGFloat, amount: CGFloat) -> some View {
+        Canvas { context, size in
+            for (index, flower) in Self.flowers.enumerated() {
+                let center = CGPoint(x: flower.x * size.width / 1024, y: flower.y * size.height / 160)
+                let distance = Double((center.x - x) / 61)
+                let pulse = sin(time * (0.9 + 0.18 * Double(index % 4)) + Double(index) * 2.1)
+                let glint = Double(amount) * exp(-distance * distance) * (0.55 + 0.45 * pulse)
+                guard glint > 0.04 else { continue }
+                let radius = 2.8 - flower.y / 80
+                let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
+                let tint = Gradient(colors: [.white.opacity(0.84 * glint),
+                                             Color(red: 1, green: 0.95, blue: 0.84).opacity(0.21 * glint), .clear])
+                context.fill(Path(ellipseIn: bounds), with: .radialGradient(tint, center: center, startRadius: 0, endRadius: radius))
+            }
         }
+    }
 
     private func meadow(time: TimeInterval, x: CGFloat, amount: CGFloat, bloom: CGFloat) -> some View {
         let entry = UnitPoint(x: x / frame.width, y: 0)
@@ -422,14 +451,18 @@ struct SLMeadowAction: ViewModifier {
             ZStack {
                 ForEach(Self.foliage.indices, id: \.self) { layer in
                     let pair = Self.foliage[layer]
+                    let depth = CGFloat(layer)
                     pair.shade.resizable()
                         .overlay {
                             if amount > 0.003 {
+                                let source = UnitPoint(x: entry.x + (1 - depth) * 5 / frame.width, y: 0.16 + 0.08 * depth)
                                 pair.sun.resizable()
-                                    .mask(RadialGradient(colors: [.white, .white.opacity(0.54), .clear],
-                                                         center: UnitPoint(x: entry.x, y: 0.36),
-                                                         startRadius: 4, endRadius: 92))
-                                    .opacity(amount * 0.76)
+                                    .mask(RadialGradient(colors: [.white, .white.opacity(0.66), .clear],
+                                                         center: source, startRadius: 2, endRadius: 100 - 18 * depth))
+                                    .opacity(Double(amount * (0.96 - 0.12 * depth)))
+                            }
+                            if layer == 1 && amount > 0.02 {
+                                dew(time: time, x: x, amount: amount)
                             }
                         }
                         .frame(width: frame.width, height: 40)
@@ -438,25 +471,6 @@ struct SLMeadowAction: ViewModifier {
                             .float(time.truncatingRemainder(dividingBy: 72) / 72),
                             .float(x), .float(amount), .float(Float(layer))
                         ), maxSampleOffset: CGSize(width: 14, height: 19), isEnabled: tyndall?.running == true)
-                }
-                if amount > 0.02 {
-                    Canvas { context, size in
-                        for drop in Self.dew {
-                            let px = drop.x * size.width
-                            let k = (px - x) / 70
-                            let glint = Double(amount) * exp(-Double(k * k)) * (0.55 + 0.45 * sin(time * drop.speed + drop.phase))
-                            guard glint > 0.04 else { continue }
-                            let r = 1.1 + 0.6 * drop.size
-                            let center = CGPoint(x: px, y: drop.y)
-                            context.fill(
-                                Path(ellipseIn: CGRect(x: px - r * 2.2, y: drop.y - r * 2.2, width: r * 4.4, height: r * 4.4)),
-                                with: .radialGradient(Gradient(colors: [.white.opacity(0.85 * glint),
-                                                                        Color(red: 1, green: 0.95, blue: 0.84).opacity(0.22 * glint),
-                                                                        .clear]),
-                                                      center: center, startRadius: 0, endRadius: r * 2.2))
-                        }
-                    }
-                    .frame(width: frame.width, height: 40)
                 }
             }
             .offset(y: -27)
