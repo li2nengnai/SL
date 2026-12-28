@@ -101,6 +101,8 @@ struct Home: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var tyndall = SLTyndallField()
+    @State private var tiltSensor = SLTiltSensor()
+    @AppStorage("sl.skyContrast") private var skyContrast = 0.65
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @GestureState private var steeringLight = false
     @StateObject private var remoteClient = RemoteClient()
@@ -146,7 +148,9 @@ struct Home: View {
     private var homeForegroundHidden: Bool { page != nil || editor != nil }
     private var homeActive: Bool { page == nil && editor == nil && study == nil && !graph && !remote && !studio }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
-    private var beamRunning: Bool { homeActive && desk.problem == nil && desk.data.motion && !reduce && !lowPower && scenePhase == .active }
+    private var beamRunning: Bool { homeActive && desk.problem == nil && desk.data.motion && !reduce && scenePhase == .active }
+    /// Light ink once the sky is pressed down far enough; deep ink over bright morning mist.
+    private var skyInk: SLSkyInk { SLSkyInk(light: scheme == .dark || skyContrast >= 0.5) }
 
     var body: some View {
         ZStack {
@@ -159,6 +163,8 @@ struct Home: View {
             .padding(.horizontal, 21)
             .padding(.top, 12)
             .padding(.bottom, 12)
+            .environment(\.slSkyInk, skyInk)
+            .animation(reduce ? nil : .easeInOut(duration: 0.45), value: skyInk)
             .environment(\.colorScheme, .dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(homeForegroundHidden ? 0 : 1)
@@ -179,6 +185,7 @@ struct Home: View {
                     closePanel()
                 }, close: closePanel, editingTool: $panelEditingTool)
                 .environmentObject(remoteClient)
+                .environment(\.colorScheme, selected == .options && skyInk.light ? .dark : scheme)
                 .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 .zIndex(20)
             }
@@ -188,9 +195,9 @@ struct Home: View {
         .background {
             ZStack {
                 Sky(active: beamRunning, live: desk.data.motion && !lowPower, speed: desk.data.speed)
-                SLTyndallLayer(field: tyndall, running: beamRunning, steering: steeringLight)
-                    .opacity(homeForegroundHidden ? 0 : 1)
-                    .animation(reduce ? nil : .easeInOut(duration: 0.35), value: homeForegroundHidden)
+                SLTyndallLayer(field: tyndall, running: beamRunning, preview: page == .options, contrast: skyContrast)
+                    .opacity(homeForegroundHidden && page != .options ? 0 : 1)
+                    .animation(reduce ? nil : .easeInOut(duration: 0.35), value: homeForegroundHidden && page != .options)
             }
         }
         .environment(\.slTyndall, SLTyndallContext(field: tyndall, running: beamRunning))
@@ -206,6 +213,14 @@ struct Home: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
+        .onChange(of: lowPower, initial: true) { _, value in
+            tyndall.lowPower = value
+        }
+        .onChange(of: beamRunning, initial: true) { _, running in
+            // Motion sampling lives and dies with the beam: panels, background and Reduce Motion stop it.
+            if running { tiltSensor.start(tyndall) } else { tiltSensor.stop(tyndall) }
+        }
+        .onDisappear { tiltSensor.stop(tyndall) }
         .onChange(of: remote || studio) { _, presented in
             SLOrientationLocker.setLandscapeAllowed(presented || pendingRemoteAfterStudio)
         }
@@ -324,7 +339,7 @@ struct Home: View {
                 }
             } else {
                 SLGlassTopBar(
-                    darkSky: scheme == .dark,
+                    darkSky: skyInk.light,
                     spaceName: active.name,
                     stage: remoteClient.stage,
                     onSpaceTap: { page = .spaces },
@@ -399,7 +414,7 @@ struct Home: View {
             .background(alignment: .bottomLeading) {
                 if !editing && !brandOccluded {
                     SLHorizonBrandView(maxWidth: brandFrame.width)
-                        .shadow(color: .black.opacity(0.32), radius: 1.5, y: 1)
+                        .shadow(color: skyInk.halo, radius: 1.5, y: 1)
                         .padding(.bottom, 20)
                         .allowsHitTesting(false)
                 }

@@ -32,10 +32,19 @@ struct Panel: View {
     @AppStorage("sl.stillEnhance") private var stillEnhance = true
     @AppStorage("sl.edgeFrost") private var edgeFrost = true
     @AppStorage("sl.homeMotto") private var homeMotto = "云端常明"
+    @AppStorage("sl.skyContrast") private var skyContrast = 0.65
     @AppStorage("sl.voicePolish") private var voicePolish = true
     @AppStorage("sl.voiceCancelHysteresis") private var voiceCancelHysteresis = true
 
     private var active: Space { desk.data.active }
+    private var skyContrastLabel: String {
+        switch skyContrast {
+        case ..<0.25: "晨雾"
+        case ..<0.5: "薄光"
+        case ..<0.75: "天光"
+        default: "降临"
+        }
+    }
     private var visibleSpaces: [Space] {
         desk.data.visibleSpaces(showStudyModules: showStudyModules)
     }
@@ -370,6 +379,29 @@ struct Panel: View {
                     }
                     .frame(minHeight: 48)
                     .padding(.horizontal, 16)
+
+                    rowDivider
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("天光反差")
+                            Spacer()
+                            Text(skyContrastLabel)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.opacity)
+                        }
+                        Slider(value: $skyContrast, in: 0...1) {
+                            Text("天光反差")
+                        } minimumValueLabel: {
+                            Text("晨雾").font(.caption2).foregroundStyle(.secondary)
+                        } maximumValueLabel: {
+                            Text("降临").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .accessibilityValue(skyContrastLabel)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
 
                     rowDivider
 

@@ -26,9 +26,10 @@ float noise2(float2 p) {
 } // namespace sltyndall
 
 // All distances are in screen points with the axis pinned to the UI anchor.
+// grade = vignette strength, sink = how far the sky outside the light is pressed down (descent).
 [[ stitchable ]] half4 slTyndallBeam(float2 position, half4 color, float2 size, float time,
                                      float2 sun, float2 focus, float strength,
-                                     half4 warm, half4 shade, float dust, float grade) {
+                                     half4 warm, half4 shade, float dust, float grade, float sink) {
     using namespace sltyndall;
     float h = max(size.y, 1.0);
     float2 uv = position / h;
@@ -112,10 +113,14 @@ float noise2(float2 p) {
     float shadeAmount = grade * (0.12 * top + edge * edge * 0.105
                                  + 0.40 * smoothstep(0.51, 0.91, uv.y)
                                  + (0.24 + 0.20 * (1.0 - travel)) * penumbra * (1.0 - top));
+    // Descent: everything the light does not reach sinks; the shaft and its spill stay alive.
+    float glowMask = saturate(1.4 * core + 1.15 * shaft + 0.8 * spill);
+    shadeAmount = min(0.9, shadeAmount + sink * (0.78 + 0.22 * smoothstep(0.35, 1.0, uv.y)) * (1.0 - glowMask));
     float exposure = (core + shaft * (1.55 - 1.06 * travel) + spill * 0.56) * strength;
     float la = 1.0 - exp(-exposure);
     float pollen = saturate(motes * sqrt(air) * dust * (1.0 - 0.52 * saturate(spill)));
-    la = mix(la, 0.90, pollen) * (1.0 - 0.86 * top);
+    // Keep the header calm except right at the corner opening.
+    la = mix(la, 0.90, pollen) * (1.0 - 0.6 * top * smoothstep(110.0, 240.0, length(d)));
     half3 lightColor = mix(warm.rgb, half3(1.0, 0.995, 0.98), half(saturate(core + 0.6 * spill + pollen)));
     float dither = (hash21(position) - 0.5) / 255.0;
     float alpha = saturate(la + shadeAmount * (1.0 - la) + dither);
@@ -139,10 +144,14 @@ float noise2(float2 p) {
     float delta = (u - crest) / (0.265 + 0.03 * layer);
     float growth = mix(0.17 + 0.29 * buds * buds, 1.0, exp(-delta * delta));
     float rustle = sin(phase * 39.0 - u * 54.0 + layer * 2.2);
-    float gust = wind + (0.38 + 0.19 * light) * rustle;
+    // Gust fronts roll left to right; back layers answer a beat later for parallax.
+    float front = 0.5 + 0.5 * sin(phase * 2.0 - u * 4.2 - layer * 0.55);
+    float gust = (wind + (0.38 + 0.19 * light) * rustle) * (0.5 + 0.8 * front * front);
     float reach = layer < 0.5 ? 17.0 : (layer < 1.5 ? 13.5 : 1.6);
     float lift = (growth - 1.0) * reach + light * (0.73 - 0.5 * growth) * reach;
     float sway = (1.0 + 0.54 * light) * (2.05 - 0.38 * layer) * gust;
+    // Blades lean toward the top-right opening while lit.
+    float lean = light * (3.2 - 0.9 * layer);
     float rise = lift * smoothstep(0.0, 7.0, height) + tip * (0.49 * rustle - 0.24 * gust * gust);
-    return position + float2(-tip * sway, rise);
+    return position + float2(-tip * (sway + lean), rise);
 }

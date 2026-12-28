@@ -28,7 +28,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 24
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -40,6 +40,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Select latest Xcode 26
+        run: |
+          latest=$(python3 - <<'PY'
+          import glob, re
+          apps = glob.glob('/Applications/Xcode_26*.app')
+          def key(p):
+              name = p.rsplit('/', 1)[-1]
+              nums = [int(x) for x in re.findall(r'\d+', name)]
+              is_final = 0 if ('beta' in name.lower() or 'rc' in name.lower()) else 1
+              return (nums, is_final, name)
+          print(max(apps, key=key) if apps else '')
+          PY
+          )
+          if [ -z "$latest" ]; then
+            echo "::error::No /Applications/Xcode_26*.app on this runner"
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            exit 1
+          fi
+          echo "Selecting $latest"
+          sudo xcode-select -s "$latest/Contents/Developer"
+          xcodebuild -version
       - name: Prepare Xcode project
         id: prepare
         run: |
