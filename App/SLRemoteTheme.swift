@@ -666,7 +666,7 @@ private struct SLRouteMetricTile: View {
             ForEach(1...4, id: \.self) { level in
                 RoundedRectangle(cornerRadius: 1.2, style: .continuous)
                     .fill(level <= activeBars ? signalTint : SLMistPalette.ink.opacity(0.10))
-                    .frame(width: 3.5, height: CGFloat(4 + level * 2.5))
+                    .frame(width: 3.5, height: 4 + CGFloat(level) * 2.5)
             }
         }
         .accessibilityHidden(true)
