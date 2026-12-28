@@ -150,20 +150,20 @@ struct SLGlassTopBar: View {
     let onRecentTap: () -> Void
     let onEditDesktopTap: () -> Void
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 19
 
-    // The home controls inherit a forced dark appearance even over the daytime film.
     private var skyInk: Color { darkSky ? .white : Color(red: 0.055, green: 0.115, blue: 0.16) }
-    private var ink: Color { reduceTransparency ? .white : skyInk }
+    private var ink: Color { skyInk }
 
     var body: some View {
         HStack(spacing: 8) {
             spaceButton
             Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 4) {
-                shortcuts
-                statusButton
+            SLGlassGroup(spacing: 6) {
+                VStack(alignment: .trailing, spacing: 4) {
+                    shortcuts
+                    statusButton
+                }
             }
         }
         .buttonStyle(.plain)

@@ -123,6 +123,8 @@ struct Home: View {
     @State private var studio = false
     @State private var pendingStudio = false
     @State private var pendingRemoteAfterStudio = false
+    @State private var headerHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
     private let showStudyModules = false
     private let showMathLab = false
 
@@ -155,23 +157,45 @@ struct Home: View {
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
-                header
+                ZStack {
+                    if !homeForegroundHidden {
+                        header
+                            .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+                    }
+                }
+                .frame(minHeight: homeForegroundHidden ? headerHeight : nil)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if !homeForegroundHidden && height > 0 { headerHeight = height }
+                }
+
                 canvas
-                footer
+                    .opacity(homeForegroundHidden ? 0 : 1)
+                    .scaleEffect(homeForegroundHidden ? 0.97 : 1)
+                    .allowsHitTesting(!homeForegroundHidden)
+                    .accessibilityHidden(homeForegroundHidden)
+                    .animation(reduce ? nil : .easeInOut(duration: 0.45), value: skyInk)
+                    .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
+
+                ZStack {
+                    if !homeForegroundHidden {
+                        footer
+                            .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+                    }
+                }
+                .frame(minHeight: homeForegroundHidden ? footerHeight : nil)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if !homeForegroundHidden && height > 0 { footerHeight = height }
+                }
             }
             .ignoresSafeArea(.keyboard)
             .padding(.horizontal, 21)
             .padding(.top, 12)
             .padding(.bottom, 12)
             .environment(\.slSkyInk, skyInk)
-            .animation(reduce ? nil : .easeInOut(duration: 0.45), value: skyInk)
-            .environment(\.colorScheme, .dark)
+            .environment(\.colorScheme, skyInk.light ? .dark : scheme)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .opacity(homeForegroundHidden ? 0 : 1)
-            .scaleEffect(homeForegroundHidden ? 0.97 : 1)
             .allowsHitTesting(!homeForegroundHidden)
             .accessibilityHidden(homeForegroundHidden)
-            .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
 
             if let selected = page {
                 Panel(start: selected, choose: { item in
@@ -190,6 +214,7 @@ struct Home: View {
                 .zIndex(20)
             }
         }
+        .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
         .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: page)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -634,12 +659,17 @@ struct SoftPress: ButtonStyle {
     private var usesNativeInteractiveGlass: Bool {
         nativeGlass && SLGlassStyle.usesNativeLiquidGlass
     }
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
-        let shouldScale = !reduce && !usesNativeInteractiveGlass
-        configuration.label
-            .scaleEffect(configuration.isPressed && shouldScale ? (fade ? 0.954 : 0.97) : 1)
-            .opacity(fade && configuration.isPressed && !usesNativeInteractiveGlass ? 0.78 : 1)
-            .animation(shouldScale ? .snappy(duration: 0.2) : nil, value: configuration.isPressed)
+        if usesNativeInteractiveGlass {
+            configuration.label
+        } else {
+            let shouldScale = !reduce
+            configuration.label
+                .scaleEffect(configuration.isPressed && shouldScale ? (fade ? 0.954 : 0.97) : 1)
+                .opacity(fade && configuration.isPressed ? 0.78 : 1)
+                .animation(shouldScale ? .snappy(duration: 0.2) : nil, value: configuration.isPressed)
+        }
     }
 }
 

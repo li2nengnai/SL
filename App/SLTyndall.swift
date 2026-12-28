@@ -670,7 +670,7 @@ struct SLMeadowAction: ViewModifier {
     }
 }
 
-/// Pure native clear liquid glass that registers its bounds for the roaming beam.
+/// Native liquid glass matching Panel chrome while registering bounds for the roaming beam.
 private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     @Environment(\.slTyndall) private var tyndall
     let id: String
@@ -678,11 +678,11 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .slGlass(in: shape, style: .clear, interactive: true)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
                 tyndall?.field.register(id, frame: value)
             }
             .onDisappear { tyndall?.field.register(id, frame: nil) }
+            .slGlass(in: shape, style: .homeThin, interactive: true)
     }
 }
 
