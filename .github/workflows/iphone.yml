@@ -61,6 +61,10 @@ jobs:
           echo "Selecting $latest"
           sudo xcode-select -s "$latest/Contents/Developer"
           xcodebuild -version
+          if ! xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun -sdk iphoneos metal --version
       - name: Prepare Xcode project
         id: prepare
         run: |
