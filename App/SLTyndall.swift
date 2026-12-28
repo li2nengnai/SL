@@ -333,28 +333,36 @@ struct SLTyndallLayer: View {
     }
 
     private func beam(time: TimeInterval, size: CGSize) -> some View {
-        let dark = scheme == .dark
-        let c = min(1, max(0, contrast))
+        let dark: Bool = scheme == .dark
+        let c: Double = min(1, max(0, contrast))
         let warm = Color(red: 1.0, green: 0.975, blue: 0.91)
         let shade = dark ? Color(red: 0.01, green: 0.016, blue: 0.02) : Color(red: 0.07, green: 0.1, blue: 0.12)
         let sun = field.sun
         let focus = field.focus
+        let timePhase: Double = time.truncatingRemainder(dividingBy: 10_000)
+        let slope: CGFloat = field.slope
+        let heat: Double = 0.10 * field.flash + 0.28 * field.bloom
+        let beamGain: Double = (dark ? 0.93 : 1.08) * (0.82 + 0.5 * c)
+        let tailGain: Double = (dark ? 1.2 : 1.65) * (0.75 + 0.6 * c)
+        let footGain: Double = (dark ? 0.45 : 1.0) * (0.55 + 0.9 * c)
+        let hazeGain: Double = (dark ? 0.28 : 0.68) * c
+        let beamShader: Shader = ShaderLibrary.slTyndallBeam(
+            .float2(size.width, size.height),
+            .float(timePhase),
+            .float2(sun.x, sun.y),
+            .float2(focus.x, focus.y),
+            .float(slope),
+            .float(heat),
+            .float(beamGain),
+            .color(warm),
+            .color(shade),
+            .float(tailGain),
+            .float(footGain),
+            .float(hazeGain)
+        )
         return Rectangle()
             .fill(.black.opacity(0.005))
-            .colorEffect(ShaderLibrary.slTyndallBeam(
-                .float2(size.width, size.height),
-                .float(time.truncatingRemainder(dividingBy: 10_000)),
-                .float2(sun.x, sun.y),
-                .float2(focus.x, focus.y),
-                .float(field.slope),
-                .float(0.10 * field.flash + 0.28 * field.bloom),
-                .float((dark ? 0.93 : 1.08) * (0.82 + 0.5 * c)),
-                .color(warm),
-                .color(shade),
-                .float((dark ? 1.2 : 1.65) * (0.75 + 0.6 * c)),
-                .float((dark ? 0.45 : 1.0) * (0.55 + 0.9 * c)),
-                .float((dark ? 0.28 : 0.68) * c)
-            ))
+            .colorEffect(beamShader)
     }
 }
 
@@ -378,13 +386,14 @@ struct SLMeadowAction: ViewModifier {
                 if !editing, frame.width > 0 {
                     TimelineView(.animation(minimumInterval: tyndall?.field.interval ?? 1.0 / 60,
                                             paused: tyndall?.running != true)) { tick in
-                        let time = tick.date.timeIntervalSinceReferenceDate
-                        let running = tyndall?.running == true
+                        let time: TimeInterval = tick.date.timeIntervalSinceReferenceDate
+                        let running: Bool = tyndall?.running == true
                         let _ = running ? tyndall?.field.step(time) : nil
-                        meadow(time: running ? time : 0,
-                               x: tyndall?.field.meadowX ?? frame.width / 2,
-                               amount: running ? CGFloat(tyndall?.field.meadowLight ?? 0) : 0,
-                               bloom: running && tyndall?.field.target == "main-action" ? CGFloat(tyndall?.field.bloom ?? 0) : 0)
+                        let meadowTime: TimeInterval = running ? time : 0
+                        let meadowX: CGFloat = tyndall?.field.meadowX ?? frame.width / 2
+                        let meadowAmount: CGFloat = running ? CGFloat(tyndall?.field.meadowLight ?? 0) : 0
+                        let meadowBloom: CGFloat = running && tyndall?.field.target == "main-action" ? CGFloat(tyndall?.field.bloom ?? 0) : 0
+                        meadow(time: meadowTime, x: meadowX, amount: meadowAmount, bloom: meadowBloom)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -420,18 +429,34 @@ struct SLMeadowAction: ViewModifier {
 
     private func dew(time: TimeInterval, x: CGFloat, amount: CGFloat) -> some View {
         Canvas { context, size in
-            for (index, flower) in Self.flowers.enumerated() {
-                let center = CGPoint(x: flower.x * size.width / 1024, y: flower.y * size.height / 160)
-                let distance = Double((center.x - x) / 61)
-                let pulse = sin(time * (0.9 + 0.18 * Double(index % 4)) + Double(index) * 2.1)
-                let glint = Double(amount) * exp(-distance * distance) * (0.55 + 0.45 * pulse)
-                guard glint > 0.04 else { continue }
-                let radius = 2.8 - flower.y / 80
-                let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
-                let tint = Gradient(colors: [.white.opacity(0.84 * glint),
-                                             Color(red: 1, green: 0.95, blue: 0.84).opacity(0.21 * glint), .clear])
-                context.fill(Path(ellipseIn: bounds), with: .radialGradient(tint, center: center, startRadius: 0, endRadius: radius))
-            }
+            drawDewSparkles(context: &context, size: size, time: time, x: x, amount: amount)
+        }
+    }
+
+    private func drawDewSparkles(context: inout GraphicsContext, size: CGSize, time: TimeInterval, x: CGFloat, amount: CGFloat) {
+        let widthScale: CGFloat = size.width / 1024
+        let heightScale: CGFloat = size.height / 160
+        let amountValue: Double = Double(amount)
+        for (index, flower) in Self.flowers.enumerated() {
+            let centerX: CGFloat = flower.x * widthScale
+            let centerY: CGFloat = flower.y * heightScale
+            let center = CGPoint(x: centerX, y: centerY)
+            let distance: Double = Double((centerX - x) / 61)
+            let indexValue: Double = Double(index)
+            let phaseOffset: Double = Double(index % 4)
+            let pulse: Double = sin(time * (0.9 + 0.18 * phaseOffset) + indexValue * 2.1)
+            let glint: Double = amountValue * exp(-distance * distance) * (0.55 + 0.45 * pulse)
+            guard glint > 0.04 else { continue }
+            let radius: CGFloat = 2.8 - flower.y / 80
+            let diameter: CGFloat = 2 * radius
+            let bounds = CGRect(x: centerX - radius, y: centerY - radius, width: diameter, height: diameter)
+            let coreOpacity: Double = 0.84 * glint
+            let glowOpacity: Double = 0.21 * glint
+            let coreColor = Color(red: 1, green: 0.95, blue: 0.84)
+            let tint = Gradient(colors: [.white.opacity(coreOpacity),
+                                         coreColor.opacity(glowOpacity), .clear])
+            let sparklePath = Path(ellipseIn: bounds)
+            context.fill(sparklePath, with: .radialGradient(tint, center: center, startRadius: 0, endRadius: radius))
         }
     }
 
@@ -439,44 +464,81 @@ struct SLMeadowAction: ViewModifier {
         let entry = UnitPoint(x: x / frame.width, y: 0)
         let gold = Color(red: 1, green: 0.89, blue: 0.59)
         return ZStack(alignment: .top) {
-            if amount > 0.003 {
-                Capsule().fill(RadialGradient(colors: [gold.opacity(0.23 + 0.12 * Double(bloom)), .clear],
-                                               center: entry, startRadius: 0, endRadius: 55 + 18 * bloom))
-                    .opacity(Double(amount))
-                Capsule().strokeBorder(RadialGradient(colors: [.white, gold, .clear],
-                                                       center: entry, startRadius: 2, endRadius: 90 + 22 * bloom), lineWidth: 1.4)
-                    .shadow(color: gold, radius: 5 + 4 * bloom)
-                    .opacity(Double(amount))
-            }
+            meadowPools(entry: entry, gold: gold, amount: amount, bloom: bloom)
             ZStack {
                 ForEach(Self.foliage.indices, id: \.self) { layer in
-                    let pair = Self.foliage[layer]
-                    let depth = CGFloat(layer)
-                    pair.shade.resizable()
-                        .overlay {
-                            if amount > 0.003 {
-                                let source = UnitPoint(x: entry.x + (1 - depth) * 5 / frame.width, y: 0.16 + 0.08 * depth)
-                                pair.sun.resizable()
-                                    .mask(RadialGradient(colors: [.white, .white.opacity(0.66), .clear],
-                                                         center: source, startRadius: 2, endRadius: 100 - 18 * depth))
-                                    .opacity(Double(amount * (0.96 - 0.12 * depth)))
-                            }
-                            if layer == 1 && amount > 0.02 {
-                                dew(time: time, x: x, amount: amount)
-                            }
-                        }
-                        .frame(width: frame.width, height: 40)
-                        .distortionEffect(ShaderLibrary.slMeadow(
-                            .float2(frame.width, 40),
-                            .float(time.truncatingRemainder(dividingBy: 72) / 72),
-                            .float(x), .float(amount), .float(Float(layer))
-                        ), maxSampleOffset: CGSize(width: 14, height: 19), isEnabled: tyndall?.running == true)
+                    meadowRow(layer: layer, entry: entry, time: time, x: x, amount: amount)
                 }
             }
             .offset(y: -27)
             .shadow(color: .black.opacity(0.36), radius: 1.2, y: 1.4)
         }
         .frame(width: frame.width, height: frame.height, alignment: .top)
+    }
+
+    private func meadowPools(entry: UnitPoint, gold: Color, amount: CGFloat, bloom: CGFloat) -> some View {
+        let bloomValue: Double = Double(bloom)
+        let coreOpacity: Double = 0.23 + 0.12 * bloomValue
+        let lightOpacity: Double = Double(amount)
+        let haloRadius: CGFloat = 55 + 18 * bloom
+        let rimRadius: CGFloat = 90 + 22 * bloom
+        let shadowRadius: CGFloat = 5 + 4 * bloom
+        return Group {
+            if amount > 0.003 {
+                Capsule()
+                    .fill(RadialGradient(colors: [gold.opacity(coreOpacity), .clear],
+                                         center: entry, startRadius: 0, endRadius: haloRadius))
+                    .opacity(lightOpacity)
+                Capsule()
+                    .strokeBorder(RadialGradient(colors: [.white, gold, .clear],
+                                                 center: entry, startRadius: 2, endRadius: rimRadius), lineWidth: 1.4)
+                    .shadow(color: gold, radius: shadowRadius)
+                    .opacity(lightOpacity)
+            }
+        }
+    }
+
+    private func meadowRow(layer: Int, entry: UnitPoint, time: TimeInterval, x: CGFloat, amount: CGFloat) -> some View {
+        let pair = Self.foliage[layer]
+        let depth: CGFloat = CGFloat(layer)
+        let rowWidth: CGFloat = frame.width
+        let rowHeight: CGFloat = 40
+        let timePhase: Double = time.truncatingRemainder(dividingBy: 72) / 72
+        let layerValue: Float = Float(layer)
+        let isRunning: Bool = tyndall?.running == true
+        return pair.shade.resizable()
+            .overlay {
+                meadowRowOverlay(pair: pair, layer: layer, depth: depth, entry: entry, time: time, x: x, amount: amount)
+            }
+            .frame(width: rowWidth, height: rowHeight)
+            .distortionEffect(ShaderLibrary.slMeadow(
+                .float2(rowWidth, rowHeight),
+                .float(timePhase),
+                .float(x), .float(amount), .float(layerValue)
+            ), maxSampleOffset: CGSize(width: 14, height: 19), isEnabled: isRunning)
+    }
+
+    private func meadowRowOverlay(pair: (shade: Image, sun: Image), layer: Int, depth: CGFloat, entry: UnitPoint, time: TimeInterval, x: CGFloat, amount: CGFloat) -> some View {
+        Group {
+            if amount > 0.003 {
+                meadowSun(pair: pair, depth: depth, entry: entry, amount: amount)
+            }
+            if layer == 1 && amount > 0.02 {
+                dew(time: time, x: x, amount: amount)
+            }
+        }
+    }
+
+    private func meadowSun(pair: (shade: Image, sun: Image), depth: CGFloat, entry: UnitPoint, amount: CGFloat) -> some View {
+        let sunX: CGFloat = entry.x + (1 - depth) * 5 / frame.width
+        let sunY: CGFloat = 0.16 + 0.08 * depth
+        let source = UnitPoint(x: sunX, y: sunY)
+        let sunRadius: CGFloat = 100 - 18 * depth
+        let fadeOpacity: Double = Double(amount * (0.96 - 0.12 * depth))
+        return pair.sun.resizable()
+            .mask(RadialGradient(colors: [.white, .white.opacity(0.66), .clear],
+                                 center: source, startRadius: 2, endRadius: sunRadius))
+            .opacity(fadeOpacity)
     }
 }
 
@@ -496,17 +558,20 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
             let live = !reduceTransparency && tyndall?.running == true
             let _ = live ? tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate) : nil
             let light = live ? tyndall?.field.light(on: frame, glass: true) : nil
-            let amount = light?.amount ?? 0
-            let bloom = live ? (tyndall?.field.bloom ?? 0) : 0
+            let amount: Double = light?.amount ?? 0
+            let bloom: Double = live ? (tyndall?.field.bloom ?? 0) : 0
+            let shadowOpacity: Double = 0.68 * amount
+            let shadowRadius: CGFloat = 3.5 + 5 * CGFloat(bloom) * CGFloat(amount)
+            let glowScale: CGFloat = 1 + 0.011 * CGFloat(amount)
             content
-                .shadow(color: silver.opacity(0.68 * amount), radius: 3.5 + 5 * bloom * amount)
+                .shadow(color: silver.opacity(shadowOpacity), radius: shadowRadius)
                 .slGlass(in: shape, style: .clear, interactive: true)
                 .overlay {
                     if let light, amount > 0.01 {
                         glint(light).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                .scaleEffect(1 + 0.011 * amount)
+                .scaleEffect(glowScale)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
             frame = value
@@ -518,23 +583,32 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     private let silver = Color(red: 1, green: 0.96, blue: 0.84)
 
     private func glint(_ light: SLTyndallField.Light) -> some View {
-        let amount = light.amount
-        let x = 0.5 + 0.45 * light.offset
-        let edge = light.toSun.dy < 0 ? 0.0 : 1.0
-        let entry = UnitPoint(x: x, y: edge)
-        let exit = UnitPoint(x: x - light.toSun.dx * 0.19, y: 1 - edge)
-        let radius = min(76, max(30, frame.width * 0.32))
+        let amount: Double = light.amount
+        let x: Double = 0.5 + 0.45 * light.offset
+        let edge: CGFloat = light.toSun.dy < 0 ? 0.0 : 1.0
+        let entry = UnitPoint(x: CGFloat(x), y: edge)
+        let exitX: Double = x - Double(light.toSun.dx) * 0.19
+        let exit = UnitPoint(x: CGFloat(exitX), y: 1 - edge)
+        let radius: CGFloat = min(76, max(30, frame.width * 0.32))
+        let entryRimOpacity: Double = 0.31 * amount
+        let exitCoreOpacity: Double = 0.54 * amount
+        let exitEchoOpacity: Double = 0.12 * amount
+        let strokeOpacity: Double = 0.82 * amount
+        let entryFill = RadialGradient(colors: [silver.opacity(entryRimOpacity), .clear],
+                                       center: entry, startRadius: 0, endRadius: radius * 0.8)
+        let exitFill = RadialGradient(colors: [.white.opacity(exitCoreOpacity), silver.opacity(exitEchoOpacity), .clear],
+                                      center: exit, startRadius: 0, endRadius: 17)
+        let entryRim = RadialGradient(colors: [.white, silver.opacity(0.8), .clear],
+                                      center: entry, startRadius: 3, endRadius: radius)
+        let exitRim = RadialGradient(colors: [silver, .clear], center: exit,
+                                     startRadius: 1, endRadius: 26)
         return ZStack {
-            shape.fill(RadialGradient(colors: [silver.opacity(0.31 * amount), .clear],
-                                      center: entry, startRadius: 0, endRadius: radius * 0.8))
-            shape.fill(RadialGradient(colors: [.white.opacity(0.54 * amount), silver.opacity(0.12 * amount), .clear],
-                                      center: exit, startRadius: 0, endRadius: 17))
-            shape.strokeBorder(RadialGradient(colors: [.white, silver.opacity(0.8), .clear],
-                                               center: entry, startRadius: 3, endRadius: radius), lineWidth: 1.35)
+            shape.fill(entryFill)
+            shape.fill(exitFill)
+            shape.strokeBorder(entryRim, lineWidth: 1.35)
                 .opacity(amount)
-            shape.strokeBorder(RadialGradient(colors: [silver, .clear], center: exit,
-                                               startRadius: 1, endRadius: 26), lineWidth: 0.85)
-                .opacity(0.82 * amount)
+            shape.strokeBorder(exitRim, lineWidth: 0.85)
+                .opacity(strokeOpacity)
         }
     }
 }

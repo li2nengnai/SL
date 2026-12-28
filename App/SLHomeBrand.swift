@@ -204,9 +204,9 @@ struct SLGlassTopBar: View {
                     HStack(spacing: 7) {
                         Image(systemName: "circle.fill")
                             .font(.system(size: 7))
-                            .foregroundStyle(stage.isConnected ? Color.green : stage.isConnecting ? .orange : ink.opacity(0.8))
-                            .shadow(color: stage.isConnected ? .green.opacity(0.7) : .clear, radius: 4)
-                            .symbolEffect(.pulse, options: .repeating, isActive: tyndall?.running == true && !reduceMotion && (stage.isConnecting || stage.isConnected))
+                            .foregroundStyle(connectionDotColor)
+                            .shadow(color: connectionDotGlow, radius: 4)
+                            .symbolEffect(.pulse, options: .repeating, isActive: connectionIsPulsing)
                             .accessibilityLabel(stage.connectionLabel)
                             .accessibilityIdentifier("home-connection")
                         Text(statusText)
@@ -233,6 +233,20 @@ struct SLGlassTopBar: View {
 
     private var statusText: String {
         stage.isConnected ? "电脑在线" : stage.isConnecting ? "正在连接" : "电脑离线"
+    }
+
+    private var connectionDotColor: Color {
+        if stage.isConnected { return Color.green }
+        if stage.isConnecting { return Color.orange }
+        return ink.opacity(0.8)
+    }
+
+    private var connectionDotGlow: Color {
+        stage.isConnected ? Color.green.opacity(0.7) : Color.clear
+    }
+
+    private var connectionIsPulsing: Bool {
+        tyndall?.running == true && !reduceMotion && (stage.isConnecting || stage.isConnected)
     }
 
     private func shortcut(_ title: String, _ symbol: String, _ id: String, _ action: @escaping () -> Void) -> some View {
@@ -449,14 +463,17 @@ struct SLCloudVerse: View {
     }
 
     private func word(_ index: Int, _ amounts: [Double], _ focus: Double, _ time: TimeInterval) -> some View {
-        let id = "sky-word-\(index)"
-        let aimed = tyndall?.running == true && tyndall?.field.target == id
-        let amount = amounts[index]
-        let exposure = warming == index ? 1.0 : amount
+        let id: String = "sky-word-\(index)"
+        let aimed: Bool = tyndall?.running == true && tyndall?.field.target == id
+        let amount: Double = amounts[index]
+        let exposure: Double = warming == index ? 1.0 : amount
         // Lit words breathe softly; the rest of the verse falls slightly out of focus.
-        let breath = exposure * (0.9 + 0.1 * sin(time * 1.7 + Double(index)))
-        let bloom = aimed ? (tyndall?.field.bloom ?? 0) : 0
-        let soft = reduceMotion ? 0 : (1 - exposure) * 1.1 * focus
+        let breath: Double = exposure * (0.9 + 0.1 * sin(time * 1.7 + Double(index)))
+        let bloom: Double = aimed ? (tyndall?.field.bloom ?? 0) : 0
+        let soft: CGFloat = reduceMotion ? 0 : CGFloat((1 - exposure) * 1.1 * focus)
+        let glowOpacity: Double = 0.5 * breath + 0.3 * bloom
+        let shadowRadius: CGFloat = 4 + 10 * CGFloat(breath) + 8 * CGFloat(bloom)
+        let wordScale: CGFloat = 1 + 0.014 * CGFloat(breath)
         return Button {
             if let tyndall, tyndall.running {
                 tyndall.field.attract(id)
@@ -466,8 +483,8 @@ struct SLCloudVerse: View {
             face(index)
                 .tracking(0.24)
                 .foregroundStyle(ink(exposure))
-                .shadow(color: glow.opacity(0.5 * breath + 0.3 * bloom), radius: 4 + 10 * breath + 8 * bloom)
-                .scaleEffect(1 + 0.014 * breath, anchor: .leading)
+                .shadow(color: glow.opacity(glowOpacity), radius: shadowRadius)
+                .scaleEffect(wordScale, anchor: .leading)
                 .blur(radius: soft)
                 .padding(.vertical, 1)
                 .contentShape(Rectangle())
@@ -603,28 +620,43 @@ struct SLHorizonBrandView: View {
     /// Ticks light up one after another as the beam passes over the ruler.
     private func ticks(_ focus: CGPoint?) -> some View {
         Canvas { context, size in
-            var near: CGFloat = 0
-            if let focus, rulerFrame.width > 0 {
-                let k = (focus.y - rulerFrame.midY) / 90
-                near = exp(-k * k)
+            drawTicks(context: &context, size: size, focus: focus)
+        }
+    }
+
+    private func drawTicks(context: inout GraphicsContext, size: CGSize, focus: CGPoint?) {
+        var near: CGFloat = 0
+        if let focus, rulerFrame.width > 0 {
+            let k: CGFloat = (focus.y - rulerFrame.midY) / 90
+            near = exp(-k * k)
+        }
+        let tickDivisor: CGFloat = 20
+        for tick in 0...20 {
+            let x: CGFloat = size.width * CGFloat(tick) / tickDivisor
+            var lit: CGFloat = 0
+            if let focus, near > 0.01 {
+                let k: CGFloat = (rulerFrame.minX + x - focus.x) / 26
+                lit = near * exp(-k * k)
             }
-            for tick in 0...20 {
-                let x = size.width * CGFloat(tick) / 20
-                var lit: CGFloat = 0
-                if let focus, near > 0.01 {
-                    let k = (rulerFrame.minX + x - focus.x) / 26
-                    lit = near * exp(-k * k)
-                }
-                let height: CGFloat = (tick.isMultiple(of: 5) ? 6 : 3) + 2.5 * lit
-                context.fill(Path(CGRect(x: x, y: 0, width: 0.75 + 0.45 * lit, height: height)),
-                             with: .color(lit > 0.02 ? litInk.opacity(0.55 + 0.45 * Double(lit)) : brandInk.opacity(0.55)))
-                if lit > 0.05 {
-                    context.fill(Path(ellipseIn: CGRect(x: x - 3, y: height - 3, width: 6.75, height: 6)),
-                                 with: .radialGradient(Gradient(colors: [litInk.opacity(0.5 * Double(lit)), .clear]),
-                                                       center: CGPoint(x: x + 0.4, y: height),
-                                                       startRadius: 0, endRadius: 3.4))
-                }
-            }
+            drawTick(context: &context, x: x, lit: lit, tick: tick)
+        }
+    }
+
+    private func drawTick(context: inout GraphicsContext, x: CGFloat, lit: CGFloat, tick: Int) {
+        let baseHeight: CGFloat = tick.isMultiple(of: 5) ? 6 : 3
+        let height: CGFloat = baseHeight + 2.5 * lit
+        let width: CGFloat = 0.75 + 0.45 * lit
+        let litValue: Double = Double(lit)
+        let fillColor: Color = lit > 0.02 ? litInk.opacity(0.55 + 0.45 * litValue) : brandInk.opacity(0.55)
+        let tickPath = Path(CGRect(x: x, y: 0, width: width, height: height))
+        context.fill(tickPath, with: .color(fillColor))
+        if lit > 0.05 {
+            let dotRect = CGRect(x: x - 3, y: height - 3, width: 6.75, height: 6)
+            let dotPath = Path(ellipseIn: dotRect)
+            let dotColors: [Color] = [litInk.opacity(0.5 * litValue), .clear]
+            let dotGradient = Gradient(colors: dotColors)
+            let dotCenter = CGPoint(x: x + 0.4, y: height)
+            context.fill(dotPath, with: .radialGradient(dotGradient, center: dotCenter, startRadius: 0, endRadius: 3.4))
         }
     }
 }
