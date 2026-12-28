@@ -155,3 +155,36 @@ float noise2(float2 p) {
     float rise = lift * smoothstep(0.0, 16.0, height) + tip * (0.45 * rustle - 0.26 * gust * gust);
     return position + float2(-tip * (sway + lean), rise);
 }
+
+// Local to the ink canvas. The 240 × 106 pen coordinates keep the wisp on the same strokes as the mark scales.
+[[ stitchable ]] half4 slSignatureMist(float2 position, half4 ink, float2 size, float phase,
+                                        float light, float lightInk, float opacity) {
+    using namespace sltyndall;
+    float scale = max(0.001, min(size.x / 240.0, size.y / 106.0));
+    float2 p = (position - float2(0.0, (size.y - 106.0 * scale) * 0.5)) / scale;
+    float t = 6.2831853 * phase;
+    float2 q = p - float2(14.0 * sin(t), 2.5 * cos(t * 2.0));
+    float2 wind = float2(cos(t), sin(t));
+    float2 v = q / float2(21.0, 15.0);
+    float billow = noise2(v + wind * 0.28);
+    float lace = noise2(v * 2.45 + billow + wind * 0.43);
+    float grain = noise2(v * 5.8 + lace * 0.6);
+    float vapour = 0.41 * billow + 0.35 * lace + 0.24 * grain;
+
+    q.y += 22.0 * (billow - 0.5) + (0.5 - lace) * (10.0 + 24.0 * light);
+    float2 plume = (q - float2(130.0, 32.0)) / float2(57.0, 17.0);
+    plume.y += 0.40 * plume.x;
+    float2 tail = (q - float2(184.0, 61.0)) / float2(43.0, 13.0);
+    float veil = exp(-dot(plume, plume)) + 0.82 * exp(-dot(tail, tail));
+    float edge = min(min(p.x, 240.0 - p.x), min(p.y, 106.0 - p.y));
+    float fog = smoothstep(0.245, 0.71, vapour + 0.11 * veil) * veil * smoothstep(0.0, 13.0, edge);
+    float density = opacity * (0.74 - 0.35 * lightInk) * (1.0 - 0.96 * light);
+    half alpha = half(saturate(fog * density)) * (1.0h - 0.42h * ink.a);
+    half3 mist = mix(half3(1.0, 0.99, 0.96), half3(0.64, 0.71, 0.74), half(lightInk));
+
+    float sweep = (p.x + 0.42 * p.y - 82.0 - 94.0 * light - 17.0 * sin(t * 2.0)) / 32.0;
+    half reflection = half(light * (0.20 + 0.34 * lightInk) * exp(-sweep * sweep));
+    half3 silver = half3(1.0, 0.945, 0.82);
+    half3 colour = mix(ink.rgb, silver * ink.a, reflection);
+    return half4(colour * (1.0h - alpha) + mist * alpha, ink.a + (1.0h - ink.a) * alpha);
+}

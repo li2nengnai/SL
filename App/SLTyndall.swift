@@ -28,7 +28,9 @@ final class SLTyndallField {
     @ObservationIgnored private var lastStep: TimeInterval = 0
     @ObservationIgnored private var nextCruise: TimeInterval = 0
     @ObservationIgnored private var heldUntil: TimeInterval = 0
-    @ObservationIgnored private var cruiseIndex = 0
+    @ObservationIgnored var signatureStart: TimeInterval?
+    @ObservationIgnored private(set) var focusedWord: Int?
+    @ObservationIgnored private var wordDwell: TimeInterval = 0
     @ObservationIgnored private var landingX: CGFloat = 0.8
     @ObservationIgnored private var shortcutX: CGFloat = 0.5
     @ObservationIgnored private(set) var flash = 0.0
@@ -91,6 +93,7 @@ final class SLTyndallField {
     }
 
     func attract(_ id: String) {
+        wordDwell = 0
         target = id
         flash = 1
         pendingLanding = true
@@ -123,9 +126,13 @@ final class SLTyndallField {
         flash *= exp(-dt * 2.2)
         bloom *= exp(-dt * 2.4)
         let manual = time < heldUntil
-        if nextCruise == 0 { nextCruise = time + 4.6 }
+        if nextCruise == 0 { nextCruise = time + Double.random(in: 4.3...5.8) }
         if !manual && (time >= nextCruise || anchors[target] == nil) { pickCruise(time) }
-        guard let frame = anchors[target] else { return }
+        guard let frame = anchors[target] else {
+            focusedWord = nil
+            wordDwell = 0
+            return
+        }
 
         // Follow the live glyph bounds even as a replacement changes the line's layout.
         var aim = CGPoint(x: frame.midX, y: frame.midY)
@@ -155,6 +162,10 @@ final class SLTyndallField {
             Task { @MainActor [weak self] in self?.haptic.impactOccurred(intensity: 0.45) }
         }
 
+        let hit = wordAtFocus(frame)
+        wordDwell = hit != nil && hit == focusedWord ? wordDwell + dt : 0
+        focusedWord = hit
+
         let meadowRate = updateMeadow(dt)
         if manual || speed > 14 || time < morphUntil || meadowRate > 0.02 || bloom > 0.05 { calmSince = time }
         let wantFast = time - calmSince < 1.5
@@ -181,20 +192,33 @@ final class SLTyndallField {
     }
 
     private func pickCruise(_ time: TimeInterval) {
-        guard let first = anchors.keys.first else { return }
+        let choices = anchors.keys.filter { $0 != target && $0 != "motto" }
+        guard let next = choices.randomElement() else { return }
         pendingLanding = false
-        let words = anchors.keys.filter { $0.hasPrefix("sky-word-") && $0 != target }
-        // Walk the diagonal: corner glass, verse, motto ruler, meadow, library.
-        let route = ["top-shortcuts", "motto", "main-action", "library", "main-action", "status-pill", "motto", "space-pill"]
-        if !target.hasPrefix("sky-word-"), let word = words.randomElement() {
-            target = word
-        } else {
-            let stop = route[cruiseIndex % route.count]
-            cruiseIndex += 1
-            if stop == "main-action" { landingX = landingX > 0.5 ? 0.18 : 0.77 }
-            target = anchors[stop] == nil ? (words.randomElement() ?? first) : stop
+        target = next
+        if next == "main-action" { landingX = CGFloat.random(in: 0.14...0.86) }
+        if next == "top-shortcuts" { shortcutX = (CGFloat(Int.random(in: 0...2)) + 0.5) / 3 }
+        nextCruise = time + Double.random(in: 4.2...6.5)
+    }
+
+    var settledWord: Int? { wordDwell >= 0.28 ? focusedWord : nil }
+    var manuallyAimed: Bool { lastStep < heldUntil }
+
+    // Passing over a neighbour en route to the target must never start its dissolve.
+    private func wordAtFocus(_ frame: CGRect) -> Int? {
+        let prefix = "sky-word-"
+        guard target.hasPrefix(prefix), frame.contains(focus) else { return nil }
+        func distanceSquared(_ rect: CGRect) -> CGFloat {
+            let x = focus.x - rect.midX
+            let y = focus.y - rect.midY
+            return x * x + y * y
         }
-        nextCruise = time + Double.random(in: 4.6...6.2)
+        let distance = distanceSquared(frame)
+        guard distance <= 100 else { return nil }
+        for (id, other) in anchors where id != target && id.hasPrefix(prefix) {
+            if distanceSquared(other) <= distance { return nil }
+        }
+        return Int(target.dropFirst(prefix.count))
     }
 
     func light(on frame: CGRect, glass: Bool = false) -> Light {
@@ -238,8 +262,15 @@ final class SLTyndallField {
         field.register("main-action", frame: button)
         for tick in 1...120 { field.step(Double(tick) / 60) }
         precondition(field.light(on: next).amount > 0.95 && field.light(on: word).amount == 0)
+        precondition(field.settledWord == 1)
         field.attract("sky-word-0")
-        for tick in 121...160 { field.step(Double(tick) / 60) }
+        for tick in 121...135 { field.step(Double(tick) / 60) }
+        precondition(field.settledWord == nil)
+        for tick in 136...160 { field.step(Double(tick) / 60) }
+        precondition(field.settledWord == 0)
+        field.register("sky-word-2", frame: word)
+        precondition(field.wordAtFocus(word) == nil)
+        field.register("sky-word-2", frame: nil)
         precondition(field.light(on: word).amount > 0.95 && field.light(on: next).amount == 0)
         field.steer(to: CGPoint(x: button.maxX - 52, y: button.minY))
         for tick in 161...210 { field.step(Double(tick) / 60) }
@@ -256,6 +287,11 @@ final class SLTyndallField {
         precondition(abs(field.focus.x - 345) < 1 && abs(field.focus.y - 779) < 1)
         precondition(origin.x - (field.focus.y - origin.y) * field.slope < 393 * 0.72)
         precondition(field.sun == origin && origin.x > 393)
+        for tick in 1...20 {
+            let previous = field.target
+            field.pickCruise(Double(tick) * 7)
+            precondition(field.target != previous && field.anchors[field.target] != nil)
+        }
     }
     #endif
 }

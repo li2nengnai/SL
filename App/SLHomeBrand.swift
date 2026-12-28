@@ -20,102 +20,120 @@ extension RemoteStage {
     }
 }
 
-/// A 131 × 34 optical grid. The oblique cuts echo the opening in the sky.
-private struct SkylineWordmark: Shape {
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width / 131, rect.height / 34)
-        return Self.outline.applying(CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
-                                                       tx: rect.minX, ty: rect.midY - 16 * scale))
+private struct SkylineSignature: View {
+    @Environment(\.slTyndall) private var tyndall
+    @Environment(\.slSkyInk) private var skyInk
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var frame: CGRect = .zero
+
+    private var live: Bool { tyndall?.running == true && !reduceMotion }
+    private var ink: Color {
+        skyInk.light ? Color(red: 0.94, green: 0.93, blue: 0.90) : Color(red: 0.075, green: 0.115, blue: 0.14)
     }
 
-    private static let outline: Path = {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: tyndall?.field.interval ?? 1.0 / 60, paused: !live)) { tick in
+            signature(at: tick.date.timeIntervalSinceReferenceDate)
+        }
+        .onAppear {
+            if let field = tyndall?.field, field.signatureStart == nil {
+                field.signatureStart = reduceMotion ? 0 : Date.timeIntervalSinceReferenceDate
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
+            frame = value
+            tyndall?.field.register("signature", frame: value)
+        }
+        .onDisappear { tyndall?.field.register("signature", frame: nil) }
+        .accessibilityHidden(true)
+    }
+
+    private func signature(at time: TimeInterval) -> some View {
+        let field: SLTyndallField? = reduceMotion ? nil : tyndall?.field
+        if live { field?.step(time) }
+        let start: TimeInterval = field?.signatureStart ?? time
+        let t: Double = live ? min(1, max(0, (time - start) / 0.82)) : 1
+        let progress: CGFloat = CGFloat(t * (1.6 - 0.6 * t))
+        let beam: Double = live ? (field?.light(on: frame).amount ?? 0) : 0
+        // The button opens Spaces immediately, pausing the clock during the foreground fade.
+        let press: Double = field?.target == "signature" ? (field?.flash ?? 0) : 0
+        let light: Double = max(beam, press)
+        let phase: Double = reduceMotion ? 0 : time.truncatingRemainder(dividingBy: 28) / 28
+        let color: Color = ink
+        return Canvas { context, size in
+            Self.draw(in: &context, size: size, progress: progress, ink: color)
+        }
+        .colorEffect(mist(phase: phase, light: light), isEnabled: !reduceTransparency && !frame.isEmpty)
+    }
+
+    private func mist(phase: Double, light: Double) -> Shader {
+        let opacity: Double = contrast == .increased ? 0.45 : 1
+        return ShaderLibrary.slSignatureMist(
+            .float2(frame.width, frame.height), .float(phase), .float(light),
+            .float(skyInk.light ? 1.0 : 0.0), .float(opacity)
+        )
+    }
+
+    private static func draw(in context: inout GraphicsContext, size: CGSize, progress: CGFloat, ink: Color) {
+        let scale: CGFloat = min(size.width / 240, size.height / 106)
+        let dy: CGFloat = (size.height - 106 * scale) * 0.5
+        context.translateBy(x: 0, y: dy)
+        context.scaleBy(x: scale * nib, y: scale)
+        let mark: Path = progress < 1 ? strokes.trimmedPath(from: 0, to: progress) : strokes
+        let pen = StrokeStyle(lineWidth: 2.12, lineCap: .round, lineJoin: .round)
+        context.stroke(mark, with: .color(ink), style: pen)
+    }
+
+    // The nib is wider across downstrokes. Compress before stroking and restore at draw time.
+    private static let nib: CGFloat = 1.42
+    private static let strokes: Path = {
         var path = Path()
         func move(_ x: CGFloat, _ y: CGFloat) { path.move(to: CGPoint(x: x, y: y)) }
-        func line(_ x: CGFloat, _ y: CGFloat) { path.addLine(to: CGPoint(x: x, y: y)) }
         func curve(_ ax: CGFloat, _ ay: CGFloat, _ bx: CGFloat, _ by: CGFloat, _ x: CGFloat, _ y: CGFloat) {
-            path.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: ax, y: ay), control2: CGPoint(x: bx, y: by))
+            let first = CGPoint(x: ax, y: ay)
+            let second = CGPoint(x: bx, y: by)
+            path.addCurve(to: CGPoint(x: x, y: y), control1: first, control2: second)
         }
 
         // Sky
-        move(19.2, 6.2)
-        curve(17.9, 2.4, 14.4, 0.5, 9.8, 0.5)
-        curve(4.7, 0.5, 0.9, 3.4, 0.9, 7.9)
-        curve(0.9, 16.9, 15.9, 13.1, 15.9, 19.1)
-        curve(15.9, 21.6, 13.5, 23, 10.2, 23)
-        curve(6.8, 23, 4.4, 21.6, 3.5, 18.5)
-        line(0, 20)
-        curve(1.3, 24.4, 5.1, 26.5, 10.1, 26.5)
-        curve(15.8, 26.5, 19.9, 23.6, 19.9, 18.9)
-        curve(19.9, 9.4, 4.9, 13.1, 4.9, 7.6)
-        curve(4.9, 5.3, 7.1, 4, 9.8, 4)
-        curve(12.7, 4, 14.8, 5.1, 15.7, 7.7)
-        path.closeSubpath()
+        move(47, 24)
+        curve(57, 13, 57, 2, 45, 4)
+        curve(31, 5, 8, 19, 9, 29)
+        curve(10, 38, 41, 45, 40, 60)
+        curve(39, 70, 21, 79, 9, 79)
+        curve(-8, 79, 19, 54, 59, 44)
 
-        move(23.4, 1.6)
-        line(27.2, 0)
-        line(27.2, 15.1)
-        line(34.6, 7.8)
-        line(39.5, 7.8)
-        line(31.6, 15.5)
-        line(40.1, 26)
-        line(35.2, 26)
-        line(28.9, 18)
-        line(27.2, 19.7)
-        line(27.2, 26)
-        line(23.4, 26)
-        path.closeSubpath()
-
-        move(40.9, 7.8)
-        line(45.1, 7.8)
-        line(50.8, 21.6)
-        line(56.1, 7.8)
-        line(60.2, 7.8)
-        line(49.7, 33.3)
-        line(45.6, 33.3)
-        line(48.8, 26)
-        path.closeSubpath()
+        move(73, 9)
+        curve(66, 23, 57, 46, 52, 63)
+        curve(55, 51, 68, 35, 76, 36)
+        curve(82, 37, 72, 47, 61, 49)
+        curve(65, 63, 79, 60, 91, 41)
+        curve(85, 51, 82, 63, 92, 58)
+        curve(99, 54, 104, 45, 108, 40)
+        curve(103, 61, 93, 98, 77, 101)
+        curve(65, 102, 77, 76, 99, 63)
+        curve(111, 56, 121, 49, 128, 41)
 
         // Line
-        move(63.2, 1)
-        line(66.5, 1)
-        line(66.5, 23)
-        line(81.5, 23)
-        line(80.2, 26)
-        line(63.2, 26)
-        path.closeSubpath()
-        path.addEllipse(in: CGRect(x: 84.2, y: 0.9, width: 3.8, height: 3.8))
-        path.addRect(CGRect(x: 84.7, y: 7.8, width: 2.8, height: 18.2))
+        move(144, 5)
+        curve(136, 22, 124, 51, 116, 74)
+        curve(124, 72, 149, 65, 161, 68)
 
-        move(92.5, 7.8)
-        line(95.3, 7.8)
-        line(95.3, 10.6)
-        curve(96.6, 8.5, 98.7, 7.4, 101.8, 7.4)
-        curve(106.2, 7.4, 109, 10.4, 109, 15.3)
-        line(109, 26)
-        line(106.1, 26)
-        line(106.1, 15.5)
-        curve(106.1, 12, 104.3, 10, 101.2, 10)
-        curve(97.7, 10, 95.4, 12.5, 95.4, 16.4)
-        line(95.4, 26)
-        line(92.5, 26)
-        path.closeSubpath()
+        move(157, 39)
+        curve(148, 54, 147, 66, 161, 56)
+        curve(166, 52, 172, 46, 177, 40)
+        curve(175, 45, 171, 53, 170, 59)
+        curve(176, 50, 185, 40, 189, 41)
+        curve(196, 43, 183, 61, 197, 56)
+        curve(207, 52, 220, 45, 217, 39)
+        curve(214, 34, 201, 48, 204, 55)
+        curve(207, 64, 225, 55, 234, 46)
 
-        move(130.5, 17.9)
-        line(115.5, 17.9)
-        curve(115.9, 21.7, 118.5, 23.9, 122.1, 23.9)
-        curve(124.8, 23.9, 126.6, 22.8, 127.9, 20.7)
-        line(130.1, 22)
-        curve(128.5, 24.9, 125.6, 26.4, 122, 26.4)
-        curve(116.3, 26.4, 112.5, 22.5, 112.5, 16.9)
-        curve(112.5, 11.4, 116.4, 7.4, 121.7, 7.4)
-        curve(127.4, 7.4, 131, 11.6, 130.5, 17.9)
-        path.closeSubpath()
-        move(115.6, 15.5)
-        line(127.6, 15.5)
-        curve(127.2, 12.1, 125, 9.9, 121.7, 9.9)
-        curve(118.5, 9.9, 116.2, 12.2, 115.6, 15.5)
-        path.closeSubpath()
-        return path
+        move(160, 32)
+        curve(160, 31, 161, 30, 161, 30)
+        return path.applying(CGAffineTransform(scaleX: 1 / nib, y: 1))
     }()
 }
 
@@ -142,93 +160,106 @@ struct SLGlassTopBar: View {
     private var halo: Color { darkSky ? .black.opacity(0.38) : .white.opacity(0.6) }
 
     var body: some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                SkylineWordmark()
-                    .fill(darkSky ? Color(red: 0.94, green: 0.93, blue: 0.90) : skyInk,
-                          style: FillStyle(eoFill: true))
-                    .frame(maxWidth: 134)
-                    .frame(height: 38)
-                    .shadow(color: halo, radius: 1.4)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("SkyLine")
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.leading, 6)
-                    .layoutPriority(1)
-
-                Spacer(minLength: 0)
-
-                HStack(spacing: 0) {
-                    shortcut("SL 工作室", "sparkles", "quick-studio", onStudioTap)
-                    shortcut("远程电脑", "desktopcomputer", "quick-remote", onRemoteTap)
-                        .accessibilityValue(stage.connectionLabel)
-                    Capsule().fill(ink.opacity(0.18)).frame(width: 1, height: 17)
-                        .accessibilityHidden(true)
-                    shortcut("空间设置", "gearshape", "options", onSettingsTap)
-                        .contextMenu {
-                            Button("最近打开", systemImage: "clock", action: onRecentTap)
-                            Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
-                        }
-                }
-                .padding(.horizontal, 4)
-                .fixedSize()
-                .slLightCatch("top-shortcuts", in: Capsule())
+        HStack(spacing: 8) {
+            spaceButton
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 4) {
+                shortcuts
+                statusButton
             }
-
-            HStack(spacing: 8) {
-                Button(action: onSpaceTap) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.on.square")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(spaceName)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .foregroundStyle(ink)
-                    .shadow(color: halo, radius: 1.6, y: 0.5)
-                    .contentShape(Capsule())
-                }
-                .slLightCatch("space-pill", in: Capsule())
-                .accessibilityIdentifier("spaces")
-                .accessibilityLabel("SkyLine · " + spaceName)
-                .accessibilityValue(stage.connectionLabel)
-                .accessibilityHint("切换或新建空间")
-
-                Spacer(minLength: 0)
-
-                Button(action: onRemoteTap) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "circle.fill")
-                            .font(.system(size: 7))
-                            .foregroundStyle(connectionDotColor)
-                            .shadow(color: connectionDotGlow, radius: 4)
-                            .symbolEffect(.pulse, options: .repeating, isActive: connectionIsPulsing)
-                            .accessibilityLabel(stage.connectionLabel)
-                            .accessibilityIdentifier("home-connection")
-                        Text(statusText)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .foregroundStyle(ink)
-                    .shadow(color: halo, radius: 1.6, y: 0.5)
-                    .contentShape(Capsule())
-                }
-                .slLightCatch("status-pill", in: Capsule())
-                .accessibilityIdentifier("home-status")
-                .accessibilityLabel("远程电脑")
-                .accessibilityValue(stage.connectionLabel)
-            }
-            .font(.subheadline.weight(.semibold))
-            .dynamicTypeSize(...DynamicTypeSize.large)
         }
         .buttonStyle(.plain)
         .foregroundStyle(ink)
+    }
+
+    private var spaceButton: some View {
+        Button(action: onSpaceTap) {
+            VStack(alignment: .trailing, spacing: 0) {
+                SkylineSignature().frame(height: 62)
+                ViewThatFits(in: .horizontal) {
+                    spaceLabel.fixedSize().padding(.leading, 64).offset(y: -11)
+                    spaceLabel
+                }
+            }
+            .frame(maxWidth: 138)
+            .frame(height: 96, alignment: .top)
+            .padding(.leading, 4)
+            .contentShape(Rectangle())
+        }
+        .layoutPriority(1)
+        .accessibilityIdentifier("spaces")
+        .accessibilityLabel("SkyLine · " + spaceName)
+        .accessibilityValue(stage.connectionLabel)
+        .accessibilityHint("切换或新建空间")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var spaceLabel: some View {
+        HStack(spacing: 5) {
+            Circle().frame(width: 2.5, height: 2.5)
+            Text(spaceName)
+                .font(.footnote.weight(.medium))
+                .tracking(0.45)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .medium))
+        }
+        .foregroundStyle(skyInk.opacity(0.88))
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .padding(.trailing, 5)
+        .frame(height: 24)
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing: 0) {
+            shortcut("SL 工作室", "sparkles", "quick-studio", onStudioTap)
+            shortcut("远程电脑", "desktopcomputer", "quick-remote", onRemoteTap)
+                .accessibilityValue(stage.connectionLabel)
+            Capsule().fill(ink.opacity(0.18)).frame(width: 1, height: 17)
+                .accessibilityHidden(true)
+            shortcut("空间设置", "gearshape", "options", onSettingsTap)
+                .contextMenu {
+                    Button("最近打开", systemImage: "clock", action: onRecentTap)
+                    Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
+                }
+        }
+        .padding(.horizontal, 4)
+        .fixedSize()
+        .slLightCatch("top-shortcuts", in: Capsule())
+    }
+
+    private var statusButton: some View {
+        Button(action: onRemoteTap) {
+            HStack(spacing: 6) {
+                connectionDot
+                Text(statusText)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .foregroundStyle(ink)
+            .shadow(color: halo, radius: 1.6, y: 0.5)
+            .slLightCatch("status-pill", in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .accessibilityIdentifier("home-status")
+        .accessibilityLabel("远程电脑")
+        .accessibilityValue(stage.connectionLabel)
+    }
+
+    private var connectionDot: some View {
+        Image(systemName: "circle.fill")
+            .font(.system(size: 6))
+            .foregroundStyle(connectionDotColor)
+            .shadow(color: connectionDotGlow, radius: 4)
+            .symbolEffect(.pulse, options: .repeating, isActive: connectionIsPulsing)
+            .accessibilityLabel(stage.connectionLabel)
+            .accessibilityIdentifier("home-connection")
     }
 
     private var statusText: String {
@@ -339,6 +370,24 @@ private struct SLMistRenderer: TextRenderer, Animatable {
     }
 }
 
+private struct SLVerseLock {
+    private(set) var active: Int?
+    private var availableAt: TimeInterval = 0
+    private var lastChange: [Int: TimeInterval] = [:]
+
+    mutating func begin(_ index: Int, at time: TimeInterval, manual: Bool) {
+        guard active == nil, time >= availableAt else { return }
+        if !manual, let last = lastChange[index], time - last < 8 { return }
+        active = index
+        lastChange[index] = time
+    }
+
+    mutating func finish(at time: TimeInterval) {
+        active = nil
+        availableAt = time + 0.35
+    }
+}
+
 struct SLCloudVerse: View {
     @Environment(\.slTyndall) private var tyndall
     @Environment(\.slSkyInk) private var skyInk
@@ -353,96 +402,105 @@ struct SLCloudVerse: View {
     ]
 
     @State private var words = SLCloudVerse.vocabulary.map { $0[0] }
-    @State private var ghosts = [String?](repeating: nil, count: SLCloudVerse.vocabulary.count)
-    @State private var reveal = Array(repeating: 1.0, count: SLCloudVerse.vocabulary.count)
+    @State private var change = SLVerseLock()
+    @State private var ghost: String?
+    @State private var reveal = 1.0
     @State private var frames = Array(repeating: CGRect.zero, count: SLCloudVerse.vocabulary.count)
-    @State private var lastChange = Array(repeating: 0.0, count: SLCloudVerse.vocabulary.count)
-    @State private var warming: Int?
-    @State private var nextSweep = 0.0
 
     private let glow = Color(red: 1, green: 0.93, blue: 0.78)
 
     var body: some View {
         TimelineView(.animation(minimumInterval: tyndall?.field.interval ?? 1.0 / 60,
                                 paused: tyndall?.running != true)) { tick in
-            let time = tick.date.timeIntervalSinceReferenceDate
-            let running = tyndall?.running == true
-            let _ = running ? tyndall?.field.step(time) : nil
-            let amounts = frames.map { running ? (tyndall?.field.light(on: $0).amount ?? 0) : 0 }
-            let focus = amounts.max() ?? 0
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 10) { word(0, amounts, focus, time); word(1, amounts, focus, time) }
-                    .font(.custom("Palatino-Roman", fixedSize: 42))
-                word(2, amounts, focus, time)
-                    .font(.custom("Palatino-Italic", fixedSize: 48))
-                HStack(spacing: 8) {
-                    word(3, amounts, focus, time); word(4, amounts, focus, time); word(5, amounts, focus, time)
-                }
-                .font(.custom("Palatino-Roman", fixedSize: 34))
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.78)
-            .buttonStyle(.plain)
-            .shadow(color: skyInk.halo, radius: 1.8, y: 1)
+            verse(at: tick.date.timeIntervalSinceReferenceDate)
         }
         .onChange(of: tyndall?.running) { _, running in
-            if running != true {
-                warming = nil
-                for i in reveal.indices where reveal[i] < 1 || ghosts[i] != nil {
-                    reveal[i] = 1
-                    ghosts[i] = nil
+            if running != true, let index = change.active { finish(index) }
+        }
+        .task(id: change.active) {
+            if let index = change.active { await replace(index) }
+        }
+    }
+
+    private func verse(at time: TimeInterval) -> some View {
+        let field: SLTyndallField? = tyndall?.running == true ? tyndall?.field : nil
+        field?.step(time)
+        return lines(field, at: time)
+            .onChange(of: field?.settledWord) { _, index in
+                if let index, let field {
+                    change.begin(index, at: time, manual: field.manuallyAimed)
                 }
             }
+    }
+
+    private func lines(_ field: SLTyndallField?, at time: TimeInterval) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                word(0, field: field, at: time)
+                word(1, field: field, at: time)
+            }
+            .font(.custom("Palatino-Roman", fixedSize: 42))
+            word(2, field: field, at: time)
+                .font(.custom("Palatino-Italic", fixedSize: 48))
+            HStack(spacing: 8) {
+                word(3, field: field, at: time)
+                word(4, field: field, at: time)
+                word(5, field: field, at: time)
+            }
+            .font(.custom("Palatino-Roman", fixedSize: 34))
         }
-        .task(id: warming) {
-            guard let index = warming else { return }
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 260))
+        .lineLimit(1)
+        .minimumScaleFactor(0.78)
+        .buttonStyle(.plain)
+        .shadow(color: skyInk.halo, radius: 1.8, y: 1)
+    }
+
+    @MainActor
+    private func replace(_ index: Int) async {
+        let choices = Self.vocabulary[index].filter { $0 != words[index] }
+        guard let replacement = choices.randomElement() else { return finish(index) }
+        tyndall?.field.noteMorph(until: Date.timeIntervalSinceReferenceDate + 1.7)
+        if #available(iOS 18.0, *), !reduceMotion {
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) {
+                ghost = words[index]
+                reveal = 0
+            }
+            try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled else { return }
-            let choices = Self.vocabulary[index].filter { $0 != words[index] }
-            guard let replacement = choices.randomElement() else { return }
-            tyndall?.field.noteMorph(until: Date.timeIntervalSinceReferenceDate + 1.7)
-            if #available(iOS 18.0, *), !reduceMotion {
-                // Hand the old word to a ghost overlay, then let the new one condense while
-                // the line re-flows on a spring, so neighbours glide instead of jumping.
-                var quiet = Transaction()
-                quiet.disablesAnimations = true
-                withTransaction(quiet) {
-                    ghosts[index] = words[index]
-                    reveal[index] = 0
-                }
-                try? await Task.sleep(for: .milliseconds(16))
-                guard !Task.isCancelled else {
-                    withTransaction(quiet) {
-                        reveal[index] = 1
-                        ghosts[index] = nil
-                    }
-                    return
-                }
-                withAnimation(.spring(duration: 1.3, bounce: 0.1)) {
-                    words[index] = replacement
-                    reveal[index] = 1
-                    warming = nil
-                } completion: {
-                    if reveal[index] >= 1 { ghosts[index] = nil }
-                }
-            } else {
-                withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 1.05)) {
-                    words[index] = replacement
-                    warming = nil
-                }
+            withAnimation(.spring(duration: 1.3, bounce: 0.1), completionCriteria: .removed) {
+                words[index] = replacement
+                reveal = 1
+            } completion: {
+                finish(index)
+            }
+        } else {
+            withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 1.05), completionCriteria: .removed) {
+                words[index] = replacement
+            } completion: {
+                finish(index)
             }
         }
+    }
+
+    private func finish(_ index: Int) {
+        guard change.active == index else { return }
+        ghost = nil
+        reveal = 1
+        change.finish(at: Date.timeIntervalSinceReferenceDate)
     }
 
     @ViewBuilder
     private func face(_ index: Int) -> some View {
         if #available(iOS 18.0, *) {
+            let progress: Double = change.active == index ? reveal : 1
             Text(words[index])
-                .textRenderer(SLMistRenderer(progress: reveal[index], dissolving: false))
+                .textRenderer(SLMistRenderer(progress: progress, dissolving: false))
                 .overlay(alignment: .leading) {
-                    if let ghost = ghosts[index] {
+                    if change.active == index, let ghost {
                         Text(ghost)
-                            .textRenderer(SLMistRenderer(progress: reveal[index], dissolving: true))
+                            .textRenderer(SLMistRenderer(progress: progress, dissolving: true))
                             .fixedSize()
                             .allowsHitTesting(false)
                     }
@@ -462,32 +520,16 @@ struct SLCloudVerse: View {
             : Color(red: 0.06 + 0.05 * exposure, green: 0.11 + 0.04 * exposure, blue: 0.15 + 0.02 * exposure)
     }
 
-    private func word(_ index: Int, _ amounts: [Double], _ focus: Double, _ time: TimeInterval) -> some View {
-        let id: String = "sky-word-\(index)"
-        let aimed: Bool = tyndall?.running == true && tyndall?.field.target == id
-        let amount: Double = amounts[index]
-        let exposure: Double = warming == index ? 1.0 : amount
-        // Lit words breathe softly; the rest of the verse falls slightly out of focus.
-        let breath: Double = exposure * (0.9 + 0.1 * sin(time * 1.7 + Double(index)))
-        let bloom: Double = aimed ? (tyndall?.field.bloom ?? 0) : 0
-        let soft: CGFloat = reduceMotion ? 0 : CGFloat((1 - exposure) * 1.1 * focus)
-        let glowOpacity: Double = 0.5 * breath + 0.3 * bloom
-        let shadowRadius: CGFloat = 4 + 10 * CGFloat(breath) + 8 * CGFloat(bloom)
-        let wordScale: CGFloat = 1 + 0.014 * CGFloat(breath)
+    private func word(_ index: Int, field: SLTyndallField?, at time: TimeInterval) -> some View {
+        let id = "sky-word-\(index)"
         return Button {
-            if let tyndall, tyndall.running {
-                tyndall.field.attract(id)
+            if let field {
+                field.attract(id)
+            } else {
+                change.begin(index, at: Date.timeIntervalSinceReferenceDate, manual: true)
             }
-            illuminate(index, tapped: true)
         } label: {
-            face(index)
-                .tracking(0.24)
-                .foregroundStyle(ink(exposure))
-                .shadow(color: glow.opacity(glowOpacity), radius: shadowRadius)
-                .scaleEffect(wordScale, anchor: .leading)
-                .blur(radius: soft)
-                .padding(.vertical, 1)
-                .contentShape(Rectangle())
+            wordLabel(index, field: field, at: time)
         }
         .accessibilityIdentifier(id)
         .accessibilityHint("让光照向这个词并换词")
@@ -496,18 +538,24 @@ struct SLCloudVerse: View {
             tyndall?.field.register(id, frame: value)
         }
         .onDisappear { tyndall?.field.register(id, frame: nil) }
-        .onChange(of: aimed && amount > 0.68) { _, lit in
-            if lit { illuminate(index, tapped: false) }
-            else if warming == index && tyndall?.field.target != id { warming = nil }
-        }
     }
 
-    private func illuminate(_ index: Int, tapped: Bool) {
-        let now = Date.timeIntervalSinceReferenceDate
-        guard tapped || (now >= nextSweep && now - lastChange[index] >= 8) else { return }
-        lastChange[index] = now
-        nextSweep = now + 1.5
-        withAnimation(.easeOut(duration: 0.34)) { warming = index }
+    private func wordLabel(_ index: Int, field: SLTyndallField?, at time: TimeInterval) -> some View {
+        let aimed: Bool = field?.focusedWord == index && (change.active == nil || change.active == index)
+        let amount: Double = field?.light(on: frames[index]).amount ?? 0
+        let exposure: Double = aimed ? amount : amount * 0.06
+        let breath: Double = aimed ? exposure * (0.9 + 0.1 * sin(time * 1.7 + Double(index))) : 0
+        let bloom: Double = aimed ? (field?.bloom ?? 0) : 0
+        let glowOpacity: Double = 0.5 * breath + 0.3 * bloom
+        let shadowRadius: CGFloat = 4 + 10 * CGFloat(breath) + 8 * CGFloat(bloom)
+        let wordScale: CGFloat = 1 + 0.014 * CGFloat(breath)
+        return face(index)
+            .tracking(0.24)
+            .foregroundStyle(ink(exposure))
+            .shadow(color: glow.opacity(glowOpacity), radius: shadowRadius)
+            .scaleEffect(wordScale, anchor: .leading)
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
     }
 }
 
