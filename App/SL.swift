@@ -749,16 +749,12 @@ private struct EditingPinCard: View {
 
 private struct SLStudioStageHostView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
+    @State private var demo: StudioDemoAction?
     @ObservedObject var client: RemoteClient
     let onConnectRemote: (StudioAgentID) -> Void
 
     @State private var selectedAgent: StudioAgentID = .muse
     @State private var statusHint = "轻点小动物、电脑、白板或咖啡机互动"
-
-    private var pageBg: Color {
-        scheme == .dark ? SLPalette.charcoal : SLPalette.paper
-    }
 
     var body: some View {
         GeometryReader { geo in
@@ -770,9 +766,17 @@ private struct SLStudioStageHostView: View {
                     Spacer(minLength: 0)
                     if !landscape {
                         stage(landscape: false)
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .padding(.horizontal, 14)
+                        if client.studioStatus == nil {
+                            StudioDemoMenu(action: $demo)
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14).frame(minHeight: 44)
+                                .slGlass(in: Capsule(), style: .clearRimless, interactive: true)
+                        }
                         Spacer(minLength: 0)
                     }
-                    partners
+                    partners(landscape: landscape)
                     if !landscape {
                         Text(statusHint)
                             .font(.footnote)
@@ -783,26 +787,27 @@ private struct SLStudioStageHostView: View {
                     }
                 }
                 .padding(.vertical, 8)
+                .environment(\.colorScheme, landscape ? .light : .dark)
+                .tint(landscape ? .black : .white)
             }
         }
-        .background(pageBg.ignoresSafeArea())
+        .slRemoteSky()
     }
 
     private func controls(landscape: Bool) -> some View {
         HStack(spacing: 8) {
             Button { dismiss() } label: {
-                Label("返回", systemImage: "chevron.left")
-                    .font(.body.weight(.medium))
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                Image(systemName: "chevron.left")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
-            .buttonStyle(SoftPress())
-
-            Spacer()
+            .buttonStyle(SoftPress(nativeGlass: true))
+            .accessibilityLabel("返回")
 
             Text("SL 工作室")
                 .font(.headline)
-                .lineLimit(1)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .accessibilityAddTraits(.isHeader)
 
             Spacer()
 
@@ -813,7 +818,7 @@ private struct SLStudioStageHostView: View {
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(SoftPress())
+            .buttonStyle(SoftPress(nativeGlass: true))
             .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
             .accessibilityIdentifier("studio-orientation-toggle")
 
@@ -825,19 +830,21 @@ private struct SLStudioStageHostView: View {
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(SoftPress())
+            .buttonStyle(SoftPress(nativeGlass: true))
             .accessibilityIdentifier("studio-connect-remote")
         }
-        .padding(.horizontal, 16)
-        .background(pageBg.opacity(landscape ? 0.9 : 0), in: Capsule())
-        .padding(.horizontal, 8)
+        .padding(.leading, 2)
+        .padding(.trailing, 16)
+        .frame(minHeight: 52)
+        .slGlass(in: Capsule(), style: landscape ? .home : .clearRimless, interactive: true)
+        .padding(.horizontal, 14)
     }
 
     private func stage(landscape: Bool) -> some View {
         SLStudioStageView(
             selectedAgent: $selectedAgent,
             agentStates: client.studioStatus == nil ? client.studioDemoAgentStates : client.agentStates,
-            showDemo: !landscape && client.studioStatus == nil,
+            demo: $demo,
             fillsContainer: landscape,
             allowsZoom: !landscape
         ) { target in
@@ -858,7 +865,7 @@ private struct SLStudioStageHostView: View {
         }
     }
 
-    private var partners: some View {
+    private func partners(landscape: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(StudioAgentID.allCases) { agent in
@@ -867,22 +874,20 @@ private struct SLStudioStageHostView: View {
                         selectedAgent = agent
                         statusHint = "已选中 \(agent.title)"
                     } label: {
-                        Text(agent.title)
-                            .font(.subheadline.weight(active ? .semibold : .medium))
-                            .foregroundStyle(active ? Color(uiColor: .systemBackground) : .primary)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(
-                                active ? Color.primary : SLPalette.cardFill(for: scheme),
-                                in: Capsule()
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(SLPalette.cardStroke(for: scheme), lineWidth: active ? 0 : 0.5)
-                            )
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 5) {
+                            if active {
+                                Image(systemName: "checkmark").font(.caption.weight(.bold))
+                            }
+                            Text(agent.title)
+                                .font(.subheadline.weight(active ? .semibold : .medium))
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
+                        .slGlass(in: Capsule(), style: landscape ? .home : .clearRimless, interactive: true)
                     }
-                    .buttonStyle(SoftPress())
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .buttonStyle(SoftPress(nativeGlass: true))
                 }
             }
             .padding(.horizontal, 16)

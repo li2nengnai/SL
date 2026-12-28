@@ -359,7 +359,7 @@ private struct StudioReplyCard: View {
         VStack(alignment: .leading, spacing: 7) {
             Label(title, systemImage: icon)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(bubble.sent ? Color.accentColor : Color.secondary)
+                .foregroundStyle(bubble.sent ? Color(red: 0.76, green: 0.92, blue: 0.96) : Color(white: 0.94))
             Text(verbatim: compact ? String(bubble.text.prefix(240)) : bubble.text)
                 .font(technical ? .footnote.monospaced() : .body)
                 .lineLimit(compact ? 4 : nil)
@@ -378,9 +378,8 @@ private struct StudioReplyCard: View {
                 .buttonStyle(.borderless)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(bubble.sent ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.06),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .slGlass(in: RoundedRectangle(cornerRadius: 21, style: .continuous), style: .clearRimless)
         .padding(bubble.sent ? .leading : .trailing, 28)
         .frame(maxWidth: .infinity, alignment: bubble.sent ? .trailing : .leading)
     }
@@ -2719,11 +2718,11 @@ struct RemoteView: View {
     }
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var client: RemoteClient
     @State private var confirmForget = false
     @State private var showBoard = false
+    @State private var studioDemo: StudioDemoAction?
     @State private var showLog = false
     @State private var inspectedAgent: StudioAgentID?
     @State private var agentDraftInput = ""
@@ -2740,13 +2739,9 @@ struct RemoteView: View {
     @State private var wanAddressInput = ""
     @State private var dualAddressError: String?
 
-    private var pageBg: Color { scheme == .dark ? Color(red: 0.067, green: 0.090, blue: 0.125) : Color(red: 0.980, green: 0.976, blue: 0.965) }
-    private var mainText: Color { scheme == .dark ? Color(red: 0.910, green: 0.933, blue: 0.957) : Color(red: 0.078, green: 0.094, blue: 0.122) }
-    private var subText: Color { scheme == .dark ? Color(red: 0.576, green: 0.639, blue: 0.706) : Color(red: 0.310, green: 0.353, blue: 0.400) }
-    private var stageBg: Color { pageBg }
-    private var viewOnlyAccent: Color { scheme == .dark ? Color(red: 0.494, green: 0.608, blue: 0.710) : Color(red: 0.290, green: 0.396, blue: 0.486) }
-    private var waitAccent: Color { scheme == .dark ? Color(red: 0.769, green: 0.643, blue: 0.424) : Color(red: 0.561, green: 0.435, blue: 0.212) }
-    private var dangerAccent: Color { scheme == .dark ? Color(red: 0.886, green: 0.573, blue: 0.553) : Color(red: 0.659, green: 0.259, blue: 0.239) }
+    private let viewOnlyAccent = Color(red: 0.85, green: 0.93, blue: 0.97)
+    private let waitAccent = Color(red: 1, green: 0.86, blue: 0.64)
+    private let dangerAccent = Color(red: 1, green: 0.76, blue: 0.71)
 
     var body: some View {
         ZStack {
@@ -2965,32 +2960,17 @@ struct RemoteView: View {
             return "上次成功连接：\(fmt.string(from: Date(timeIntervalSince1970: ts)))"
         }()
         let errNote = client.keychainError.map { "\n注意：\($0)" } ?? ""
-        let routeSummary: String = {
-            guard let h = host else { return "" }
-            var parts: [String] = []
-            if let lan = h.lanEp, let u = URL(string: lan), let ip = u.host { parts.append("局域网 \(ip)") }
-            if let wan = h.wanEp, let u = URL(string: wan), let ip = u.host { parts.append("外网 \(ip)") }
-            return parts.isEmpty ? "" : "\n双地址：" + parts.joined(separator: " → ")
-        }()
         return AnyView(statusCardView(
             navTitle: "远程电脑",
             icon: host != nil ? "desktopcomputer" : "qrcode.viewfinder",
             accent: viewOnlyAccent,
             title: host != nil ? host!.host : "配对我的电脑",
             subtitle: host != nil
-                ? "\(lastStr)\(routeSummary)\n按配置依次尝试连接。局域网直连需要电脑端监听对应地址。\(errNote)"
+                ? lastStr + errNote
                 : "在家时在电脑端开启「配对这台手机」并扫码批准一次，外出即可一键连接。",
             actionTitle: host != nil ? "连接我的电脑" : "配对电脑",
             isPrimaryAction: true,
-            secondaryTitle: host != nil ? "双地址设置（局域网 / 香港 ECS）" : nil,
-            secondaryAction: host != nil ? {
-                lanAddressInput = host.map { RemoteClient.directEndpoint(for: $0) } ?? RemoteClient.defaultDirectEndpoint
-                wanAddressInput = host?.wanEp ?? RemoteClient.defaultRelayEndpoint
-                dualAddressError = nil
-                showDualAddressSheet = true
-            } : nil,
-            tertiaryTitle: host != nil ? "忘记这台电脑" : nil,
-            tertiaryAction: host != nil ? { confirmForget = true } : nil
+            settingsFor: host
         ) {
             if host != nil { client.connectTrustedHost() } else { client.beginPairScan() }
         })
@@ -3004,92 +2984,147 @@ struct RemoteView: View {
         subtitle: String,
         actionTitle: String,
         isPrimaryAction: Bool,
-        secondaryTitle: String? = nil,
-        secondaryAction: (() -> Void)? = nil,
-        tertiaryTitle: String? = nil,
-        tertiaryAction: (() -> Void)? = nil,
+        settingsFor host: TrustedHostRecord? = nil,
         action: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                Button {
-                    client.cancelToDisconnected()
-                    dismiss()
-                } label: {
-                    Label("返回", systemImage: "chevron.left")
-                        .font(.body.weight(.medium))
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }.buttonStyle(SoftPress())
-                Spacer()
-                Text(navTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.8)
-                Spacer()
-                Color.clear.frame(width: 44, height: 44)
-            }.padding(.horizontal, 16)
-
-            ScrollView {
-                VStack(spacing: 16) {
-                    Spacer(minLength: 40)
-                    Image(systemName: icon)
-                        .font(.system(size: 25, weight: .medium))
-                        .foregroundStyle(accent)
-                        .frame(width: 56, height: 56)
-                        .slGlass(in: RoundedRectangle(cornerRadius: 16))
-                        .accessibilityHidden(true)
-                    Text(title).font(.title3.bold()).foregroundStyle(mainText).multilineTextAlignment(.center)
-                    Text(subtitle).font(.subheadline).foregroundStyle(subText).multilineTextAlignment(.center).padding(.horizontal, 28)
-
-                    if case .failed = client.stage, client.diagnostic.target != "—" {
-                        DisclosureGroup("连接详情") {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("目标：\(client.diagnostic.target) · 阶段：\(client.diagnostic.stage)")
-                                if client.diagnostic.errorDomain != "—" {
-                                    Text("错误：\(client.diagnostic.errorDomain) (\(client.diagnostic.errorCode)) · 耗时 \(client.diagnostic.elapsedMs) ms")
-                                }
-                            }
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(subText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 6)
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(subText)
-                        .padding(10)
-                        .slGlass(in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, 24)
+            connectionHeader(navTitle)
+            GeometryReader { room in
+                ScrollView {
+                    VStack(spacing: 18) {
+                        Spacer(minLength: 8)
+                        SLConnectionHeading(symbol: icon, accent: accent, title: title,
+                                            subtitle: subtitle, connecting: isConnecting)
+                        if let host { addressSettings(host) }
+                        connectionDiagnostics
+                        Spacer(minLength: 8)
+                        connectionActions(actionTitle, primary: isPrimaryAction, action: action)
                     }
-                    Spacer(minLength: 20)
-                }.frame(maxWidth: .infinity)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 14)
+                    .frame(maxWidth: 540, minHeight: room.size.height)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollBounceBehavior(.basedOnSize)
             }
+        }
+        .slRemoteSky()
+    }
 
-            VStack(spacing: 10) {
-                Button(action: action) {
-                    Text(actionTitle)
-                        .font(.headline).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.center)
-                        .padding(.horizontal, 16).padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 54)
-                }
-                .slGlassButton(prominent: isPrimaryAction)
-                if case .disconnected = client.stage, client.trustedHost != nil, client.pendingSaveRecord == nil {
-                    Button("连接并查看远程画面") { client.connectTrustedHost(video: true) }
-                        .frame(minHeight: 44)
-                }
+    private var isConnecting: Bool {
+        if case .connecting = client.stage { return true }
+        return false
+    }
 
-                if let secondaryTitle, let secondaryAction {
-                    Button(secondaryTitle, action: secondaryAction)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(tertiaryTitle != nil ? viewOnlyAccent : dangerAccent)
-                        .frame(minHeight: 44)
-                }
-
-                if let tertiaryTitle, let tertiaryAction {
-                    Button(tertiaryTitle, action: tertiaryAction)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(dangerAccent)
-                        .frame(minHeight: 40)
-                }
+    private func connectionHeader(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                client.cancelToDisconnected()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .slGlass(in: Circle(), style: .clearRimless, interactive: true)
             }
-            .padding(.horizontal, 20).padding(.bottom, 20)
-        }.background(pageBg.ignoresSafeArea())
+            .buttonStyle(SoftPress(nativeGlass: true))
+            .accessibilityLabel("返回")
+            Spacer(minLength: 0)
+            Text(title)
+                .font(.headline)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.horizontal, 18).frame(minHeight: 44)
+                .slGlass(in: Capsule(), style: .clearRimless)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
+    private func addressSettings(_ host: TrustedHostRecord) -> some View {
+        Button {
+            lanAddressInput = RemoteClient.directEndpoint(for: host)
+            wanAddressInput = host.wanEp ?? RemoteClient.defaultRelayEndpoint
+            dualAddressError = nil
+            showDualAddressSheet = true
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("双地址设置", systemImage: "network")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption.weight(.medium))
+                }
+                .font(.subheadline.weight(.semibold))
+                addressLine("局域网", endpoint: host.lanEp)
+                addressLine("香港 ECS", endpoint: host.wanEp)
+                Text("按配置依次尝试连接。局域网直连需要电脑端监听对应地址。")
+                    .font(.footnote).foregroundStyle(.white.opacity(0.84))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(16)
+            .contentShape(Rectangle())
+            .slGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), style: .clearRimless, interactive: true)
+        }
+        .buttonStyle(SoftPress(nativeGlass: true))
+    }
+
+    @ViewBuilder
+    private func addressLine(_ label: String, endpoint: String?) -> some View {
+        if let endpoint, let ip = URL(string: endpoint)?.host {
+            LabeledContent(label) {
+                Text(verbatim: ip).monospacedDigit().foregroundStyle(.white)
+            }
+            .font(.subheadline)
+        }
+    }
+
+    @ViewBuilder
+    private var connectionDiagnostics: some View {
+        if case .failed = client.stage, client.diagnostic.target != "—" {
+            DisclosureGroup("连接详情") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("目标：\(client.diagnostic.target) · 阶段：\(client.diagnostic.stage)")
+                    if client.diagnostic.errorDomain != "—" {
+                        Text("错误：\(client.diagnostic.errorDomain) (\(client.diagnostic.errorCode)) · 耗时 \(client.diagnostic.elapsedMs) ms")
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+            }
+            .font(.subheadline.weight(.medium))
+            .padding(16)
+            .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .clearRimless)
+        }
+    }
+
+    private func connectionActions(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 8) {
+            SLRemoteAction(title: title, symbol: primary ? "arrow.right" : "xmark", action: action)
+            if case .disconnected = client.stage, client.trustedHost != nil, client.pendingSaveRecord == nil {
+                Button {
+                    client.connectTrustedHost(video: true)
+                } label: {
+                    Label("连接并查看远程画面", systemImage: "rectangle.on.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .contentShape(Capsule())
+                        .slGlass(in: Capsule(), style: .clearRimless, interactive: true)
+                }
+                .buttonStyle(SoftPress(nativeGlass: true))
+                Button { confirmForget = true } label: {
+                    Text("忘记这台电脑")
+                        .font(.footnote.weight(.medium)).foregroundStyle(dangerAccent)
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 
     private var scannerView: some View {
@@ -3118,20 +3153,6 @@ struct RemoteView: View {
                     .slGlass(in: Capsule(), style: .remote).padding(.bottom, 32)
             }
         }.preferredColorScheme(.dark)
-    }
-
-    private var workbenchBackdrop: some View {
-        GeometryReader { bounds in
-            Image("Still.jpg")
-                .resizable().scaledToFill()
-                .frame(width: bounds.size.width, height: bounds.size.height, alignment: .bottom)
-                .clipped()
-                .opacity(scheme == .dark ? 0.4 : 0.14)
-        }
-        .background(stageBg)
-        .ignoresSafeArea(.container)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var inputBar: some View {
@@ -3212,8 +3233,8 @@ struct RemoteView: View {
                                 Image(systemName: "arrow.up.circle.fill")
                                     .font(.system(size: 32, weight: .semibold))
                                     .symbolRenderingMode(.palette)
-                                    .foregroundStyle(client.wantsVideo ? Color.black : Color.white,
-                                                     client.wantsVideo ? Color.cyan : Color.accentColor)
+                                    .foregroundStyle(client.wantsVideo ? Color.black : Color(white: 0.14),
+                                                     client.wantsVideo ? Color.cyan : Color.white)
                                     .frame(width: 44, height: 44)
                             }
                         }
@@ -3335,52 +3356,15 @@ struct RemoteView: View {
                 let hideStage = !landscape && keyboardVisible
 
                 if landscape {
-                    ZStack {
-                        studioScene(fillsContainer: true, allowsZoom: false)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .ignoresSafeArea()
-
-                        VStack(spacing: 0) {
-                            landscapeHeader(host: host)
-                            Spacer(minLength: 0)
-                            if let message = client.actionFeedback ?? client.transitionBanner {
-                                Text(message)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .slGlass(in: Capsule(), style: .home)
-                                    .padding(.bottom, 6)
-                            }
-                            landscapeAgentDock
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
-                        .padding(.bottom, 8)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    landscapeStudio(host: host)
                 } else {
-                    VStack(spacing: 8) {
-                        studioHeader(host: host, landscape: false)
-                            .padding(.horizontal, 12)
-
-                        if !hideStage {
-                            studioScene(fillsContainer: false, allowsZoom: true)
-                                .frame(width: size.width, height: size.width * 9 / 16)
-                            portraitPartnerStatusCard
-                                .padding(.horizontal, 12)
-                        }
-
-                        studioPanel(compact: false)
-                            .padding(.horizontal, 12)
-                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    }
-                    .frame(width: size.width, height: viewport.size.height, alignment: .top)
+                    portraitStudio(host: host, width: size.width, hideStage: hideStage)
+                        .frame(width: size.width, height: viewport.size.height, alignment: .top)
                 }
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
-        .background(pageBg.ignoresSafeArea())
+        .slRemoteSky()
         .sheet(isPresented: $showBoard) {
             studioBoard.slSheetSurface().presentationDetents([.fraction(0.92)])
         }
@@ -3393,6 +3377,50 @@ struct RemoteView: View {
         .onChange(of: showBoard) { _, open in
             if open { inputFocused = false }
         }
+    }
+
+    private func landscapeStudio(host: String) -> some View {
+        ZStack {
+            studioScene(fillsContainer: true, allowsZoom: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                landscapeHeader(host: host)
+                Spacer(minLength: 0)
+                if let message = client.actionFeedback ?? client.transitionBanner {
+                    Text(message)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .slGlass(in: Capsule(), style: .home)
+                        .padding(.bottom, 6)
+                }
+                landscapeAgentDock
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .light)
+        .tint(.black)
+    }
+
+    private func portraitStudio(host: String, width: CGFloat, hideStage: Bool) -> some View {
+        let stageWidth: CGFloat = max(0, width - 28)
+        return VStack(spacing: 9) {
+            studioHeader(host: host)
+            if !hideStage {
+                studioScene(fillsContainer: false, allowsZoom: true)
+                    .frame(width: stageWidth, height: stageWidth * 9 / 16)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                portraitPartnerStatusCard
+            }
+            studioPanel
+        }
+        .padding(.horizontal, 14)
     }
 
     private func requestOrientation(landscape: Bool) {
@@ -3484,7 +3512,7 @@ struct RemoteView: View {
                     .frame(minHeight: 44)
                     .buttonStyle(.plain)
             }
-            .slGlass(in: Capsule(), style: .home)
+            .slGlass(in: Capsule(), style: .home, interactive: true)
         }
     }
 
@@ -3528,54 +3556,42 @@ struct RemoteView: View {
     private var portraitPartnerStatusCard: some View {
         let agent = client.studioAgent
         let status = client.effectiveStudioStatus
-        let dutyText = partnerDutyLabel(for: agent)
-        let states = client.agentStates
+        let demo = client.isStudioDemoMode
+        let online = demo ? "演示态" : (status.alive ? "在线" : "哨兵离线")
+        let color: Color = demo ? waitAccent : (status.alive ? .mint : .secondary)
         return Button {
             openAgentCard(agent)
         } label: {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(states[agent]?.isWorking == true ? Color.orange : Color.secondary.opacity(0.4))
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(agent.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(mainText)
-                        Text(seatName(for: agent))
-                            .font(.caption2)
-                            .foregroundStyle(subText)
-                        Text(dutyText)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(client.isStudioDemoMode ? waitAccent : viewOnlyAccent)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 7) {
+                        Text(agent.title).font(.headline)
+                        Text(seatName(for: agent)).font(.caption)
+                        Text(partnerDutyLabel(for: agent)).font(.caption.weight(.medium))
+                            .foregroundStyle(demo ? waitAccent : viewOnlyAccent)
                     }
                     Text("\(status.ticket) · \(status.stage)")
-                        .font(.caption)
-                        .foregroundStyle(subText)
-                        .lineLimit(1)
+                        .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.82))
                 }
-                Spacer(minLength: 4)
-                Text(client.isStudioDemoMode ? "演示态" : (status.alive ? "在线" : "哨兵离线"))
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(client.isStudioDemoMode ? waitAccent : (status.alive ? .green : subText))
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                presence(online, color: color)
+                Image(systemName: "chevron.right").font(.caption.weight(.medium))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
-            )
+            .padding(.horizontal, 15).padding(.vertical, 10)
+            .contentShape(Rectangle())
+            .slGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), style: .clearRimless, interactive: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SoftPress(nativeGlass: true))
         .accessibilityIdentifier("studio-partner-card")
+    }
+
+    private func presence(_ label: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label).font(.caption.weight(.medium))
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func selectStudioAgent(_ id: StudioAgentID) {
@@ -3601,7 +3617,8 @@ struct RemoteView: View {
         } label: {
             Label("查看该窗口画面", systemImage: "rectangle.on.rectangle")
                 .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .disabled(!client.isViewReady || !client.slots.contains { $0.slot == agent.rawValue && $0.online })
         .accessibilityIdentifier("studio-window-video")
@@ -3674,6 +3691,7 @@ struct RemoteView: View {
 
     private var studioOverflowMenu: some View {
         Menu {
+            if !keyboardVisible { StudioDemoMenu(action: $studioDemo) }
             Button("白板工单进度", systemImage: "list.bullet.rectangle") { showBoard = true }
             Button("刷新在线状态", systemImage: "arrow.clockwise") { client.requestWindowList() }
             Button(reviewAlerts ? "关闭待查看通知" : "开启待查看通知", systemImage: "bell") {
@@ -3693,30 +3711,43 @@ struct RemoteView: View {
         .accessibilityLabel("工作室菜单")
     }
 
-    private func studioHeader(host: String, landscape: Bool) -> some View {
-        HStack(spacing: 6) {
-            Text("SL 工作室").font(.headline)
-            Text(client.isStudioDemoMode ? "离线演示" : host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            Spacer()
-            Button {
-                requestOrientation(landscape: !landscape)
-            } label: {
-                Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                    .frame(width: 44, height: 44)
+    private func studioHeader(host: String) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("SL 工作室").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(client.isStudioDemoMode ? "离线演示" : host)
+                    .font(.caption).foregroundStyle(.white.opacity(0.8))
+                    .truncationMode(.middle)
+            }
+            .lineLimit(1).minimumScaleFactor(0.78)
+            .padding(.horizontal, 15).frame(minHeight: 52)
+            .slGlass(in: Capsule(), style: .clearRimless)
+
+            Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                Button {
+                    requestOrientation(landscape: true)
+                } label: {
+                    Image(systemName: "rectangle.landscape.rotate").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("切换横屏")
+                .accessibilityIdentifier("studio-orientation-toggle")
+                studioOverflowMenu
+                Button("结束") { client.disconnect() }
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
-            .accessibilityIdentifier("studio-orientation-toggle")
-            studioOverflowMenu
-            Button("结束") { client.disconnect() }.frame(minHeight: 44)
+            .padding(.leading, 3).padding(.trailing, 9)
+            .frame(minHeight: 48)
+            .slGlass(in: Capsule(), style: .clearRimless, interactive: true)
         }
-        .padding(.horizontal, 6)
     }
 
     private func studioScene(fillsContainer: Bool, allowsZoom: Bool) -> some View {
         SLStudioStageView(selectedAgent: $client.studioAgent,
                           agentStates: client.agentStates,
-                          showDemo: !fillsContainer,
+                          demo: $studioDemo,
                           fillsContainer: fillsContainer,
                           allowsZoom: allowsZoom) { target in
             switch target {
@@ -3738,49 +3769,60 @@ struct RemoteView: View {
         }
     }
 
-    private func studioPanel(compact: Bool) -> some View {
-        let agent = client.studioAgent
-        return VStack(spacing: compact ? 0 : 6) {
-            if !compact {
-                HStack {
-                    Menu {
-                        ForEach(StudioAgentID.allCases) { id in
-                            Button(id.title) {
-                                selectStudioAgent(id)
-                                showLog = false
-                            }
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Label(agent.title, systemImage: "chevron.down").font(.headline)
-                            if let slot = client.slots.first(where: { $0.slot == agent.rawValue }) {
-                                Text(slot.onlineStatus).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .lineLimit(1).frame(minHeight: 44)
-                    }
-                    Spacer()
-                    if agent != .muse { windowVideoButton(agent) }
-                    Button {
-                        showLog.toggle()
-                    } label: {
-                        Label(showLog ? "对话" : "原始日志", systemImage: showLog ? "bubble.left" : "text.alignleft")
-                            .font(.subheadline).frame(minHeight: 44)
-                    }
-                    .accessibilityIdentifier("studio-toggle-log")
-                }
-                .padding(.horizontal, 6)
-            }
-
+    private var studioPanel: some View {
+        VStack(spacing: 7) {
+            studioToolbar(client.studioAgent)
             studioFeed
             if let message = client.actionFeedback ?? client.transitionBanner {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
             }
-            studioControls
-                .padding(.vertical, compact ? 0 : 6)
-                .background { workbenchBackdrop }
-                .layoutPriority(1)
+            studioControls.padding(.vertical, 4).layoutPriority(1)
         }
+    }
+
+    private func agentPicker(_ agent: StudioAgentID) -> some View {
+        Menu {
+            ForEach(StudioAgentID.allCases) { id in
+                Button(id.title) {
+                    selectStudioAgent(id)
+                    showLog = false
+                }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(agent.title).font(.subheadline.weight(.semibold))
+                    if let slot = client.slots.first(where: { $0.slot == agent.rawValue }) {
+                        Text(slot.onlineStatus).font(.caption2).foregroundStyle(.white.opacity(0.82))
+                    }
+                }
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .slGlass(in: Capsule(), style: .clearRimless, interactive: true)
+        }
+    }
+
+    private func studioToolbar(_ agent: StudioAgentID) -> some View {
+        HStack(spacing: 8) {
+            agentPicker(agent)
+            Spacer(minLength: 0)
+            if agent != .muse {
+                windowVideoButton(agent)
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .slGlass(in: Circle(), style: .clearRimless, interactive: true)
+            }
+            Button { showLog.toggle() } label: {
+                Label(showLog ? "对话" : "原始日志", systemImage: showLog ? "bubble.left" : "text.alignleft")
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .slGlass(in: Capsule(), style: .clearRimless, interactive: true)
+            }
+            .accessibilityIdentifier("studio-toggle-log")
+        }
+        .buttonStyle(.plain)
+        .lineLimit(1).minimumScaleFactor(0.8)
     }
 
     private var studioBoard: some View {
@@ -3802,7 +3844,7 @@ struct RemoteView: View {
                 }
 
                 Section("成员在线状态") {
-                    boardRows
+                    boardRows(inSheet: true)
                 }
             }
             .navigationTitle("白板 · 工单进度")
@@ -3815,26 +3857,44 @@ struct RemoteView: View {
         }
     }
 
-    private var boardRows: some View {
+    private func boardRows(inSheet: Bool) -> some View {
         ForEach(client.slots.filter { StudioAgentID(rawValue: $0.slot) != nil }) { slot in
             Button {
                 selectStudioAgent(StudioAgentID(rawValue: slot.slot) ?? .muse)
                 showBoard = false
                 showLog = false
             } label: {
-                HStack {
-                    Text(slot.name).font(.body.weight(.medium))
-                    Spacer()
-                    if let status = client.dispatchStatus[slot.slot] {
-                        Text(status.rawValue)
-                    }
-                    Text(slot.onlineStatus)
-                        .foregroundStyle(.secondary)
+                if inSheet {
+                    memberLabel(slot)
+                } else {
+                    memberLabel(slot)
+                        .padding(.horizontal, 15)
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
+                        .slGlass(in: RoundedRectangle(cornerRadius: 19, style: .continuous),
+                                 style: .clearRimless, interactive: true)
                 }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }
+            .buttonStyle(.plain)
         }
+    }
+
+    private func memberLabel(_ slot: RemoteAgentSlot) -> some View {
+        let color: Color = slot.online ? (slot.activeOutput ? waitAccent : .mint) : .secondary
+        return HStack(spacing: 10) {
+            Image(systemName: slot.symbolName)
+                .font(.body.weight(.medium))
+                .frame(width: 22)
+            Text(slot.name).font(.body.weight(.medium))
+            Spacer(minLength: 0)
+            if let status = client.dispatchStatus[slot.slot] {
+                Text(status.rawValue).font(.caption)
+            }
+            presence(slot.onlineStatus, color: color)
+            Image(systemName: "chevron.right").font(.caption.weight(.medium))
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private var studioFeed: some View {
@@ -3844,37 +3904,11 @@ struct RemoteView: View {
         let messages = client.conversations[id]
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 9) {
                     if id == .muse {
-                        Text(showLog ? "派单记录" : "选择成员，查看对话与派单状态").font(.subheadline).foregroundStyle(.secondary)
-                        if showLog {
-                            ForEach(StudioAgentID.allCases.filter { $0 != .muse }) { member in
-                                ForEach((client.history[member] ?? []).filter { !$0.sent }) { line in
-                                    Text(verbatim: "\(member.title) · \(line.text)")
-                                }
-                            }
-                            if client.history.isEmpty { Text("暂无派单记录") }
-                        } else {
-                            boardRows
-                        }
+                        dispatchFeed
                     } else if showLog {
-                        ForEach(lines) { line in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(line.sent ? "我" : id.title)
-                                    Text(line.time, style: .time)
-                                }.font(.caption).foregroundStyle(.secondary)
-                                Text(verbatim: line.text)
-                            }
-                        }
-                        Text("\(id.title) · 原始日志")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if !output.isEmpty {
-                            Text(verbatim: output)
-                        } else {
-                            Text("暂无可读文字")
-                                .foregroundStyle(.secondary)
-                        }
+                        studioLog(id, output: output)
                     } else {
                         StudioTranscript(agent: id.title, output: messages == nil ? output : "",
                                          sent: lines.filter(\.sent).map(\.text), messages: messages)
@@ -3884,7 +3918,6 @@ struct RemoteView: View {
                 }
                 .font(showLog ? .callout.monospaced() : .body)
                 .textSelection(.enabled)
-                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -3901,6 +3934,43 @@ struct RemoteView: View {
     }
 
     @ViewBuilder
+    private var dispatchFeed: some View {
+        Text(showLog ? "派单记录" : "选择成员，查看对话与派单状态")
+            .font(.footnote).foregroundStyle(.white.opacity(0.8))
+            .padding(.horizontal, 6)
+        if showLog {
+            ForEach(StudioAgentID.allCases.filter { $0 != .muse }) { member in
+                ForEach((client.history[member] ?? []).filter { !$0.sent }) { line in
+                    Text(verbatim: "\(member.title) · \(line.text)")
+                }
+            }
+            if client.history.isEmpty { Text("暂无派单记录") }
+        } else {
+            boardRows(inSheet: false)
+        }
+    }
+
+    @ViewBuilder
+    private func studioLog(_ id: StudioAgentID, output: String) -> some View {
+        ForEach(client.history[id] ?? []) { line in
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(line.sent ? "我" : id.title)
+                    Text(line.time, style: .time)
+                }.font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: line.text)
+            }
+        }
+        Text("\(id.title) · 原始日志")
+            .font(.caption).foregroundStyle(.secondary)
+        if !output.isEmpty {
+            Text(verbatim: output)
+        } else {
+            Text("暂无可读文字").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
     private var studioControls: some View {
         let agent = client.studioAgent
         let slot = agent.rawValue
@@ -3908,19 +3978,19 @@ struct RemoteView: View {
             if !client.isViewReady {
                 Text(client.isSelectingWindow ? "正在确认输入目标…" : "正在同步工作室…")
             } else if agent == .muse {
-                Button("查看派单状态") { showBoard = true }.slGlassButton()
+                SLRemoteAction(title: "查看派单状态", symbol: "list.bullet.rectangle") { showBoard = true }
             } else if client.slots.first(where: { $0.slot == slot })?.online != true {
                 Text("\(agent.title) 离线").font(.footnote)
             } else if client.lockedSlot != slot {
                 if client.controlEnabled {
-                    Button("连接 \(agent.title) 输入") { client.selectSlot(slot) }.slGlassButton()
+                    SLRemoteAction(title: "连接 \(agent.title) 输入", symbol: "keyboard") { client.selectSlot(slot) }
                 } else {
                     Text("只读 · 在电脑端开启操控后可输入").font(.footnote)
                 }
             } else {
                 if let status = client.dispatchStatus[slot] { receiptBar(status) }
                 if client.inputPaused && client.controlEnabled {
-                    Button("恢复操控") { client.resumeInput() }.slGlassButton()
+                    SLRemoteAction(title: "恢复操控", symbol: "cursorarrow") { client.resumeInput() }
                 } else if !client.controlEnabled || client.lockedManualOnly {
                     Text("只读").font(.footnote)
                 } else {

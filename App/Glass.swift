@@ -6,6 +6,7 @@ enum SLGlassStyle {
     case sheetCard
     case remote
     case clear
+    case clearRimless
 
     static var usesNativeLiquidGlass: Bool {
         #if compiler(>=6.2)
@@ -46,7 +47,7 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
 
     private var opaqueFill: Color {
         switch style {
-        case .remote, .clear: return Color(red: 0.086, green: 0.118, blue: 0.157) // #161E28
+        case .remote, .clear, .clearRimless: return Color(red: 0.086, green: 0.118, blue: 0.157) // #161E28
         case .home, .homeThin, .sheetCard:
             return scheme == .dark
                 ? Color(red: 0.141, green: 0.149, blue: 0.161) // #242629
@@ -87,7 +88,16 @@ private struct SLGlassModifier<S: InsettableShape>: ViewModifier {
         #endif
     }
 
+    @ViewBuilder
     private func fallbackGlass(_ content: Content) -> some View {
+        if style == .clearRimless {
+            content.background(film, in: shape)
+        } else {
+            borderedFallback(content)
+        }
+    }
+
+    private func borderedFallback(_ content: Content) -> some View {
         content
             .background(film, in: shape)
             .overlay {

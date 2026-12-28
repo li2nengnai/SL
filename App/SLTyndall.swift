@@ -276,23 +276,11 @@ final class SLTyndallField {
         let dy = (focus.y - frame.midY) / (glass ? 44 : 32)
         let falloff = max(0, 1 - dx * dx - dy * dy)
         let source = sun
-        var amount = Double(falloff * falloff)
-        var offset = Double(delta * 2 / frame.width)
-        var aimPoint = focus
-        if glass {
-            // Glass near the opening keeps a soft corner glow on the side facing the sun.
-            let glow = exp(-Double(hypot(source.x - frame.midX, source.y - frame.midY)) / 140) * 0.5
-            let t = min(1, amount / max(0.01, 2 * glow))
-            let weight = t * t * (3 - 2 * t)
-            let corner = min(0.72, max(-0.72, Double((source.x - frame.midX) * 2 / frame.width)))
-            offset = corner + (offset - corner) * weight + Double(tilt.dx) * 0.28
-            aimPoint.x = frame.midX + delta * CGFloat(weight)
-            aimPoint.y = frame.midY + (focus.y - frame.midY) * CGFloat(weight)
-            amount += glow * (1 - amount)
-        }
-        let length = max(1, hypot(source.x - aimPoint.x, source.y - aimPoint.y))
+        let amount = Double(falloff * falloff)
+        let offset = Double(delta * 2 / frame.width) + (glass ? Double(tilt.dx) * 0.28 : 0)
+        let length = max(1, hypot(source.x - focus.x, source.y - focus.y))
         return Light(amount: min(1, amount * (1 + 0.3 * bloom)),
-                     toSun: CGVector(dx: (source.x - aimPoint.x) / length, dy: (source.y - aimPoint.y) / length),
+                     toSun: CGVector(dx: (source.x - focus.x) / length, dy: (source.y - focus.y) / length),
                      offset: min(1, max(-1, offset)))
     }
 
@@ -331,6 +319,7 @@ final class SLTyndallField {
         field.register("library", frame: CGRect(x: 318, y: 752, width: 54, height: 54))
         field.steer(to: CGPoint(x: 345, y: 779), at: field.lastStep)
         for tick in 271...336 { field.step(Double(tick) / 60) }
+        precondition(field.light(on: shortcuts, glass: true).amount == 0)
         precondition(abs(field.focus.x - 345) < 1 && abs(field.focus.y - 779) < 1)
         precondition(origin.x - (field.focus.y - origin.y) * field.slope < 393 * 0.72)
         precondition(field.sun == origin && origin.x > 393)
@@ -681,9 +670,7 @@ struct SLMeadowAction: ViewModifier {
     }
 }
 
-/// Optical response of a clear-glass control to the beam: light-facing rim highlight, a soft entry
-/// glow that follows the beam axis (and device tilt) across the glass, and a caustic focus on the far edge.
-/// Everything scales with the light amount, so an unlit control is pure native glass.
+/// Native glass owns the rim. Only the sun-facing arc catches additional light.
 private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     @Environment(\.slTyndall) private var tyndall
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -697,20 +684,13 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
             let live = !reduceTransparency && tyndall?.running == true
             let _ = live ? tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate) : nil
             let light = live ? tyndall?.field.light(on: frame, glass: true) : nil
-            let amount: Double = light?.amount ?? 0
-            let bloom: Double = live ? (tyndall?.field.bloom ?? 0) : 0
-            let shadowOpacity: Double = 0.68 * amount
-            let shadowRadius: CGFloat = 3.5 + 5 * CGFloat(bloom) * CGFloat(amount)
-            let glowScale: CGFloat = 1 + 0.011 * CGFloat(amount)
             content
-                .shadow(color: silver.opacity(shadowOpacity), radius: shadowRadius)
-                .slGlass(in: shape, style: .clear, interactive: true)
+                .slGlass(in: shape, style: .clearRimless, interactive: true)
                 .overlay {
-                    if let light, amount > 0.01 {
+                    if let light, light.amount > 0 {
                         glint(light).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                .scaleEffect(glowScale)
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
             frame = value
@@ -719,36 +699,14 @@ private struct SLLightCatch<S: InsettableShape>: ViewModifier {
         .onDisappear { tyndall?.field.register(id, frame: nil) }
     }
 
-    private let silver = Color(red: 1, green: 0.96, blue: 0.84)
-
     private func glint(_ light: SLTyndallField.Light) -> some View {
-        let amount: Double = light.amount
-        let x: Double = 0.5 + 0.45 * light.offset
-        let edge: CGFloat = light.toSun.dy < 0 ? 0.0 : 1.0
-        let entry = UnitPoint(x: CGFloat(x), y: edge)
-        let exitX: Double = x - Double(light.toSun.dx) * 0.19
-        let exit = UnitPoint(x: CGFloat(exitX), y: 1 - edge)
-        let radius: CGFloat = min(76, max(30, frame.width * 0.32))
-        let entryRimOpacity: Double = 0.31 * amount
-        let exitCoreOpacity: Double = 0.54 * amount
-        let exitEchoOpacity: Double = 0.12 * amount
-        let strokeOpacity: Double = 0.82 * amount
-        let entryFill = RadialGradient(colors: [silver.opacity(entryRimOpacity), .clear],
-                                       center: entry, startRadius: 0, endRadius: radius * 0.8)
-        let exitFill = RadialGradient(colors: [.white.opacity(exitCoreOpacity), silver.opacity(exitEchoOpacity), .clear],
-                                      center: exit, startRadius: 0, endRadius: 17)
-        let entryRim = RadialGradient(colors: [.white, silver.opacity(0.8), .clear],
-                                      center: entry, startRadius: 3, endRadius: radius)
-        let exitRim = RadialGradient(colors: [silver, .clear], center: exit,
-                                     startRadius: 1, endRadius: 26)
-        return ZStack {
-            shape.fill(entryFill)
-            shape.fill(exitFill)
-            shape.strokeBorder(entryRim, lineWidth: 1.35)
-                .opacity(amount)
-            shape.strokeBorder(exitRim, lineWidth: 0.85)
-                .opacity(strokeOpacity)
-        }
+        let x = 0.5 + 0.32 * CGFloat(light.offset) + 0.14 * light.toSun.dx
+        let center = UnitPoint(x: x, y: light.toSun.dy < 0 ? 0.06 : 0.94)
+        let radius = min(21, frame.height * 0.42)
+        let silver = Color(red: 1, green: 0.98, blue: 0.93)
+        let reflection = RadialGradient(colors: [silver.opacity(0.52), silver.opacity(0.16), .clear],
+                                        center: center, startRadius: 0, endRadius: radius)
+        return shape.strokeBorder(reflection, lineWidth: 0.45).opacity(light.amount)
     }
 }
 

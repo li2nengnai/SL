@@ -994,6 +994,23 @@ private final class StudioStageOwner: ObservableObject {
     }
 }
 
+public enum StudioDemoAction: Equatable {
+    case overwork, coffee
+}
+
+struct StudioDemoMenu: View {
+    @Binding var action: StudioDemoAction?
+
+    var body: some View {
+        Menu {
+            Button("模拟加班潦草") { action = .overwork }
+            Button("全员喝咖啡回血") { action = .coffee }
+        } label: {
+            Label("演示", systemImage: "theatermasks")
+        }
+    }
+}
+
 @MainActor
 public struct SLStudioStageView: View {
     @Binding public var selectedAgent: StudioAgentID
@@ -1009,7 +1026,7 @@ public struct SLStudioStageView: View {
     private var scene: SLStudioScene { owner.scene }
     @State private var baseScale: CGFloat = 1.0
     @State private var pinchRatio: CGFloat = 1.0
-    private let showDemo: Bool
+    @Binding private var demo: StudioDemoAction?
 
     private let minZoom: CGFloat = 1.0
     private let maxZoom: CGFloat = 2.6
@@ -1023,14 +1040,14 @@ public struct SLStudioStageView: View {
         selectedAgent: Binding<StudioAgentID>,
         agentStates: [StudioAgentID: StudioAgentWorkState],
         skins: [StudioAgentID: StudioCharacterSkin] = StudioCharacterSkin.defaultSkins,
-        showDemo: Bool = false,
+        demo: Binding<StudioDemoAction?> = .constant(nil),
         fillsContainer: Bool = false,
         allowsZoom: Bool = false,
         onInteract: @escaping (StudioInteractiveTarget) -> Void
     ) {
         self._selectedAgent = selectedAgent
         self.agentStates = agentStates
-        self.showDemo = showDemo
+        self._demo = demo
         self.fillsContainer = fillsContainer
         self.allowsZoom = allowsZoom
         self.onInteract = onInteract
@@ -1059,21 +1076,14 @@ public struct SLStudioStageView: View {
                     .padding(8)
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if showDemo {
-                    Menu {
-                        Button("模拟加班潦草") { scene.triggerOverworkDemo() }
-                        Button("全员喝咖啡回血") {
-                            scene.triggerCoffeeRefresh()
-                            onInteract(.coffeeMachine)
-                        }
-                    } label: {
-                        Label("演示", systemImage: "theatermasks")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12).frame(minHeight: 44)
-                            .slGlass(in: Capsule(), interactive: true)
-                    }
-                    .padding(8)
+            .onChange(of: demo) { _, action in
+                guard let action else { return }
+                demo = nil
+                switch action {
+                case .overwork: scene.triggerOverworkDemo()
+                case .coffee:
+                    scene.triggerCoffeeRefresh()
+                    onInteract(.coffeeMachine)
                 }
             }
             .onAppear {
