@@ -156,8 +156,6 @@ struct SLGlassTopBar: View {
     // The home controls inherit a forced dark appearance even over the daytime film.
     private var skyInk: Color { darkSky ? .white : Color(red: 0.055, green: 0.115, blue: 0.16) }
     private var ink: Color { reduceTransparency ? .white : skyInk }
-    /// Glyph-only halo so labels stay crisp on any contrast setting.
-    private var halo: Color { darkSky ? .black.opacity(0.38) : .white.opacity(0.6) }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -242,11 +240,11 @@ struct SLGlassTopBar: View {
             .padding(.horizontal, 12)
             .frame(height: 32)
             .foregroundStyle(ink)
-            .shadow(color: halo, radius: 1.6, y: 0.5)
             .slLightCatch("status-pill", in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
+        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
         .dynamicTypeSize(...DynamicTypeSize.large)
         .accessibilityIdentifier("home-status")
         .accessibilityLabel("远程电脑")
@@ -257,7 +255,6 @@ struct SLGlassTopBar: View {
         Image(systemName: "circle.fill")
             .font(.system(size: 6))
             .foregroundStyle(connectionDotColor)
-            .shadow(color: connectionDotGlow, radius: 4)
             .symbolEffect(.pulse, options: .repeating, isActive: connectionIsPulsing)
             .accessibilityLabel(stage.connectionLabel)
             .accessibilityIdentifier("home-connection")
@@ -273,10 +270,6 @@ struct SLGlassTopBar: View {
         return ink.opacity(0.8)
     }
 
-    private var connectionDotGlow: Color {
-        stage.isConnected ? Color.green.opacity(0.7) : Color.clear
-    }
-
     private var connectionIsPulsing: Bool {
         tyndall?.running == true && !reduceMotion && (stage.isConnecting || stage.isConnected)
     }
@@ -288,9 +281,9 @@ struct SLGlassTopBar: View {
                 .font(.system(size: min(23, iconSize), weight: .medium))
                 .frame(width: 44, height: 48)
                 .foregroundStyle(ink)
-                .shadow(color: halo, radius: 1.6, y: 0.5)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
         .accessibilityLabel(title)
         .accessibilityIdentifier(id)
     }

@@ -409,7 +409,7 @@ public final class SLStudioScene: SKScene {
         self.skins = skins
         super.init(size: Self.logicalSize)
         self.scaleMode = .aspectFit
-        self.backgroundColor = UIColor(red: 0.965, green: 0.957, blue: 0.937, alpha: 1.0)
+        self.backgroundColor = UIColor(red: 0.968, green: 0.965, blue: 0.955, alpha: 1.0)
     }
 
     @available(*, unavailable)
@@ -1141,7 +1141,7 @@ public struct SLStudioStageView: View {
             spriteView
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .scaleEffect(effectiveScale)
-                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .simultaneousGesture(
                     MagnifyGesture()
                         .onChanged { value in

@@ -670,43 +670,19 @@ struct SLMeadowAction: ViewModifier {
     }
 }
 
-/// Native glass owns the rim. Only the sun-facing arc catches additional light.
+/// Pure native clear liquid glass that registers its bounds for the roaming beam.
 private struct SLLightCatch<S: InsettableShape>: ViewModifier {
     @Environment(\.slTyndall) private var tyndall
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let id: String
     let shape: S
-    @State private var frame: CGRect = .zero
 
     func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval: tyndall?.field.interval ?? 1.0 / 60,
-                                paused: tyndall?.running != true || reduceTransparency)) { tick in
-            let live = !reduceTransparency && tyndall?.running == true
-            let _ = live ? tyndall?.field.step(tick.date.timeIntervalSinceReferenceDate) : nil
-            let light = live ? tyndall?.field.light(on: frame, glass: true) : nil
-            content
-                .slGlass(in: shape, style: .clearRimless, interactive: true)
-                .overlay {
-                    if let light, light.amount > 0 {
-                        glint(light).allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-        }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
-            frame = value
-            tyndall?.field.register(id, frame: value)
-        }
-        .onDisappear { tyndall?.field.register(id, frame: nil) }
-    }
-
-    private func glint(_ light: SLTyndallField.Light) -> some View {
-        let x = 0.5 + 0.32 * CGFloat(light.offset) + 0.14 * light.toSun.dx
-        let center = UnitPoint(x: x, y: light.toSun.dy < 0 ? 0.06 : 0.94)
-        let radius = min(21, frame.height * 0.42)
-        let silver = Color(red: 1, green: 0.98, blue: 0.93)
-        let reflection = RadialGradient(colors: [silver.opacity(0.52), silver.opacity(0.16), .clear],
-                                        center: center, startRadius: 0, endRadius: radius)
-        return shape.strokeBorder(reflection, lineWidth: 0.45).opacity(light.amount)
+        content
+            .slGlass(in: shape, style: .clear, interactive: true)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
+                tyndall?.field.register(id, frame: value)
+            }
+            .onDisappear { tyndall?.field.register(id, frame: nil) }
     }
 }
 

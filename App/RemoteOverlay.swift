@@ -3,10 +3,11 @@ import SwiftUI
 struct RemoteVideoCanvas: View {
     @ObservedObject var client: RemoteClient
     let trackpad: Bool
+    @Binding var cursor: CGPoint
+    var showCursor: Bool = false
     let toggleControls: () -> Void
     @State private var zoom: CGFloat = 1
     @State private var offset = CGSize.zero
-    @State private var cursor = CGPoint(x: 0.5, y: 0.5)
 
     var body: some View {
         GeometryReader { proxy in
@@ -31,9 +32,10 @@ struct RemoteVideoCanvas: View {
                     .frame(width: width, height: height)
                     .accessibilityLabel("远程电脑画面")
                     .accessibilityIdentifier("remote-video")
-                    if trackpad {
+                    if trackpad || showCursor {
                         Image(systemName: "plus.circle.fill")
-                            .font(.title2).foregroundStyle(.white, .black)
+                            .font(.title3).foregroundStyle(.white, .black)
+                            .shadow(color: .black.opacity(0.35), radius: 2)
                             .position(pointer)
                             .accessibilityHidden(true)
                     }
@@ -314,6 +316,295 @@ struct RemoteVideoBar: View {
         .background(Color(red: 0.06, green: 0.08, blue: 0.11).opacity(0.94),
                     in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 8).padding(.vertical, 4)
+    }
+}
+
+/// Frameless hairline icon toolbar sitting directly beneath the rounded portrait remote screen.
+struct RemotePortraitToolbar: View {
+    @ObservedObject var client: RemoteClient
+    @Binding var trackpad: Bool
+    let onFocusInput: () -> Void
+    let onLandscape: () -> Void
+    let onEnd: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            inputTool
+            windowMenuTool
+            Button(action: onLandscape) {
+                toolLabel("全屏", "arrow.up.left.and.arrow.down.right", tint: SLMistPalette.ink)
+            }
+            .accessibilityLabel("横屏全屏")
+            pointerModeTool
+            qualityTool
+            Button(action: onEnd) {
+                toolLabel("结束", "xmark.circle", tint: SLMistPalette.danger)
+            }
+            .accessibilityLabel("结束远程查看")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var inputTool: some View {
+        if client.inputPaused && client.controlEnabled {
+            Button { client.resumeInput() } label: {
+                toolLabel("恢复", "play", tint: SLMistPalette.cyan)
+            }
+        } else {
+            let disabled = !client.isInputReady || client.lockedManualOnly
+            Button {
+                if client.lockedSlot == "full_screen" {
+                    client.notifyUser("请先切窗选择要输入的窗口")
+                } else {
+                    onFocusInput()
+                }
+            } label: {
+                toolLabel("输入", client.commandDraft.isEmpty ? "keyboard" : "square.and.pencil",
+                          tint: disabled ? SLMistPalette.tertiaryInk : SLMistPalette.ink)
+            }
+            .disabled(disabled)
+            .accessibilityLabel("键盘输入或一步直发")
+        }
+    }
+
+    private var windowMenuTool: some View {
+        Menu {
+            Button("全屏", systemImage: "desktopcomputer") { client.selectSlot("full_screen") }
+            ForEach(client.slots.filter { !$0.manualOnly }) { slot in
+                Button(slot.inTray ? "\(slot.name) · 后台运行" : slot.name,
+                       systemImage: slot.slot == client.lockedSlot ? "checkmark" : "macwindow") {
+                    client.selectSlot(slot.slot)
+                }
+                .disabled(!slot.online)
+            }
+            Button("刷新窗口", systemImage: "arrow.clockwise") { client.requestWindowList() }
+            Button("操作手势", systemImage: "hand.tap") {
+                client.notifyUser("下方触控区可单指移光标、轻点左键、长按右键；画面区支持双指缩放。")
+            }
+        } label: {
+            toolLabel("切窗", "rectangle.on.rectangle",
+                      tint: client.isViewReady ? SLMistPalette.ink : SLMistPalette.tertiaryInk)
+        }
+        .disabled(!client.isViewReady)
+        .accessibilityHint("切换窗口或 Agent")
+    }
+
+    private var pointerModeTool: some View {
+        let disabled = !client.canPoint && client.lockedSlot != "full_screen"
+        let tint: Color = disabled ? SLMistPalette.tertiaryInk : (trackpad ? SLMistPalette.cyan : SLMistPalette.ink)
+        return Button {
+            if client.lockedSlot == "full_screen" {
+                client.notifyUser("请先点「切窗」选择要操控的窗口")
+            } else {
+                trackpad.toggle()
+            }
+        } label: {
+            toolLabel(trackpad ? "触控板" : "直点", trackpad ? "cursorarrow" : "hand.tap", tint: tint)
+        }
+        .disabled(disabled)
+        .accessibilityLabel(trackpad ? "切换直点模式" : "切换触控板模式")
+    }
+
+    private var qualityTool: some View {
+        let tint: Color = client.isViewReady ? SLMistPalette.ink : SLMistPalette.tertiaryInk
+        return Button { client.toggleVideoQuality() } label: {
+            toolLabel(client.smoothVideo ? "流畅" : "清晰",
+                      client.smoothVideo ? "hare" : "sparkles",
+                      tint: tint)
+        }
+        .disabled(!client.isViewReady)
+        .accessibilityHint(client.smoothVideo ? "切换到清晰画质" : "切换到流畅画质")
+    }
+
+    private func toolLabel(_ title: String, _ icon: String, tint: Color) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .regular))
+                .frame(height: 20)
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(tint)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Clean porcelain touch surface below the portrait remote screen for one-handed pointer control.
+struct RemoteTrackpadPad: View {
+    @ObservedObject var client: RemoteClient
+    @Binding var cursor: CGPoint
+    @Binding var padActive: Bool
+
+    private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                shape
+                    .fill(SLMistPalette.surface)
+                    .overlay { shape.strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.6) }
+
+                centerHint
+
+                if client.canPoint {
+                    TrackpadTouchBridge(
+                        onMove: { delta in
+                            padActive = true
+                            let scaleX = max(geo.size.width, 180)
+                            let scaleY = max(geo.size.height, 140)
+                            cursor.x = min(1, max(0, cursor.x + delta.x / scaleX))
+                            cursor.y = min(1, max(0, cursor.y + delta.y / scaleY))
+                        },
+                        onClick: {
+                            padActive = true
+                            client.sendPointer("click", at: cursor, wheel: 0)
+                        },
+                        onRightClick: {
+                            padActive = true
+                            client.sendPointer("right_click", at: cursor, wheel: 0)
+                        },
+                        onScroll: { wheel in
+                            padActive = true
+                            client.sendPointer("scroll", at: cursor, wheel: wheel)
+                        }
+                    )
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if client.canPoint {
+                    padFooterButtons
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var centerHint: some View {
+        VStack(spacing: 6) {
+            Image(systemName: client.canPoint ? "hand.draw" : "macwindow")
+                .font(.system(size: 20, weight: .light))
+                .foregroundStyle(SLMistPalette.tertiaryInk.opacity(0.75))
+            Text(hintText)
+                .font(.caption)
+                .foregroundStyle(SLMistPalette.tertiaryInk)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var hintText: String {
+        if client.lockedSlot == "full_screen" {
+            return "在上方「切窗」选择窗口后，即可在此单手滑移光标"
+        }
+        if !client.canPoint {
+            return "当前为只读模式"
+        }
+        return "单指滑移光标 · 轻点左键 · 长按右键 · 双指滚屏"
+    }
+
+    private var padFooterButtons: some View {
+        HStack(spacing: 10) {
+            Button {
+                padActive = true
+                client.sendPointer("click", at: cursor, wheel: 0)
+            } label: {
+                Text("左键")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .background(SLMistPalette.elevated, in: Capsule())
+                    .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.5) }
+            }
+            Button {
+                padActive = true
+                client.sendPointer("right_click", at: cursor, wheel: 0)
+            } label: {
+                Text("右键")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .frame(maxWidth: .infinity, minHeight: 34)
+                    .background(SLMistPalette.elevated, in: Capsule())
+                    .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.5) }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct TrackpadTouchBridge: UIViewRepresentable {
+    let onMove: (CGPoint) -> Void
+    let onClick: () -> Void
+    let onRightClick: () -> Void
+    let onScroll: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let c = context.coordinator
+
+        let singlePan = UIPanGestureRecognizer(target: c, action: #selector(Coordinator.handlePan))
+        singlePan.minimumNumberOfTouches = 1
+        singlePan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(singlePan)
+
+        let twoFingerScroll = UIPanGestureRecognizer(target: c, action: #selector(Coordinator.handleScroll))
+        twoFingerScroll.minimumNumberOfTouches = 2
+        twoFingerScroll.maximumNumberOfTouches = 2
+        view.addGestureRecognizer(twoFingerScroll)
+
+        let tap = UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleTap))
+        let press = UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.handleRightClick))
+        press.minimumPressDuration = 0.42
+        tap.require(toFail: press)
+        view.addGestureRecognizer(press)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.bridge = self
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var bridge: TrackpadTouchBridge
+        init(_ bridge: TrackpadTouchBridge) { self.bridge = bridge }
+
+        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .began || gesture.state == .changed else { return }
+            let delta = gesture.translation(in: gesture.view)
+            bridge.onMove(delta)
+            gesture.setTranslation(.zero, in: gesture.view)
+        }
+
+        @objc func handleScroll(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .began || gesture.state == .changed else { return }
+            let delta = gesture.translation(in: gesture.view)
+            let steps = Int(delta.y / 28)
+            guard steps != 0 else { return }
+            bridge.onScroll(steps * 120)
+            gesture.setTranslation(CGPoint(x: 0, y: delta.y - CGFloat(steps * 28)), in: gesture.view)
+        }
+
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            bridge.onClick()
+        }
+
+        @objc func handleRightClick(_ gesture: UILongPressGestureRecognizer) {
+            if gesture.state == .began {
+                bridge.onRightClick()
+            }
+        }
     }
 }
 

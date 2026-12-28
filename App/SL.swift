@@ -523,7 +523,6 @@ struct Home: View {
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
-                            .shadow(color: .black.opacity(0.45), radius: 2.5, y: 1)
                             .slLightCatch("library", in: Circle())
                     }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
                     .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
@@ -756,94 +755,129 @@ private struct SLStudioStageHostView: View {
     @State private var selectedAgent: StudioAgentID = .muse
     @State private var statusHint = "轻点小动物、电脑、白板或咖啡机互动"
 
+    private var activeStates: [StudioAgentID: StudioAgentWorkState] {
+        client.studioStatus == nil ? client.studioDemoAgentStates : client.agentStates
+    }
+
     var body: some View {
         GeometryReader { geo in
-            let landscape = geo.size.width > geo.size.height
+            let landscape: Bool = geo.size.width > geo.size.height
             ZStack {
                 if landscape { stage(landscape: true).ignoresSafeArea() }
-                VStack(spacing: 12) {
-                    controls(landscape: landscape)
-                    Spacer(minLength: 0)
-                    if !landscape {
-                        stage(landscape: false)
-                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                            .padding(.horizontal, 14)
-                        if client.studioStatus == nil {
-                            StudioDemoMenu(action: $demo)
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 14).frame(minHeight: 44)
-                                .slGlass(in: Capsule(), style: .clearRimless, interactive: true)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    partners(landscape: landscape)
-                    if !landscape {
-                        Text(statusHint)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 20)
-                    }
+                if landscape {
+                    landscapeOverlay
+                } else {
+                    portraitContent
                 }
-                .padding(.vertical, 8)
-                .environment(\.colorScheme, landscape ? .light : .dark)
-                .tint(landscape ? .black : .white)
             }
         }
         .slRemoteSky()
     }
 
+    private var portraitContent: some View {
+        VStack(spacing: 0) {
+            controls(landscape: false)
+            ScrollView {
+                VStack(spacing: 16) {
+                    stage(landscape: false)
+                        .padding(.horizontal, 8)
+                    HStack(spacing: 12) {
+                        Text(statusHint)
+                            .font(.footnote)
+                            .foregroundStyle(SLMistPalette.secondaryInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        if client.studioStatus == nil {
+                            StudioDemoMenu(action: $demo)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(SLMistPalette.ink)
+                                .frame(minHeight: 36)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    partnerList
+                        .padding(.horizontal, 20)
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 20)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var landscapeOverlay: some View {
+        VStack(spacing: 0) {
+            controls(landscape: true)
+            Spacer(minLength: 0)
+            landscapePartnerStrip
+        }
+        .padding(.vertical, 8)
+    }
+
     private func controls(landscape: Bool) -> some View {
         HStack(spacing: 8) {
-            Button { dismiss() } label: {
+            Button {
+                SLOrientationLocker.setLandscapeAllowed(false)
+                dismiss()
+            } label: {
                 Image(systemName: "chevron.left")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(SLMistPalette.ink)
                     .frame(width: 44, height: 44)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(SoftPress(nativeGlass: true))
+            .buttonStyle(.plain)
             .accessibilityLabel("返回")
 
             Text("SL 工作室")
                 .font(.headline)
+                .foregroundStyle(SLMistPalette.ink)
                 .lineLimit(1).minimumScaleFactor(0.75)
                 .accessibilityAddTraits(.isHeader)
 
-            Spacer()
+            Spacer(minLength: 0)
 
             Button {
                 SLOrientationLocker.request(landscape: !landscape) { statusHint = $0 }
             } label: {
                 Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
+                    .font(.body.weight(.regular))
+                    .foregroundStyle(SLMistPalette.ink)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(SoftPress(nativeGlass: true))
+            .buttonStyle(.plain)
             .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
             .accessibilityIdentifier("studio-orientation-toggle")
 
             Button { onConnectRemote(selectedAgent) } label: {
-                Label("连接电脑", systemImage: "display")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+                SLMistPill {
+                    Label("连接电脑", systemImage: "display")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
             }
-            .buttonStyle(SoftPress(nativeGlass: true))
+            .buttonStyle(SoftPress(fade: false))
             .accessibilityIdentifier("studio-connect-remote")
         }
-        .padding(.leading, 2)
-        .padding(.trailing, 16)
-        .frame(minHeight: 52)
-        .slGlass(in: Capsule(), style: landscape ? .home : .clearRimless, interactive: true)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
+        .padding(.vertical, landscape ? 4 : 6)
+        .background {
+            if landscape {
+                Capsule()
+                    .fill(SLMistPalette.elevated)
+                    .overlay { Capsule().strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.5) }
+                    .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
+                    .padding(.horizontal, 12)
+            }
+        }
     }
 
     private func stage(landscape: Bool) -> some View {
         SLStudioStageView(
             selectedAgent: $selectedAgent,
-            agentStates: client.studioStatus == nil ? client.studioDemoAgentStates : client.agentStates,
+            agentStates: activeStates,
             demo: $demo,
             fillsContainer: landscape,
             allowsZoom: !landscape
@@ -865,32 +899,115 @@ private struct SLStudioStageHostView: View {
         }
     }
 
-    private func partners(landscape: Bool) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(StudioAgentID.allCases) { agent in
-                    let active = selectedAgent == agent
-                    Button {
-                        selectedAgent = agent
-                        statusHint = "已选中 \(agent.title)"
-                    } label: {
-                        HStack(spacing: 5) {
-                            if active {
-                                Image(systemName: "checkmark").font(.caption.weight(.bold))
-                            }
-                            Text(agent.title)
-                                .font(.subheadline.weight(active ? .semibold : .medium))
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .contentShape(Capsule())
-                        .slGlass(in: Capsule(), style: landscape ? .home : .clearRimless, interactive: true)
-                    }
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .buttonStyle(SoftPress(nativeGlass: true))
+    private var partnerList: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(SLMistPalette.hairline).frame(height: 0.5)
+            ForEach(StudioAgentID.allCases) { agent in
+                partnerRow(agent)
+                Rectangle().fill(SLMistPalette.hairline).frame(height: 0.5)
+            }
+        }
+    }
+
+    private func partnerRow(_ agent: StudioAgentID) -> some View {
+        let active: Bool = selectedAgent == agent
+        let state: StudioAgentWorkState = activeStates[agent] ?? .idle
+        let dotColor: Color = dotColor(for: state)
+        return Button {
+            selectedAgent = agent
+            statusHint = "已选中 \(agent.title)"
+        } label: {
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                Text(agent.title)
+                    .font(.subheadline.weight(active ? .semibold : .regular))
+                    .foregroundStyle(SLMistPalette.ink)
+                Text(seatLabel(for: agent))
+                    .font(.caption)
+                    .foregroundStyle(SLMistPalette.tertiaryInk)
+                Spacer(minLength: 8)
+                Text(stateLabel(for: state))
+                    .font(.caption)
+                    .foregroundStyle(active ? SLMistPalette.ink : SLMistPalette.secondaryInk)
+                if active {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(SLMistPalette.ink)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 6)
+            .frame(minHeight: 46)
+            .background(active ? SLMistPalette.ink.opacity(0.04) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private var landscapePartnerStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(StudioAgentID.allCases) { agent in
+                let active: Bool = selectedAgent == agent
+                let state: StudioAgentWorkState = activeStates[agent] ?? .idle
+                Button {
+                    selectedAgent = agent
+                    statusHint = "已选中 \(agent.title)"
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(dotColor(for: state)).frame(width: 6, height: 6)
+                        Text(agent.title)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? SLMistPalette.ink : SLMistPalette.secondaryInk)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .background(active ? SLMistPalette.ink.opacity(0.08) : Color.clear, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background {
+            Capsule()
+                .fill(SLMistPalette.elevated)
+                .overlay { Capsule().strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.5) }
+                .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
+        }
+    }
+
+    private func seatLabel(for agent: StudioAgentID) -> String {
+        switch agent {
+        case .muse: "白板区"
+        case .antigravity: "前左桌"
+        case .codex: "主大屏"
+        case .dsh: "前右桌"
+        case .doubao: "咖啡吧"
+        }
+    }
+
+    private func dotColor(for state: StudioAgentWorkState) -> Color {
+        switch state {
+        case .thinking, .streaming: SLMistPalette.working
+        case .waiting: SLMistPalette.cyan
+        case .completed: SLMistPalette.online
+        case .overworked: SLMistPalette.danger
+        case .idle, .resting: SLMistPalette.tertiaryInk.opacity(0.45)
+        }
+    }
+
+    private func stateLabel(for state: StudioAgentWorkState) -> String {
+        switch state {
+        case .thinking(let s), .streaming(let s): s ?? "在岗"
+        case .waiting: "待查看"
+        case .completed: "已完成"
+        case .overworked: "过劳"
+        case .resting: "休息中"
+        case .idle: "待命"
         }
     }
 }
