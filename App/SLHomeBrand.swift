@@ -59,7 +59,7 @@ private struct SkylineSignature: View {
         let beam: Double = live ? (field?.light(on: frame).amount ?? 0) : 0
         // The button opens Spaces immediately, pausing the clock during the foreground fade.
         let press: Double = field?.target == "signature" ? (field?.flash ?? 0) : 0
-        let light: Double = max(beam, press)
+        let light: Double = beam + (1 - beam) * press
         let phase: Double = reduceMotion ? 0 : time.truncatingRemainder(dividingBy: 28) / 28
         let color: Color = ink
         return Canvas { context, size in
@@ -177,7 +177,7 @@ struct SLGlassTopBar: View {
             VStack(alignment: .trailing, spacing: 0) {
                 SkylineSignature().frame(height: 62)
                 ViewThatFits(in: .horizontal) {
-                    spaceLabel.fixedSize().padding(.leading, 64).offset(y: -11)
+                    spaceLabel.fixedSize().padding(.leading, 64).offset(y: -13)
                     spaceLabel
                 }
             }
@@ -186,6 +186,7 @@ struct SLGlassTopBar: View {
             .padding(.leading, 4)
             .contentShape(Rectangle())
         }
+        .buttonStyle(SoftPress(fade: false))
         .layoutPriority(1)
         .accessibilityIdentifier("spaces")
         .accessibilityLabel("SkyLine · " + spaceName)
@@ -207,7 +208,7 @@ struct SLGlassTopBar: View {
         }
         .foregroundStyle(skyInk.opacity(0.88))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .padding(.trailing, 5)
+        .padding(.trailing, 7)
         .frame(height: 24)
     }
 
@@ -370,13 +371,26 @@ private struct SLMistRenderer: TextRenderer, Animatable {
     }
 }
 
+struct SLVerseFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        let frames = nextValue()
+        if !frames.isEmpty { value = frames }
+    }
+}
+
 private struct SLVerseLock {
     private(set) var active: Int?
     private var availableAt: TimeInterval = 0
     private var lastChange: [Int: TimeInterval] = [:]
 
+    func ready(at time: TimeInterval) -> Bool {
+        active == nil && time >= availableAt
+    }
+
     mutating func begin(_ index: Int, at time: TimeInterval, manual: Bool) {
-        guard active == nil, time >= availableAt else { return }
+        guard ready(at: time) else { return }
         if !manual, let last = lastChange[index], time - last < 8 { return }
         active = index
         lastChange[index] = time
@@ -414,6 +428,7 @@ struct SLCloudVerse: View {
                                 paused: tyndall?.running != true)) { tick in
             verse(at: tick.date.timeIntervalSinceReferenceDate)
         }
+        .preference(key: SLVerseFrames.self, value: frames)
         .onChange(of: tyndall?.running) { _, running in
             if running != true, let index = change.active { finish(index) }
         }
@@ -425,8 +440,9 @@ struct SLCloudVerse: View {
     private func verse(at time: TimeInterval) -> some View {
         let field: SLTyndallField? = tyndall?.running == true ? tyndall?.field : nil
         field?.step(time)
+        let candidate: Int? = change.ready(at: time) ? field?.settledWord : nil
         return lines(field, at: time)
-            .onChange(of: field?.settledWord) { _, index in
+            .onChange(of: candidate) { _, index in
                 if let index, let field {
                     change.begin(index, at: time, manual: field.manuallyAimed)
                 }
@@ -524,7 +540,7 @@ struct SLCloudVerse: View {
         let id = "sky-word-\(index)"
         return Button {
             if let field {
-                field.attract(id)
+                field.attract(id, frame: frames[index], at: Date.timeIntervalSinceReferenceDate)
             } else {
                 change.begin(index, at: Date.timeIntervalSinceReferenceDate, manual: true)
             }
@@ -535,25 +551,24 @@ struct SLCloudVerse: View {
         .accessibilityHint("让光照向这个词并换词")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
             frames[index] = value
-            tyndall?.field.register(id, frame: value)
         }
-        .onDisappear { tyndall?.field.register(id, frame: nil) }
     }
 
     private func wordLabel(_ index: Int, field: SLTyndallField?, at time: TimeInterval) -> some View {
         let aimed: Bool = field?.focusedWord == index && (change.active == nil || change.active == index)
         let amount: Double = field?.light(on: frames[index]).amount ?? 0
-        let exposure: Double = aimed ? amount : amount * 0.06
-        let breath: Double = aimed ? exposure * (0.9 + 0.1 * sin(time * 1.7 + Double(index))) : 0
-        let bloom: Double = aimed ? (field?.bloom ?? 0) : 0
-        let glowOpacity: Double = 0.5 * breath + 0.3 * bloom
+        let weight: Double = aimed ? (field?.wordLight ?? 0) : 0
+        let exposure: Double = amount * (0.06 + 0.94 * weight)
+        let breath: Double = weight * amount * (0.9 + 0.1 * sin(time * 1.7 + Double(index)))
+        let bloom: Double = weight * (field?.bloom ?? 0)
+        let glowOpacity: Double = 0.26 * breath + 0.16 * bloom
         let shadowRadius: CGFloat = 4 + 10 * CGFloat(breath) + 8 * CGFloat(bloom)
         let wordScale: CGFloat = 1 + 0.014 * CGFloat(breath)
         return face(index)
             .tracking(0.24)
             .foregroundStyle(ink(exposure))
             .shadow(color: glow.opacity(glowOpacity), radius: shadowRadius)
-            .scaleEffect(wordScale, anchor: .leading)
+            .scaleEffect(wordScale)
             .padding(.vertical, 1)
             .contentShape(Rectangle())
     }
@@ -695,10 +710,10 @@ struct SLHorizonBrandView: View {
         let height: CGFloat = baseHeight + 2.5 * lit
         let width: CGFloat = 0.75 + 0.45 * lit
         let litValue: Double = Double(lit)
-        let fillColor: Color = lit > 0.02 ? litInk.opacity(0.55 + 0.45 * litValue) : brandInk.opacity(0.55)
         let tickPath = Path(CGRect(x: x, y: 0, width: width, height: height))
-        context.fill(tickPath, with: .color(fillColor))
-        if lit > 0.05 {
+        context.fill(tickPath, with: .color(brandInk.opacity(0.55)))
+        if lit > 0.005 {
+            context.fill(tickPath, with: .color(litInk.opacity(litValue)))
             let dotRect = CGRect(x: x - 3, y: height - 3, width: 6.75, height: 6)
             let dotPath = Path(ellipseIn: dotRect)
             let dotColors: [Color] = [litInk.opacity(0.5 * litValue), .clear]

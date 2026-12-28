@@ -195,21 +195,17 @@ struct Home: View {
         .background {
             ZStack {
                 Sky(active: beamRunning, live: desk.data.motion && !lowPower, speed: desk.data.speed)
-                SLTyndallLayer(field: tyndall, running: beamRunning, preview: page == .options, contrast: skyContrast)
+                SLTyndallLayer(field: tyndall, running: beamRunning, steering: steeringLight,
+                               preview: page == .options, contrast: skyContrast)
                     .opacity(homeForegroundHidden && page != .options ? 0 : 1)
                     .animation(reduce ? nil : .easeInOut(duration: 0.35), value: homeForegroundHidden && page != .options)
             }
         }
         .environment(\.slTyndall, SLTyndallContext(field: tyndall, running: beamRunning))
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .updating($steeringLight) { _, active, _ in active = true }
-                .onChanged { tyndall.steer(to: $0.location) },
-            including: beamRunning && !editing ? .all : .subviews
-        )
-        .onChange(of: steeringLight) { _, active in
-            if !active { tyndall.release() }
+        .onPreferenceChange(SLVerseFrames.self) { frames in
+            tyndall.registerVerse(frames)
         }
+        .simultaneousGesture(lightGesture, including: beamRunning && !editing ? .all : .subviews)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -362,6 +358,15 @@ struct Home: View {
         .font(.system(size: 21, weight: .medium))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .frame(minHeight: 44).padding(.bottom, 14)
+    }
+
+    private var lightGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($steeringLight) { _, active, _ in active = true }
+            .onChanged { value in
+                tyndall.steer(to: value.location, at: Date.timeIntervalSinceReferenceDate)
+            }
+            .onEnded { _ in tyndall.hold(at: Date.timeIntervalSinceReferenceDate) }
     }
 
     private var canvas: some View {

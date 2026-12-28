@@ -43,7 +43,7 @@ float noise2(float2 p) {
     // Let the penumbra bridge the gap when the near and far fields diverge.
     float offset = clamp((focus.x - sun.x + slope * (focus.y - sun.y)) / (120.0 * scale), -1.0, 1.0);
     float spread = abs(offset) * travel * travel;
-    float shaft = 0.0, penumbra = 0.0, spill = 0.0;
+    float shaft = 0.0, penumbra = 0.0, spill = 0.0, contact = 0.0;
 
     if (delta.y < 195.0 * scale) {
         // Both the drifting vapour and the long cloud breaks live in sky coordinates.
@@ -71,10 +71,13 @@ float noise2(float2 p) {
         penumbra = 0.23 * veil * feather * (1.0 - light);
 
         // A closer, slanted pool tracks the exact word or blade even at the edge of the screen.
-        float tail = delta.y / (scale * (delta.y < 0.0 ? 118.0 : 71.0));
+        float tail = delta.y / (scale * (delta.y < 0.0 ? 118.0 : 60.0));
         float wake = (delta.x + (0.31 - 0.32 * offset) * delta.y) / (scale * (62.0 + 43.0 * abs(tail)));
         float fog = exp(-tail * tail - wake * wake) * (1.0 - smoothstep(1.8, 2.7, tail));
-        spill = fog * (0.38 + 0.86 * cloud) + (0.60 + landing) * fog * fog * fog;
+        // Keep the near field centred on the glyph. Cloud cuts belong to the wider penumbra.
+        float2 contactUV = float2(delta.x + 0.18 * delta.y, delta.y) / (scale * float2(45.0, 31.0));
+        contact = exp(-dot(contactUV, contactUV));
+        spill = fog * (0.38 + 0.86 * cloud) + (0.53 + landing) * fog * fog * fog;
         penumbra += 0.50 * fog * (1.0 - fog) * (1.0 + shear);
     }
     float2 haze = float2((d.x + 0.44 * d.y) / 132.0, d.y / 152.0);
@@ -97,7 +100,8 @@ float noise2(float2 p) {
         float radius = 0.46 + fl * 0.54 + r.x * 0.48;
         float soft = 0.72 + fl * 0.65;
         float m = 1.0 - smoothstep(radius * 0.3, radius + soft, dist);
-        motes += m * (0.32 + fl * 0.09);
+        float depth = 0.73 + 0.27 * sin(time * 0.58 + r.y * 6.28 + fl);
+        motes += m * (0.31 + fl * 0.075) * depth;
     }
 
     float header = max(0.175, 166.0 / h);
@@ -114,10 +118,13 @@ float noise2(float2 p) {
     // Descent: everything the light does not reach sinks; the shaft and its spill stay alive.
     float glowMask = headroom * saturate(1.4 * core + 0.94 * shaft + 0.8 * spill);
     shadeAmount = min(0.9, shadeAmount + sink * (0.78 + 0.22 * smoothstep(0.35, 1.0, uv.y)) * (1.0 - glowMask));
-    float exposure = (core + shaft * (1.21 - 0.51 * travel) + spill * 0.59) * strength;
+    float scattered = core + shaft * (1.21 - 0.51 * travel) + spill * 0.59;
+    float focusLight = 1.02 + 0.15 * contact + 0.11 * pow(contact, 5.0) + 0.52 * landing;
+    float exposure = mix(scattered, focusLight, contact) * strength;
     float la = 1.0 - exp(-exposure);
     float pollen = saturate(motes * sqrt(air) * dust * (1.0 - 0.52 * saturate(spill)));
     // Keep the header calm except right at the corner opening.
+    pollen *= 1.0 - 0.85 * contact;
     la = headroom * mix(la, 0.90, pollen) * (1.0 - 0.6 * top * smoothstep(110.0, 240.0, length(d)));
     half3 lightColor = mix(warm.rgb, half3(1.0, 0.995, 0.98), half(saturate(core + 0.6 * spill + pollen)));
     float dither = (hash21(position) - 0.5) / 255.0;
@@ -178,7 +185,9 @@ float noise2(float2 p) {
     float veil = exp(-dot(plume, plume)) + 0.82 * exp(-dot(tail, tail));
     float edge = min(min(p.x, 240.0 - p.x), min(p.y, 106.0 - p.y));
     float fog = smoothstep(0.245, 0.71, vapour + 0.11 * veil) * veil * smoothstep(0.0, 13.0, edge);
-    float density = opacity * (0.74 - 0.35 * lightInk) * (1.0 - 0.96 * light);
+    float breath = 0.96 + 0.04 * sin(2.0 * t + 0.75);
+    float clearing = smoothstep(0.0, 1.0, light);
+    float density = opacity * breath * (0.74 - 0.35 * lightInk) * (1.0 - 0.96 * clearing);
     half alpha = half(saturate(fog * density)) * (1.0h - 0.42h * ink.a);
     half3 mist = mix(half3(1.0, 0.99, 0.96), half3(0.64, 0.71, 0.74), half(lightInk));
 
