@@ -338,7 +338,10 @@ private struct StudioTranscript: View, Equatable {
     var body: some View {
         let bubbles = StudioBubble.chat(output, agent: agent, sent: sent, structured: messages)
         if bubbles.isEmpty {
-            Text("暂无对话").foregroundStyle(.secondary)
+            SLStudioEmptyState(
+                title: "暂无对话",
+                detail: "轻点舞台伙伴或连接在线窗口即可开始交流"
+            )
         }
         ForEach(bubbles.indices, id: \.self) { index in
             StudioReplyCard(bubble: bubbles[index], agent: agent)
@@ -398,9 +401,9 @@ private struct StudioReplyCard: View {
                 .shadow(color: Color.black.opacity(0.08), radius: 8, y: 3)
         } else {
             cardShape
-                .fill(SLMistPalette.elevated)
-                .overlay { cardShape.strokeBorder(SLMistPalette.hairline, lineWidth: 0.6) }
-                .shadow(color: Color.black.opacity(0.03), radius: 6, y: 2)
+                .fill(SLMistPalette.paperCard)
+                .overlay { cardShape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+                .shadow(color: SLMistPalette.paperShadow, radius: 5, y: 1.5)
         }
     }
 }
@@ -686,6 +689,13 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var authProbeState: SLProbeState = .pending
     @Published private(set) var directProbeHost: String = ""
     @Published private(set) var relayProbeHost: String = ""
+    @Published private(set) var directPreviewMs: Int?
+    @Published private(set) var relayPreviewMs: Int?
+    @Published private(set) var isProbingHomeRoutes: Bool = false
+
+    private var homePreviewProbes: [NWConnection] = []
+    private var homePreviewTask: Task<Void, Never>?
+    private var homePreviewGeneration: UInt64 = 0
 
     var pendingInitialSlot: String?
     var pendingPullClipboard: Bool = false
@@ -902,6 +912,7 @@ final class RemoteClient: NSObject, ObservableObject {
             return "保存双地址到钥匙串失败，请确认设备已解锁后重试。"
         }
         trustedHost = rec
+        probeHomeRouteLatencies()
         return nil
     }
 
@@ -2230,7 +2241,86 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    func probeHomeRouteLatencies() {
+        cancelHomePreviewProbes()
+        guard let rec = trustedHost else {
+            directPreviewMs = nil
+            relayPreviewMs = nil
+            return
+        }
+        let routes: [(raw: String, isDirect: Bool)] = [
+            (Self.directEndpoint(for: rec), true),
+            (rec.wanEp ?? Self.defaultRelayEndpoint, false)
+        ]
+        directPreviewMs = nil
+        relayPreviewMs = nil
+        isProbingHomeRoutes = true
+        homePreviewGeneration &+= 1
+        let gen = homePreviewGeneration
+
+        for route in routes {
+            guard let url = URL(string: route.raw), let host = url.host, !host.isEmpty else {
+                if route.isDirect { directPreviewMs = -1 } else { relayPreviewMs = -1 }
+                continue
+            }
+            let port: NWEndpoint.Port = url.port
+                .flatMap(UInt16.init(exactly:))
+                .flatMap(NWEndpoint.Port.init(rawValue:)) ?? 47831
+            let probe = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+            let started = Date()
+            homePreviewProbes.append(probe)
+            let isDirect = route.isDirect
+            probe.stateUpdateHandler = { [weak self, weak probe] state in
+                switch state {
+                case .ready:
+                    let ms = max(1, Int(Date().timeIntervalSince(started) * 1000))
+                    probe?.cancel()
+                    Task { @MainActor in
+                        guard let self, self.homePreviewGeneration == gen else { return }
+                        if isDirect { self.directPreviewMs = ms } else { self.relayPreviewMs = ms }
+                        if self.directPreviewMs != nil && self.relayPreviewMs != nil {
+                            self.isProbingHomeRoutes = false
+                        }
+                    }
+                case .failed, .waiting:
+                    probe?.cancel()
+                    Task { @MainActor in
+                        guard let self, self.homePreviewGeneration == gen else { return }
+                        if isDirect, self.directPreviewMs == nil { self.directPreviewMs = -1 }
+                        if !isDirect, self.relayPreviewMs == nil { self.relayPreviewMs = -1 }
+                        if self.directPreviewMs != nil && self.relayPreviewMs != nil {
+                            self.isProbingHomeRoutes = false
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+            probe.start(queue: .main)
+        }
+
+        homePreviewTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2200))
+            guard !Task.isCancelled, let self, self.homePreviewGeneration == gen else { return }
+            self.homePreviewProbes.forEach { $0.cancel() }
+            self.homePreviewProbes.removeAll()
+            if self.directPreviewMs == nil { self.directPreviewMs = -1 }
+            if self.relayPreviewMs == nil { self.relayPreviewMs = -1 }
+            self.isProbingHomeRoutes = false
+        }
+    }
+
+    func cancelHomePreviewProbes() {
+        homePreviewGeneration &+= 1
+        homePreviewTask?.cancel()
+        homePreviewTask = nil
+        homePreviewProbes.forEach { $0.cancel() }
+        homePreviewProbes.removeAll()
+        isProbingHomeRoutes = false
+    }
+
     private func clearSession(endLiveActivity: Bool = true, preserveStudio: Bool = false) {
+        cancelHomePreviewProbes()
         if endLiveActivity {
             LiveActivityManager.shared.endAll()
         }
@@ -2941,6 +3031,7 @@ struct RemoteView: View {
             client.applyDeepLink(slot: initialSlot, pullClipboard: autoPullClipboard)
         }
         .onDisappear {
+            client.cancelHomePreviewProbes()
             client.cancelToDisconnected()
             SLOrientationLocker.setLandscapeAllowed(false)
         }
@@ -3050,14 +3141,21 @@ struct RemoteView: View {
                 subtitle: subtitle,
                 actionTitle: host != nil ? "连接我的电脑" : "配对电脑",
                 isPrimaryAction: true,
-                settingsFor: host
+                settingsFor: host,
+                showSprout: true
             ) {
                 if host != nil { client.connectTrustedHost() } else { client.beginPairScan() }
+            }
+            .onAppear {
+                if client.trustedHost != nil { client.probeHomeRouteLatencies() }
+            }
+            .onChange(of: client.trustedHost?.host) { _, newHost in
+                if newHost != nil { client.probeHomeRouteLatencies() }
             }
         }
     }
 
-    /// High-contrast matte charcoal diagnostic card centered on the porcelain canvas.
+    /// Warm-paper "Sundial Signal Bridge" replacing the dark diagnostic card during connection.
     private func connectingView(host: String) -> some View {
         let rows: [SLProbeRow] = [
             SLProbeRow(
@@ -3083,26 +3181,31 @@ struct RemoteView: View {
         let stageNote = client.diagnostic.stage == "—" ? client.activeRouteLabel : client.diagnostic.stage
         return VStack(spacing: 0) {
             connectionHeader("")
-            Spacer(minLength: 24)
-            SLDiagnosticCard(title: cardTitle, host: host, rows: rows, footer: stageNote)
-                .padding(.horizontal, 24)
+            Spacer(minLength: 20)
+            SLSignalBridgeView(title: cardTitle, host: host, rows: rows, footer: stageNote)
+                .padding(.horizontal, 26)
                 .frame(maxWidth: 420)
-            Spacer(minLength: 24)
+            Spacer(minLength: 20)
             Button {
                 client.cancelToDisconnected()
             } label: {
                 Text("取消连接")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(SLMistPalette.secondaryInk)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 26)
                     .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .background {
+                        Capsule()
+                            .fill(SLMistPalette.paperCard)
+                            .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+                    }
+                    .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .padding(.bottom, 22)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .slRemoteSky()
+        .slRemoteSky(.sundialGlow)
     }
 
     private func statusCardView(
@@ -3114,6 +3217,7 @@ struct RemoteView: View {
         actionTitle: String,
         isPrimaryAction: Bool,
         settingsFor host: TrustedHostRecord? = nil,
+        showSprout: Bool = false,
         secondaryTitle: String? = nil,
         secondaryAction: (() -> Void)? = nil,
         action: @escaping () -> Void
@@ -3124,14 +3228,22 @@ struct RemoteView: View {
                 ScrollView {
                     VStack(spacing: 22) {
                         Spacer(minLength: 28)
-                        SLConnectionHeading(symbol: icon, accent: accent, title: title,
-                                            subtitle: subtitle, connecting: isConnecting)
+                        SLConnectionHeading(
+                            symbol: icon,
+                            accent: accent,
+                            title: title,
+                            subtitle: subtitle,
+                            connecting: isConnecting,
+                            readyRing: host != nil
+                        )
                         if let host { addressSettings(host) }
                         connectionDiagnostics
                         Spacer(minLength: 28)
                         connectionActions(
                             actionTitle,
                             primary: isPrimaryAction,
+                            showSprout: showSprout,
+                            sproutReady: host != nil && !isConnecting,
                             secondaryTitle: secondaryTitle,
                             secondaryAction: secondaryAction,
                             action: action
@@ -3146,7 +3258,7 @@ struct RemoteView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
         }
-        .slRemoteSky()
+        .slRemoteSky(.morningDiffuse)
     }
 
     private var isConnecting: Bool {
@@ -3211,40 +3323,15 @@ struct RemoteView: View {
     private func addressSettings(_ host: TrustedHostRecord) -> some View {
         let directHost = URL(string: RemoteClient.directEndpoint(for: host))?.host ?? "未配置"
         let relayHost = URL(string: host.wanEp ?? RemoteClient.defaultRelayEndpoint)?.host ?? "未配置"
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return Button { openDualAddressEditor(for: host) } label: {
-            VStack(spacing: 0) {
-                addressLine("直连", host: directHost)
-                Rectangle().fill(SLMistPalette.hairline).frame(height: 0.5).padding(.leading, 14)
-                addressLine("香港 ECS", host: relayHost)
-            }
-            .background {
-                shape
-                    .fill(SLMistPalette.surface)
-                    .overlay { shape.strokeBorder(SLMistPalette.hairline, lineWidth: 0.6) }
-            }
-            .contentShape(shape)
+        return SLRouteLatencyBar(
+            directHost: directHost,
+            relayHost: relayHost,
+            directLatencyMs: client.directPreviewMs,
+            relayLatencyMs: client.relayPreviewMs,
+            isProbing: client.isProbingHomeRoutes
+        ) {
+            openDualAddressEditor(for: host)
         }
-        .buttonStyle(.plain)
-    }
-
-    private func addressLine(_ label: String, host: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.footnote)
-                .foregroundStyle(SLMistPalette.secondaryInk)
-            Spacer(minLength: 8)
-            Text(verbatim: host)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(SLMistPalette.ink)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(SLMistPalette.tertiaryInk)
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 42)
     }
 
     @ViewBuilder
@@ -3268,8 +3355,8 @@ struct RemoteView: View {
             .padding(14)
             .background {
                 shape
-                    .fill(SLMistPalette.surface)
-                    .overlay { shape.strokeBorder(SLMistPalette.hairline, lineWidth: 0.6) }
+                    .fill(SLMistPalette.paperCard)
+                    .overlay { shape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
             }
         }
     }
@@ -3277,12 +3364,21 @@ struct RemoteView: View {
     private func connectionActions(
         _ title: String,
         primary: Bool,
+        showSprout: Bool = false,
+        sproutReady: Bool = false,
         secondaryTitle: String? = nil,
         secondaryAction: (() -> Void)? = nil,
         action: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 12) {
-            SLRemoteAction(title: title, symbol: primary ? "arrow.right" : "xmark", prominent: primary, action: action)
+            SLRemoteAction(
+                title: title,
+                symbol: primary ? "arrow.right" : "xmark",
+                prominent: primary,
+                showSprout: showSprout,
+                sproutReady: sproutReady,
+                action: action
+            )
             if let secondaryTitle, let secondaryAction {
                 Button(action: secondaryAction) {
                     Text(secondaryTitle)
@@ -3347,8 +3443,8 @@ struct RemoteView: View {
     }
 
     private func inputBar(darkSurface: Bool) -> some View {
-        let fieldFill: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.elevated
-        let fieldBorder: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.pillBorder
+        let fieldFill: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.paperCard
+        let fieldBorder: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.warmHairline
         let iconTint: Color = darkSurface ? Color.white.opacity(0.9) : SLMistPalette.ink
         let promptTint: Color = darkSurface ? Color.white.opacity(0.48) : SLMistPalette.tertiaryInk
         let sendSymbolFG: Color = darkSurface ? Color.black : Color.white
@@ -3614,12 +3710,8 @@ struct RemoteView: View {
                         client.disconnect()
                     }
                 )
-                .padding(.top, 6)
-
-                Rectangle()
-                    .fill(SLMistPalette.hairline)
-                    .frame(height: 0.5)
-                    .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
 
                 if !keyboardVisible {
                     RemoteTrackpadPad(client: client, cursor: $videoCursor, padActive: $padActive)
@@ -3637,7 +3729,7 @@ struct RemoteView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .slRemoteSky()
+        .slRemoteSky(.viewportEdge)
     }
 
     private var portraitVideoTopBar: some View {
@@ -3669,7 +3761,7 @@ struct RemoteView: View {
                 if client.videoFPS > 0 && !client.isSelectingWindow {
                     Text("\(client.videoFPS) FPS")
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(SLMistPalette.secondaryInk)
+                        .foregroundStyle(SLMistPalette.ink)
                 }
                 if let rtt = client.rttMs {
                     Text("\(rtt) ms")
@@ -3679,6 +3771,13 @@ struct RemoteView: View {
                 Image(systemName: client.activeRouteLabel == "直连" ? "bolt.fill" : "globe")
                     .font(.caption2)
                     .foregroundStyle(SLMistPalette.tertiaryInk)
+            }
+            .padding(.horizontal, 10)
+            .frame(minHeight: 28)
+            .background {
+                Capsule()
+                    .fill(SLMistPalette.paperCard)
+                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
             }
             .padding(.trailing, 14)
             .accessibilityIdentifier("remote-video-status")
@@ -3749,7 +3848,7 @@ struct RemoteView: View {
     }
 
     private func portraitScreenCard(height: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return RemoteVideoCanvas(client: client,
                                  trackpad: trackpad && client.canPoint,
                                  cursor: $videoCursor,
@@ -3765,8 +3864,8 @@ struct RemoteView: View {
         .environment(\.colorScheme, .dark)
         .background(SLMistPalette.charcoal)
         .clipShape(shape)
-        .overlay { shape.strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.6) }
-        .shadow(color: Color.black.opacity(0.14), radius: 18, y: 8)
+        .overlay { shape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+        .shadow(color: SLMistPalette.paperShadow.opacity(2.0), radius: 14, y: 6)
         .overlay(alignment: .top) {
             if let message = client.actionFeedback {
                 Text(message)
@@ -3815,7 +3914,7 @@ struct RemoteView: View {
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
-        .slRemoteSky()
+        .slRemoteSky(.studioPaper)
         .sheet(isPresented: $showBoard) {
             studioBoard.slSheetSurface().presentationDetents([.fraction(0.92)])
         }
@@ -4257,29 +4356,42 @@ struct RemoteView: View {
         HStack(spacing: 6) {
             agentPicker(agent)
             Spacer(minLength: 0)
-            Button { openAgentCard(agent) } label: {
-                Image(systemName: "person.text.rectangle")
-                    .font(.subheadline.weight(.regular))
-                    .foregroundStyle(SLMistPalette.secondaryInk)
-                    .frame(width: 38, height: 44)
-            }
-            .accessibilityLabel("伙伴详情")
-            .accessibilityIdentifier("studio-partner-card")
+            HStack(spacing: 0) {
+                Button { openAgentCard(agent) } label: {
+                    Image(systemName: "person.text.rectangle")
+                        .font(.subheadline.weight(.regular))
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                        .frame(width: 38, height: 36)
+                }
+                .accessibilityLabel("伙伴详情")
+                .accessibilityIdentifier("studio-partner-card")
 
-            if agent != .muse {
-                windowVideoButton(agent)
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(SLMistPalette.ink)
-                    .frame(width: 38, height: 44)
+                if agent != .muse {
+                    Rectangle().fill(SLMistPalette.softHairline).frame(width: 0.5, height: 16)
+                    windowVideoButton(agent)
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(SLMistPalette.ink)
+                        .frame(width: 38, height: 36)
+                }
+
+                Rectangle().fill(SLMistPalette.softHairline).frame(width: 0.5, height: 16)
+
+                Button { showLog.toggle() } label: {
+                    Image(systemName: showLog ? "bubble.left" : "text.alignleft")
+                        .font(.subheadline.weight(.regular))
+                        .foregroundStyle(showLog ? SLMistPalette.cyan : SLMistPalette.ink)
+                        .frame(width: 38, height: 36)
+                }
+                .accessibilityLabel(showLog ? "切换对话视图" : "切换原始日志")
+                .accessibilityIdentifier("studio-toggle-log")
             }
-            Button { showLog.toggle() } label: {
-                Image(systemName: showLog ? "bubble.left" : "text.alignleft")
-                    .font(.subheadline.weight(.regular))
-                    .foregroundStyle(showLog ? SLMistPalette.cyan : SLMistPalette.ink)
-                    .frame(width: 38, height: 44)
+            .padding(.horizontal, 2)
+            .background {
+                Capsule()
+                    .fill(SLMistPalette.paperCard)
+                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
             }
-            .accessibilityLabel(showLog ? "切换对话视图" : "切换原始日志")
-            .accessibilityIdentifier("studio-toggle-log")
+            .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 4)
@@ -4477,28 +4589,43 @@ struct RemoteView: View {
         let slot = agent.rawValue
         VStack(spacing: 6) {
             if !client.isViewReady {
-                Text(client.isSelectingWindow ? "正在确认输入目标…" : "正在同步工作室…")
+                studioStatusPill(client.isSelectingWindow ? "正在确认输入目标…" : "正在同步工作室…")
             } else if agent == .muse {
                 SLRemoteAction(title: "查看派单状态", symbol: "list.bullet.rectangle") { showBoard = true }
             } else if client.slots.first(where: { $0.slot == slot })?.online != true {
-                Text("\(agent.title) 离线").font(.footnote)
+                studioStatusPill("\(agent.title) 离线 · 可点击舞台互动或切换其他伙伴")
             } else if client.lockedSlot != slot {
                 if client.controlEnabled {
                     SLRemoteAction(title: "连接 \(agent.title) 输入", symbol: "keyboard") { client.selectSlot(slot) }
                 } else {
-                    Text("只读 · 在电脑端开启操控后可输入").font(.footnote)
+                    studioStatusPill("只读 · 在电脑端开启操控后可输入")
                 }
             } else {
                 if let status = client.dispatchStatus[slot] { receiptBar(status, darkSurface: false) }
                 if client.inputPaused && client.controlEnabled {
                     SLRemoteAction(title: "恢复操控", symbol: "cursorarrow") { client.resumeInput() }
                 } else if !client.controlEnabled || client.lockedManualOnly {
-                    Text("只读").font(.footnote).foregroundStyle(SLMistPalette.tertiaryInk)
+                    studioStatusPill("只读模式")
                 } else {
                     inputBar(darkSurface: false)
                 }
             }
         }.frame(maxWidth: .infinity, minHeight: 44)
+    }
+
+    private func studioStatusPill(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(SLMistPalette.secondaryInk)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 38)
+            .background {
+                Capsule()
+                    .fill(SLMistPalette.paperCard)
+                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+            }
     }
 }
 

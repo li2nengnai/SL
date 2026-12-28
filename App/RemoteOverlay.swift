@@ -319,13 +319,15 @@ struct RemoteVideoBar: View {
     }
 }
 
-/// Frameless hairline icon toolbar sitting directly beneath the rounded portrait remote screen.
+/// Architectural hairline icon rail sitting directly beneath the rounded portrait remote screen.
 struct RemotePortraitToolbar: View {
     @ObservedObject var client: RemoteClient
     @Binding var trackpad: Bool
     let onFocusInput: () -> Void
     let onLandscape: () -> Void
     let onEnd: () -> Void
+
+    private let railShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
     var body: some View {
         HStack(spacing: 0) {
@@ -343,8 +345,13 @@ struct RemotePortraitToolbar: View {
             .accessibilityLabel("结束远程查看")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background {
+            railShape
+                .fill(SLMistPalette.paperCard)
+                .overlay { railShape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+        }
     }
 
     @ViewBuilder
@@ -435,20 +442,21 @@ struct RemotePortraitToolbar: View {
     }
 }
 
-/// Clean porcelain touch surface below the portrait remote screen for one-handed pointer control.
+/// Tactile warm-paper architectural drafting pad below the portrait remote screen.
 struct RemoteTrackpadPad: View {
     @ObservedObject var client: RemoteClient
     @Binding var cursor: CGPoint
     @Binding var padActive: Bool
 
-    private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+    private let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 shape
-                    .fill(SLMistPalette.surface)
-                    .overlay { shape.strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.6) }
+                    .fill(SLMistPalette.paperRecessed)
+                    .overlay { draftingGrid }
+                    .overlay { shape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
 
                 centerHint
 
@@ -476,6 +484,14 @@ struct RemoteTrackpadPad: View {
                     )
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if !padActive {
+                    SLSproutAccent(variant: .twinSprout)
+                        .opacity(0.46)
+                        .padding(.trailing, 14)
+                        .padding(.bottom, client.canPoint ? 52 : 12)
+                }
+            }
             .overlay(alignment: .bottom) {
                 if client.canPoint {
                     padFooterButtons
@@ -487,14 +503,51 @@ struct RemoteTrackpadPad: View {
         .accessibilityElement(children: .contain)
     }
 
+    private var draftingGrid: some View {
+        Canvas { context, size in
+            let step: CGFloat = 22
+            let dotColor = SLMistPalette.ink.opacity(0.065)
+            var y: CGFloat = step
+            while y < size.height - 14 {
+                var x: CGFloat = step
+                while x < size.width - 14 {
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: x - 0.65, y: y - 0.65, width: 1.3, height: 1.3)),
+                        with: .color(dotColor)
+                    )
+                    x += step
+                }
+                y += step
+            }
+
+            // Subtle architectural corner hairlines
+            let mark = SLMistPalette.warmHairline
+            let m: CGFloat = 11
+            let len: CGFloat = 7
+            var ticks = Path()
+            // Top-left
+            ticks.move(to: CGPoint(x: m, y: m + len))
+            ticks.addLine(to: CGPoint(x: m, y: m))
+            ticks.addLine(to: CGPoint(x: m + len, y: m))
+            // Top-right
+            ticks.move(to: CGPoint(x: size.width - m - len, y: m))
+            ticks.addLine(to: CGPoint(x: size.width - m, y: m))
+            ticks.addLine(to: CGPoint(x: size.width - m, y: m + len))
+            context.stroke(ticks, with: .color(mark), lineWidth: 0.6)
+        }
+        .clipShape(shape)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private var centerHint: some View {
         VStack(spacing: 6) {
             Image(systemName: client.canPoint ? "hand.draw" : "macwindow")
-                .font(.system(size: 20, weight: .light))
-                .foregroundStyle(SLMistPalette.tertiaryInk.opacity(0.75))
+                .font(.system(size: 19, weight: .light))
+                .foregroundStyle(SLMistPalette.tertiaryInk.opacity(0.85))
             Text(hintText)
                 .font(.caption)
-                .foregroundStyle(SLMistPalette.tertiaryInk)
+                .foregroundStyle(SLMistPalette.secondaryInk.opacity(0.82))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
         }
@@ -519,10 +572,10 @@ struct RemoteTrackpadPad: View {
             } label: {
                 Text("左键")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .foregroundStyle(SLMistPalette.ink)
                     .frame(maxWidth: .infinity, minHeight: 34)
-                    .background(SLMistPalette.elevated, in: Capsule())
-                    .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.5) }
+                    .background(SLMistPalette.paperCard, in: Capsule())
+                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
             }
             Button {
                 padActive = true
@@ -530,10 +583,10 @@ struct RemoteTrackpadPad: View {
             } label: {
                 Text("右键")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .foregroundStyle(SLMistPalette.ink)
                     .frame(maxWidth: .infinity, minHeight: 34)
-                    .background(SLMistPalette.elevated, in: Capsule())
-                    .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.5) }
+                    .background(SLMistPalette.paperCard, in: Capsule())
+                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
             }
         }
         .buttonStyle(.plain)

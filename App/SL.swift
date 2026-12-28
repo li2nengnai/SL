@@ -771,7 +771,7 @@ private struct SLStudioStageHostView: View {
                 }
             }
         }
-        .slRemoteSky()
+        .slRemoteSky(.studioPaper)
     }
 
     private var portraitContent: some View {
