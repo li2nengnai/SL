@@ -1736,15 +1736,20 @@ public struct SLStudioStageView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
         } else if allowsZoom {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let inner = RoundedRectangle(cornerRadius: 17, style: .continuous)
+            let outer = RoundedRectangle(cornerRadius: 20, style: .continuous)
             spriteView
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .scaleEffect(effectiveScale)
-                .clipShape(shape)
-                .overlay {
-                    shape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5)
+                .clipShape(inner)
+                .padding(3)
+                .background {
+                    outer
+                        .fill(SLMistPalette.ceramic)
+                        .overlay { outer.strokeBorder(SLMistPalette.strongHairline, lineWidth: 0.7) }
+                        .shadow(color: SLMistPalette.shadowKey, radius: 14, y: 6)
+                        .shadow(color: SLMistPalette.shadowAmbient, radius: 3, y: 1)
                 }
-                .shadow(color: Color(red: 0.20, green: 0.17, blue: 0.12).opacity(0.06), radius: 12, y: 4)
                 .simultaneousGesture(
                     MagnifyGesture()
                         .onChanged { value in
@@ -1757,14 +1762,19 @@ public struct SLStudioStageView: View {
                         }
                 )
         } else {
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            let inner = RoundedRectangle(cornerRadius: 17, style: .continuous)
+            let outer = RoundedRectangle(cornerRadius: 20, style: .continuous)
             spriteView
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .clipShape(shape)
-                .overlay {
-                    shape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5)
+                .clipShape(inner)
+                .padding(3)
+                .background {
+                    outer
+                        .fill(SLMistPalette.ceramic)
+                        .overlay { outer.strokeBorder(SLMistPalette.strongHairline, lineWidth: 0.7) }
+                        .shadow(color: SLMistPalette.shadowKey, radius: 14, y: 6)
+                        .shadow(color: SLMistPalette.shadowAmbient, radius: 3, y: 1)
                 }
-                .shadow(color: Color(red: 0.20, green: 0.17, blue: 0.12).opacity(0.06), radius: 12, y: 4)
         }
     }
 }

@@ -319,7 +319,7 @@ struct RemoteVideoBar: View {
     }
 }
 
-/// Architectural hairline icon rail sitting directly beneath the rounded portrait remote screen.
+/// Sculpted ceramic-glass 6-action control dock directly beneath the portrait remote screen.
 struct RemotePortraitToolbar: View {
     @ObservedObject var client: RemoteClient
     @Binding var trackpad: Bool
@@ -327,30 +327,25 @@ struct RemotePortraitToolbar: View {
     let onLandscape: () -> Void
     let onEnd: () -> Void
 
-    private let railShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-
     var body: some View {
-        HStack(spacing: 0) {
-            inputTool
-            windowMenuTool
-            Button(action: onLandscape) {
-                toolLabel("全屏", "arrow.up.left.and.arrow.down.right", tint: SLMistPalette.ink)
+        SLCeramicCard(cornerRadius: 18) {
+            HStack(spacing: 2) {
+                inputTool
+                windowMenuTool
+                Button(action: onLandscape) {
+                    toolLabel("全屏", "arrow.up.left.and.arrow.down.right", tint: SLMistPalette.ink, active: false)
+                }
+                .accessibilityLabel("横屏全屏")
+                pointerModeTool
+                qualityTool
+                Button(action: onEnd) {
+                    toolLabel("结束", "xmark.circle", tint: SLMistPalette.danger, active: false)
+                }
+                .accessibilityLabel("结束远程查看")
             }
-            .accessibilityLabel("横屏全屏")
-            pointerModeTool
-            qualityTool
-            Button(action: onEnd) {
-                toolLabel("结束", "xmark.circle", tint: SLMistPalette.danger)
-            }
-            .accessibilityLabel("结束远程查看")
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background {
-            railShape
-                .fill(SLMistPalette.paperCard)
-                .overlay { railShape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
         }
     }
 
@@ -358,7 +353,7 @@ struct RemotePortraitToolbar: View {
     private var inputTool: some View {
         if client.inputPaused && client.controlEnabled {
             Button { client.resumeInput() } label: {
-                toolLabel("恢复", "play", tint: SLMistPalette.cyan)
+                toolLabel("恢复", "play.fill", tint: SLMistPalette.cyan, active: true)
             }
         } else {
             let disabled = !client.isInputReady || client.lockedManualOnly
@@ -369,8 +364,12 @@ struct RemotePortraitToolbar: View {
                     onFocusInput()
                 }
             } label: {
-                toolLabel("输入", client.commandDraft.isEmpty ? "keyboard" : "square.and.pencil",
-                          tint: disabled ? SLMistPalette.tertiaryInk : SLMistPalette.ink)
+                toolLabel(
+                    "输入",
+                    client.commandDraft.isEmpty ? "keyboard" : "square.and.pencil",
+                    tint: disabled ? SLMistPalette.tertiaryInk : SLMistPalette.ink,
+                    active: !client.commandDraft.isEmpty && !disabled
+                )
             }
             .disabled(disabled)
             .accessibilityLabel("键盘输入或一步直发")
@@ -392,8 +391,12 @@ struct RemotePortraitToolbar: View {
                 client.notifyUser("下方触控区可单指移光标、轻点左键、长按右键；画面区支持双指缩放。")
             }
         } label: {
-            toolLabel("切窗", "rectangle.on.rectangle",
-                      tint: client.isViewReady ? SLMistPalette.ink : SLMistPalette.tertiaryInk)
+            toolLabel(
+                "切窗",
+                "rectangle.on.rectangle",
+                tint: client.isViewReady ? SLMistPalette.ink : SLMistPalette.tertiaryInk,
+                active: client.lockedSlot != "full_screen" && client.isViewReady
+            )
         }
         .disabled(!client.isViewReady)
         .accessibilityHint("切换窗口或 Agent")
@@ -401,7 +404,8 @@ struct RemotePortraitToolbar: View {
 
     private var pointerModeTool: some View {
         let disabled = !client.canPoint && client.lockedSlot != "full_screen"
-        let tint: Color = disabled ? SLMistPalette.tertiaryInk : (trackpad ? SLMistPalette.cyan : SLMistPalette.ink)
+        let isActive = trackpad && !disabled
+        let tint: Color = disabled ? SLMistPalette.tertiaryInk : (isActive ? SLMistPalette.cyan : SLMistPalette.ink)
         return Button {
             if client.lockedSlot == "full_screen" {
                 client.notifyUser("请先点「切窗」选择要操控的窗口")
@@ -409,7 +413,7 @@ struct RemotePortraitToolbar: View {
                 trackpad.toggle()
             }
         } label: {
-            toolLabel(trackpad ? "触控板" : "直点", trackpad ? "cursorarrow" : "hand.tap", tint: tint)
+            toolLabel(trackpad ? "触控板" : "直点", trackpad ? "cursorarrow" : "hand.tap", tint: tint, active: isActive)
         }
         .disabled(disabled)
         .accessibilityLabel(trackpad ? "切换直点模式" : "切换触控板模式")
@@ -418,47 +422,116 @@ struct RemotePortraitToolbar: View {
     private var qualityTool: some View {
         let tint: Color = client.isViewReady ? SLMistPalette.ink : SLMistPalette.tertiaryInk
         return Button { client.toggleVideoQuality() } label: {
-            toolLabel(client.smoothVideo ? "流畅" : "清晰",
-                      client.smoothVideo ? "hare" : "sparkles",
-                      tint: tint)
+            toolLabel(
+                client.smoothVideo ? "流畅" : "清晰",
+                client.smoothVideo ? "hare" : "sparkles",
+                tint: tint,
+                active: false
+            )
         }
         .disabled(!client.isViewReady)
         .accessibilityHint(client.smoothVideo ? "切换到清晰画质" : "切换到流畅画质")
     }
 
-    private func toolLabel(_ title: String, _ icon: String, tint: Color) -> some View {
-        VStack(spacing: 4) {
+    private func toolLabel(_ title: String, _ icon: String, tint: Color, active: Bool) -> some View {
+        VStack(spacing: 3) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .regular))
-                .frame(height: 20)
+                .font(.system(size: 15, weight: active ? .semibold : .medium))
+                .frame(height: 19)
             Text(title)
-                .font(.caption2.weight(.medium))
+                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .foregroundStyle(tint)
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46)
+        .background {
+            if active {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(SLMistPalette.cyan.opacity(0.10))
+            }
+        }
         .contentShape(Rectangle())
     }
 }
 
-/// Tactile warm-paper architectural drafting pad below the portrait remote screen.
+/// Tactile satin-ceramic Apple Magic Trackpad deck with live cursor telemetry & integrated mouse/scroll controls.
 struct RemoteTrackpadPad: View {
     @ObservedObject var client: RemoteClient
     @Binding var cursor: CGPoint
     @Binding var padActive: Bool
 
-    private let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    private let outerShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+    private let touchShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
     var body: some View {
+        SLCeramicCard(cornerRadius: 22) {
+            VStack(spacing: 8) {
+                padHeaderStrip
+                    .padding(.horizontal, 14)
+                    .padding(.top, 11)
+
+                touchSurface
+                    .padding(.horizontal, 10)
+
+                hardwareControls
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var padHeaderStrip: some View {
+        let modeColor: Color = client.canPoint ? SLMistPalette.cyan : SLMistPalette.tertiaryInk
+        let modeText: String = {
+            if client.canPoint { return "精准触控板" }
+            if client.lockedSlot == "full_screen" { return "全屏预览态" }
+            return "只读保护"
+        }()
+
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(modeColor)
+                .frame(width: 6, height: 6)
+            Text(modeText)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(SLMistPalette.ink.opacity(0.84))
+            Spacer(minLength: 6)
+            if client.canPoint {
+                Text("X \(Int(cursor.x * 100))% · Y \(Int(cursor.y * 100))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(SLMistPalette.secondaryInk)
+            } else {
+                Text(client.lockedSlot == "full_screen" ? "切窗开启操控" : "电脑端解锁操控")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(SLMistPalette.tertiaryInk)
+            }
+        }
+    }
+
+    private var touchSurface: some View {
         GeometryReader { geo in
             ZStack {
-                shape
-                    .fill(SLMistPalette.paperRecessed)
-                    .overlay { draftingGrid }
-                    .overlay { shape.strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
+                touchShape
+                    .fill(
+                        LinearGradient(
+                            colors: [SLMistPalette.recessed.opacity(0.82), SLMistPalette.canvas],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay { RemoteTrackpadMatrixCanvas(active: client.canPoint) }
+                    .overlay {
+                        touchShape.strokeBorder(
+                            padActive ? SLMistPalette.cyan.opacity(0.32) : SLMistPalette.hairline,
+                            lineWidth: padActive ? 1.0 : 0.65
+                        )
+                    }
 
                 centerHint
+                    .opacity(padActive ? 0.25 : 1.0)
+                    .animation(.easeOut(duration: 0.18), value: padActive)
 
                 if client.canPoint {
                     TrackpadTouchBridge(
@@ -484,33 +557,122 @@ struct RemoteTrackpadPad: View {
                     )
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if !padActive {
-                    SLSproutAccent(variant: .twinSprout)
-                        .opacity(0.46)
-                        .padding(.trailing, 14)
-                        .padding(.bottom, client.canPoint ? 52 : 12)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if client.canPoint {
-                    padFooterButtons
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
-                }
-            }
         }
-        .accessibilityElement(children: .contain)
+        .frame(maxHeight: .infinity)
     }
 
-    private var draftingGrid: some View {
+    private var centerHint: some View {
+        VStack(spacing: 6) {
+            Image(systemName: client.canPoint ? "hand.draw" : "rectangle.on.rectangle")
+                .font(.system(size: 19, weight: .light))
+                .foregroundStyle(client.canPoint ? SLMistPalette.secondaryInk : SLMistPalette.tertiaryInk)
+            Text(hintText)
+                .font(.caption)
+                .foregroundStyle(SLMistPalette.secondaryInk)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var hintText: String {
+        if client.lockedSlot == "full_screen" {
+            return "轻点上方「切窗」选中具体窗口，即可在此单手滑移光标"
+        }
+        if !client.canPoint {
+            return "当前窗口为只读状态，请在电脑端开启操控"
+        }
+        return "单指滑移 · 轻点左键 · 长按右键 · 双指滚屏"
+    }
+
+    private var hardwareControls: some View {
+        let enabled = client.canPoint
+        let fg: Color = enabled ? SLMistPalette.ink : SLMistPalette.tertiaryInk
+        return HStack(spacing: 8) {
+            Button {
+                padActive = true
+                client.sendPointer("click", at: cursor, wheel: 0)
+            } label: {
+                Text("左键")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(fg)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(SLMistPalette.recessed.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(SLMistPalette.hairline, lineWidth: 0.6)
+                    }
+            }
+            .disabled(!enabled)
+
+            Button {
+                padActive = true
+                client.sendPointer("right_click", at: cursor, wheel: 0)
+            } label: {
+                Text("右键")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(fg)
+                    .frame(maxWidth: .infinity, minHeight: 38)
+                    .background(SLMistPalette.recessed.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(SLMistPalette.hairline, lineWidth: 0.6)
+                    }
+            }
+            .disabled(!enabled)
+
+            HStack(spacing: 0) {
+                Button {
+                    padActive = true
+                    client.sendPointer("scroll", at: cursor, wheel: 360)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(fg)
+                        .frame(width: 40, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!enabled)
+                .accessibilityLabel("向上滚屏")
+
+                Rectangle()
+                    .fill(SLMistPalette.hairline)
+                    .frame(width: 0.5, height: 18)
+
+                Button {
+                    padActive = true
+                    client.sendPointer("scroll", at: cursor, wheel: -360)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(fg)
+                        .frame(width: 40, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!enabled)
+                .accessibilityLabel("向下滚屏")
+            }
+            .background(SLMistPalette.recessed.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(SLMistPalette.hairline, lineWidth: 0.6)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct RemoteTrackpadMatrixCanvas: View {
+    let active: Bool
+
+    var body: some View {
         Canvas { context, size in
-            let step: CGFloat = 22
-            let dotColor = SLMistPalette.ink.opacity(0.065)
+            let step: CGFloat = 20
+            let dotColor = SLMistPalette.ink.opacity(active ? 0.08 : 0.05)
             var y: CGFloat = step
-            while y < size.height - 14 {
+            while y < size.height - 10 {
                 var x: CGFloat = step
-                while x < size.width - 14 {
+                while x < size.width - 10 {
                     context.fill(
                         Path(ellipseIn: CGRect(x: x - 0.65, y: y - 0.65, width: 1.3, height: 1.3)),
                         with: .color(dotColor)
@@ -520,76 +682,86 @@ struct RemoteTrackpadPad: View {
                 y += step
             }
 
-            // Subtle architectural corner hairlines
-            let mark = SLMistPalette.warmHairline
-            let m: CGFloat = 11
+            // Crisp geometric calibration corner brackets
+            let m: CGFloat = 10
             let len: CGFloat = 7
-            var ticks = Path()
-            // Top-left
-            ticks.move(to: CGPoint(x: m, y: m + len))
-            ticks.addLine(to: CGPoint(x: m, y: m))
-            ticks.addLine(to: CGPoint(x: m + len, y: m))
-            // Top-right
-            ticks.move(to: CGPoint(x: size.width - m - len, y: m))
-            ticks.addLine(to: CGPoint(x: size.width - m, y: m))
-            ticks.addLine(to: CGPoint(x: size.width - m, y: m + len))
-            context.stroke(ticks, with: .color(mark), lineWidth: 0.6)
+            var corners = Path()
+            corners.move(to: CGPoint(x: m, y: m + len)); corners.addLine(to: CGPoint(x: m, y: m)); corners.addLine(to: CGPoint(x: m + len, y: m))
+            corners.move(to: CGPoint(x: size.width - m - len, y: m)); corners.addLine(to: CGPoint(x: size.width - m, y: m)); corners.addLine(to: CGPoint(x: size.width - m, y: m + len))
+            corners.move(to: CGPoint(x: m, y: size.height - m - len)); corners.addLine(to: CGPoint(x: m, y: size.height - m)); corners.addLine(to: CGPoint(x: m + len, y: size.height - m))
+            corners.move(to: CGPoint(x: size.width - m - len, y: size.height - m)); corners.addLine(to: CGPoint(x: size.width - m, y: size.height - m)); corners.addLine(to: CGPoint(x: size.width - m, y: size.height - m - len))
+            context.stroke(corners, with: .color(SLMistPalette.strongHairline), lineWidth: 0.7)
         }
-        .clipShape(shape)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+}
 
-    private var centerHint: some View {
-        VStack(spacing: 6) {
-            Image(systemName: client.canPoint ? "hand.draw" : "macwindow")
-                .font(.system(size: 19, weight: .light))
-                .foregroundStyle(SLMistPalette.tertiaryInk.opacity(0.85))
-            Text(hintText)
-                .font(.caption)
-                .foregroundStyle(SLMistPalette.secondaryInk.opacity(0.82))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+/// High-frequency real shortcut strip seated between the trackpad deck and bottom composer.
+struct RemotePortraitQuickStrip: View {
+    @ObservedObject var client: RemoteClient
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chip(
+                    title: client.clipboardPayload.map { "贴电脑(\($0.charCount)字)" } ?? "取电脑剪贴板",
+                    symbol: client.clipboardPayload != nil ? "doc.on.clipboard.fill" : "arrow.down.doc",
+                    enabled: client.isViewReady
+                ) {
+                    if client.clipboardPayload != nil {
+                        client.pasteComputerClipboard(autoEnter: false)
+                    } else {
+                        client.pullClipboardFromComputer()
+                    }
+                }
+
+                chip(
+                    title: "贴手机剪贴板",
+                    symbol: "iphone.and.arrow.forward",
+                    enabled: client.isInputReady && !client.lockedManualOnly
+                ) {
+                    client.pastePhoneClipboard(autoEnter: false)
+                }
+
+                chip(
+                    title: "刷新窗口",
+                    symbol: "arrow.clockwise",
+                    enabled: client.isViewReady
+                ) {
+                    client.requestWindowList()
+                }
+
+                chip(
+                    title: "切换 SL 工作室",
+                    symbol: "sparkles",
+                    enabled: true
+                ) {
+                    client.connectTrustedHost(video: false)
+                }
+            }
+            .padding(.horizontal, 2)
         }
-        .allowsHitTesting(false)
     }
 
-    private var hintText: String {
-        if client.lockedSlot == "full_screen" {
-            return "在上方「切窗」选择窗口后，即可在此单手滑移光标"
+    private func chip(title: String, symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(enabled ? SLMistPalette.ink : SLMistPalette.tertiaryInk)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
+                .background {
+                    Capsule()
+                        .fill(SLMistPalette.ceramic)
+                        .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.65) }
+                        .shadow(color: SLMistPalette.shadowAmbient, radius: 4, y: 1.5)
+                }
+                .contentShape(Capsule())
         }
-        if !client.canPoint {
-            return "当前为只读模式"
-        }
-        return "单指滑移光标 · 轻点左键 · 长按右键 · 双指滚屏"
-    }
-
-    private var padFooterButtons: some View {
-        HStack(spacing: 10) {
-            Button {
-                padActive = true
-                client.sendPointer("click", at: cursor, wheel: 0)
-            } label: {
-                Text("左键")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(SLMistPalette.ink)
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .background(SLMistPalette.paperCard, in: Capsule())
-                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
-            }
-            Button {
-                padActive = true
-                client.sendPointer("right_click", at: cursor, wheel: 0)
-            } label: {
-                Text("右键")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(SLMistPalette.ink)
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .background(SLMistPalette.paperCard, in: Capsule())
-                    .overlay { Capsule().strokeBorder(SLMistPalette.warmHairline, lineWidth: 0.5) }
-            }
-        }
-        .buttonStyle(.plain)
+        .buttonStyle(SoftPress(fade: false))
+        .disabled(!enabled)
     }
 }
 

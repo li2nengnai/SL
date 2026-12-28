@@ -778,29 +778,54 @@ private struct SLStudioStageHostView: View {
         VStack(spacing: 0) {
             controls(landscape: false)
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 12) {
                     stage(landscape: false)
-                        .padding(.horizontal, 8)
-                    HStack(spacing: 12) {
-                        Text(statusHint)
-                            .font(.footnote)
-                            .foregroundStyle(SLMistPalette.secondaryInk)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 8)
-                        if client.studioStatus == nil {
-                            StudioDemoMenu(action: $demo)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(SLMistPalette.ink)
-                                .frame(minHeight: 36)
+                        .padding(.horizontal, 12)
+
+                    SLStudioAgentRosterBar(
+                        selected: selectedAgent,
+                        states: activeStates,
+                        statusLabel: { stateLabel(for: activeStates[$0] ?? .idle) }
+                    ) { picked in
+                        selectedAgent = picked
+                        statusHint = "已选中 \(picked.title)"
+                    }
+                    .padding(.horizontal, 12)
+
+                    SLCeramicCard(cornerRadius: 22) {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 10) {
+                                Text(statusHint)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(SLMistPalette.secondaryInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 8)
+                                if client.studioStatus == nil {
+                                    StudioDemoMenu(action: $demo)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(SLMistPalette.ink)
+                                        .padding(.horizontal, 10)
+                                        .frame(minHeight: 30)
+                                        .background(SLMistPalette.recessed, in: Capsule())
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+
+                            Rectangle()
+                                .fill(SLMistPalette.hairline)
+                                .frame(height: 0.5)
+                                .padding(.horizontal, 14)
+
+                            partnerList
+                                .padding(12)
                         }
                     }
-                    .padding(.horizontal, 20)
-                    partnerList
-                        .padding(.horizontal, 20)
+                    .padding(.horizontal, 12)
                 }
-                .padding(.top, 6)
-                .padding(.bottom, 20)
+                .padding(.top, 4)
+                .padding(.bottom, 22)
             }
             .scrollIndicators(.hidden)
         }
@@ -900,11 +925,9 @@ private struct SLStudioStageHostView: View {
     }
 
     private var partnerList: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(SLMistPalette.hairline).frame(height: 0.5)
+        VStack(spacing: 8) {
             ForEach(StudioAgentID.allCases) { agent in
                 partnerRow(agent)
-                Rectangle().fill(SLMistPalette.hairline).frame(height: 0.5)
             }
         }
     }
@@ -917,33 +940,42 @@ private struct SLStudioStageHostView: View {
             selectedAgent = agent
             statusHint = "已选中 \(agent.title)"
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Circle()
                     .fill(dotColor)
                     .frame(width: 7, height: 7)
                 Text(agent.title)
-                    .font(.subheadline.weight(active ? .semibold : .regular))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(SLMistPalette.ink)
                 Text(seatLabel(for: agent))
-                    .font(.caption)
-                    .foregroundStyle(SLMistPalette.tertiaryInk)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.white.opacity(0.8), in: Capsule())
                 Spacer(minLength: 8)
                 Text(stateLabel(for: state))
-                    .font(.caption)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(active ? SLMistPalette.ink : SLMistPalette.secondaryInk)
                 if active {
-                    Image(systemName: "checkmark")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(SLMistPalette.ink)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(SLMistPalette.charcoal)
                 }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 12)
             .frame(minHeight: 46)
-            .background(active ? SLMistPalette.ink.opacity(0.04) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(
+                active ? SLMistPalette.recessed : SLMistPalette.recessed.opacity(0.45),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(active ? SLMistPalette.strongHairline : SLMistPalette.hairline, lineWidth: active ? 0.9 : 0.5)
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SoftPress(fade: false))
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
