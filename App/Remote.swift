@@ -355,8 +355,8 @@ private struct StudioReplyCard: View {
         let technical: Bool = bubble.code || bubble.isTool
         let title: String = bubble.sent ? "我" : (bubble.isTool ? "工具输出" : agent)
         let icon: String = bubble.sent ? "person.fill" : (technical ? "terminal" : "bubble.left")
-        let textColor: Color = bubble.sent ? Color.white : SLMistPalette.ink
-        let metaColor: Color = bubble.sent ? Color.white.opacity(0.68) : SLMistPalette.secondaryInk
+        let textColor: Color = bubble.sent ? SLMistPalette.obsidianText : SLMistPalette.ink
+        let metaColor: Color = bubble.sent ? SLMistPalette.obsidianText.opacity(0.68) : SLMistPalette.secondaryInk
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon)
                 .font(.caption.weight(.medium))
@@ -374,7 +374,7 @@ private struct StudioReplyCard: View {
                     Label(expanded ? "收起" : (technical ? "展开输出" : "阅读全文"),
                           systemImage: expanded ? "chevron.up" : "chevron.down")
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(bubble.sent ? Color.white.opacity(0.86) : SLMistPalette.cyan)
+                        .foregroundStyle(bubble.sent ? SLMistPalette.obsidianText.opacity(0.86) : SLMistPalette.secondaryInk)
                         .frame(minHeight: 36)
                         .contentShape(Rectangle())
                 }
@@ -391,12 +391,11 @@ private struct StudioReplyCard: View {
     private var cardBackground: some View {
         if bubble.sent {
             cardShape
-                .fill(SLMistPalette.charcoal)
-                .shadow(color: SLMistPalette.charcoal.opacity(0.14), radius: 8, y: 3)
+                .fill(SLMistPalette.obsidian)
+                .shadow(color: SLMistPalette.obsidian.opacity(0.14), radius: 8, y: 3)
         } else {
             cardShape
-                .fill(SLMistPalette.recessed.opacity(0.70))
-                .overlay { cardShape.strokeBorder(SLMistPalette.hairline, lineWidth: 0.65) }
+                .fill(SLMistPalette.insetFill)
         }
     }
 }
@@ -2111,10 +2110,23 @@ final class RemoteClient: NSObject, ObservableObject {
         isInputReady && windowWaitStartedAt == nil && !lockedManualOnly && lockedSlot != "full_screen" && videoSize != .zero
     }
 
-    func sendPointer(_ action: String, at point: CGPoint, wheel: Int = 0) {
+    func sendPointer(_ action: String, at point: CGPoint, wheel: Int = 0, key: String = "") {
+        if lockedManualOnly {
+            showActionFeedback(Self.mapReason(action == "key" && key == "enter" ? "manual_only_no_enter" : "manual_only_blocked"))
+            return
+        }
         guard canPoint, let ver = inputVersion() else { return }
-        sendJSON(["type": "pointer_event", "action": action, "slot": lockedSlot,
-                  "ver": ver, "nx": point.x, "ny": point.y, "delta_y": wheel])
+        var payload: [String: Any] = [
+            "type": "pointer_event",
+            "action": action,
+            "slot": lockedSlot,
+            "ver": ver,
+            "nx": point.x,
+            "ny": point.y,
+            "delta_y": wheel
+        ]
+        if !key.isEmpty { payload["key"] = key }
+        sendJSON(payload)
     }
 
     func resumeInput() {
@@ -2901,6 +2913,8 @@ struct RemoteView: View {
     @State private var inspectedAgent: StudioAgentID?
     @State private var agentDraftInput = ""
     @AppStorage("slReviewAlerts") private var reviewAlerts = false
+    @AppStorage("sl.preferDirect") private var preferDirect = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var alertPermissionDenied = false
     @State private var showVideoDraft = false
     @State private var trackpad = false
@@ -3146,31 +3160,41 @@ struct RemoteView: View {
             return "上次连接 · \(fmt.string(from: Date(timeIntervalSince1970: ts)))"
         }()
 
-        let statusInfo: (text: String, tint: Color) = {
-            guard host != nil else { return ("未配对主机", SLMistPalette.secondaryInk) }
-            if let direct = client.directPreviewMs, direct > 0 {
-                return ("直连就绪 · \(direct) ms", SLMistPalette.online)
-            }
-            if let relay = client.relayPreviewMs, relay > 0 {
-                return ("ECS 中转就绪 · \(relay) ms", SLMistPalette.online)
+        let dotTint: Color = {
+            guard host != nil else { return SLMistPalette.tertiaryInk }
+            if (client.directPreviewMs ?? -1) > 0 || (client.relayPreviewMs ?? -1) > 0 {
+                return SLMistPalette.online
             }
             if client.isProbingHomeRoutes {
-                return ("正在探测双路径延迟", SLMistPalette.cyan)
+                return SLMistPalette.working
             }
-            return ("已配对 · 待唤醒", SLMistPalette.secondaryInk)
+            return SLMistPalette.tertiaryInk
+        }()
+
+        let editorialTag: String = {
+            guard host != nil else { return "Pair Workstation" }
+            if let direct = client.directPreviewMs, direct > 0 {
+                return "Paired Workstation · Direct Ready"
+            }
+            if let relay = client.relayPreviewMs, relay > 0 {
+                return "Paired Workstation · Relay Ready"
+            }
+            return "Paired Workstation"
         }()
 
         return VStack(spacing: 0) {
             connectionHeader("远程电脑", hostForNetworkButton: host)
             GeometryReader { room in
                 ScrollView {
-                    VStack(spacing: 14) {
-                        SLHostHeroCard(
+                    VStack(spacing: 18) {
+                        Spacer(minLength: 12)
+
+                        SLHostIdentityHeader(
                             paired: host != nil,
                             hostName: host?.host ?? "配对我的电脑",
+                            editorialTag: editorialTag,
                             subtitle: timeNote,
-                            statusBadgeText: statusInfo.text,
-                            statusTint: statusInfo.tint,
+                            statusDotTint: dotTint,
                             isProbing: client.isProbingHomeRoutes,
                             keyError: client.keychainError
                         )
@@ -3181,14 +3205,14 @@ struct RemoteView: View {
                             SLUnpairedStepsCard()
                         }
 
-                        Spacer(minLength: 14)
+                        Spacer(minLength: 20)
 
                         remoteHomeActions(host: host)
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 10)
+                    .padding(.top, 8)
                     .padding(.bottom, 22)
-                    .frame(maxWidth: 480, minHeight: room.size.height)
+                    .frame(maxWidth: 460, minHeight: room.size.height)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollIndicators(.hidden)
@@ -3199,7 +3223,7 @@ struct RemoteView: View {
     }
 
     private func remoteHomeActions(host: TrustedHostRecord?) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             SLRemoteAction(
                 title: host != nil ? "连接我的电脑" : "配对电脑",
                 symbol: host != nil ? "arrow.right" : "qrcode.viewfinder",
@@ -3210,43 +3234,30 @@ struct RemoteView: View {
 
             if host != nil && client.pendingSaveRecord == nil {
                 HStack(spacing: 10) {
-                    Button {
+                    SLSecondaryCapsuleButton(
+                        title: "查看远程屏幕",
+                        symbol: "macwindow",
+                        variant: .ceramicGrey,
+                        foreground: SLMistPalette.ink
+                    ) {
                         client.connectTrustedHost(video: true)
-                    } label: {
-                        Label("查看远程屏幕", systemImage: "macwindow")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(SLMistPalette.ink)
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .background {
-                                Capsule()
-                                    .fill(SLMistPalette.ceramic)
-                                    .overlay { Capsule().strokeBorder(SLMistPalette.strongHairline, lineWidth: 0.65) }
-                                    .shadow(color: SLMistPalette.shadowAmbient, radius: 5, y: 2)
-                            }
-                            .contentShape(Capsule())
                     }
-                    .buttonStyle(SoftPress(fade: false))
 
-                    Button { confirmForget = true } label: {
-                        Text("忘记电脑")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(SLMistPalette.danger)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: 46)
-                            .background {
-                                Capsule()
-                                    .fill(SLMistPalette.danger.opacity(0.08))
-                                    .overlay { Capsule().strokeBorder(SLMistPalette.danger.opacity(0.18), lineWidth: 0.65) }
-                            }
-                            .contentShape(Capsule())
+                    SLSecondaryCapsuleButton(
+                        title: "忘记电脑",
+                        symbol: nil,
+                        variant: .hairline,
+                        foreground: SLMistPalette.secondaryInk,
+                        fullWidth: false
+                    ) {
+                        confirmForget = true
                     }
-                    .buttonStyle(SoftPress(fade: false))
                 }
             }
         }
     }
 
-    /// Subpage 2: Luminous optical handshake visualizer & 3-stage probe pipeline (zero heavy black card).
+    /// Subpage 2: Single centered `SLMercuryCard` focal point + bottom hairline `取消连接` capsule.
     private func connectingView(host: String) -> some View {
         let rows: [SLProbeRow] = [
             SLProbeRow(
@@ -3271,20 +3282,26 @@ struct RemoteView: View {
         let cardTitle = client.wantsVideo ? "正在连接屏幕" : "正在连接电脑"
         let stageNote = client.diagnostic.stage == "—" ? client.activeRouteLabel : client.diagnostic.stage
         return VStack(spacing: 0) {
-            connectionHeader("建立安全通道")
+            connectionHeader("")
             GeometryReader { room in
                 ScrollView {
-                    VStack(spacing: 18) {
-                        Spacer(minLength: 10)
+                    VStack(spacing: 20) {
+                        Spacer(minLength: 24)
                         SLOpticalConnectingDeck(title: cardTitle, host: host, rows: rows, footer: stageNote)
-                        Spacer(minLength: 16)
-                        SLRemoteAction(title: "取消连接", symbol: "xmark", prominent: false) {
+                        Spacer(minLength: 24)
+                        SLSecondaryCapsuleButton(
+                            title: "取消连接",
+                            symbol: nil,
+                            variant: .hairline,
+                            foreground: SLMistPalette.ink,
+                            fullWidth: false
+                        ) {
                             client.cancelToDisconnected()
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.bottom, 22)
-                    .frame(maxWidth: 460, minHeight: room.size.height)
+                    .padding(.bottom, 26)
+                    .frame(maxWidth: 440, minHeight: room.size.height)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollIndicators(.hidden)
@@ -3295,7 +3312,7 @@ struct RemoteView: View {
         .slRemoteSky(.sundialGlow)
     }
 
-    /// Subpage 3: Structured session receipt + 2-column quick re-entry deck (eliminates blank ended screen).
+    /// Subpage 3: Centered frosted `SLCeramicPanel` + `SLCeramicInsetGroup` core summary + obsidian `重新连接` & ceramic-grey dual actions.
     private func endedSessionView(reason: String) -> some View {
         let canSaveRetry = client.pendingSaveRecord != nil
         let canReconnect = client.trustedHost != nil && !client.needsRepair
@@ -3307,22 +3324,16 @@ struct RemoteView: View {
             connectionHeader("会话已结束")
             GeometryReader { room in
                 ScrollView {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 16) {
+                        Spacer(minLength: 16)
+
                         SLSessionReceiptCard(
                             reason: displayReason,
                             summary: client.lastSessionSummary,
                             fallbackHost: client.trustedHost?.host
                         )
 
-                        if canReconnect && !canSaveRetry {
-                            SLQuickReentryDeck(
-                                preferredVideo: client.wantsVideo,
-                                onOpenStudio: { client.connectTrustedHost(video: false) },
-                                onOpenVideo: { client.connectTrustedHost(video: true) }
-                            )
-                        }
-
-                        Spacer(minLength: 14)
+                        Spacer(minLength: 20)
 
                         VStack(spacing: 10) {
                             SLRemoteAction(
@@ -3335,22 +3346,39 @@ struct RemoteView: View {
                                 else { client.beginPairScan() }
                             }
 
-                            Button {
-                                client.cancelToDisconnected()
-                            } label: {
-                                Text("返回远程主机主页")
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(SLMistPalette.secondaryInk)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .contentShape(Rectangle())
+                            if canReconnect && !canSaveRetry {
+                                HStack(spacing: 10) {
+                                    SLSecondaryCapsuleButton(
+                                        title: "直接查看屏幕",
+                                        symbol: "macwindow",
+                                        variant: .ceramicGrey
+                                    ) {
+                                        client.connectTrustedHost(video: true)
+                                    }
+
+                                    SLSecondaryCapsuleButton(
+                                        title: "SL 工作室",
+                                        symbol: "sparkles",
+                                        variant: .ceramicGrey
+                                    ) {
+                                        client.connectTrustedHost(video: false)
+                                    }
+                                }
+                            } else {
+                                SLSecondaryCapsuleButton(
+                                    title: "返回主机主页",
+                                    variant: .hairline,
+                                    foreground: SLMistPalette.secondaryInk
+                                ) {
+                                    client.cancelToDisconnected()
+                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.top, 10)
+                    .padding(.top, 8)
                     .padding(.bottom, 22)
-                    .frame(maxWidth: 480, minHeight: room.size.height)
+                    .frame(maxWidth: 460, minHeight: room.size.height)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollIndicators(.hidden)
@@ -3393,25 +3421,23 @@ struct RemoteView: View {
                         VStack(spacing: 10) {
                             SLRemoteAction(
                                 title: actionTitle,
-                                symbol: isPrimaryAction ? "arrow.right" : "xmark",
+                                symbol: isPrimaryAction ? "arrow.right" : nil,
                                 prominent: isPrimaryAction,
                                 action: action
                             )
                             if let secondaryTitle, let secondaryAction {
-                                Button(action: secondaryAction) {
-                                    Text(secondaryTitle)
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(SLMistPalette.secondaryInk)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
+                                SLSecondaryCapsuleButton(
+                                    title: secondaryTitle,
+                                    variant: .hairline,
+                                    foreground: SLMistPalette.secondaryInk,
+                                    action: secondaryAction
+                                )
                             }
                         }
                     }
                     .padding(.horizontal, 18)
                     .padding(.bottom, 22)
-                    .frame(maxWidth: 480, minHeight: room.size.height)
+                    .frame(maxWidth: 460, minHeight: room.size.height)
                     .frame(maxWidth: .infinity)
                 }
                 .scrollIndicators(.hidden)
@@ -3474,10 +3500,18 @@ struct RemoteView: View {
             relayHost: relayHost,
             directLatencyMs: client.directPreviewMs,
             relayLatencyMs: client.relayPreviewMs,
-            isProbing: client.isProbingHomeRoutes
-        ) {
-            openDualAddressEditor(for: host)
-        }
+            isProbing: client.isProbingHomeRoutes,
+            preferDirect: preferDirect,
+            onSelectRoute: { useDirect in
+                withAnimation(SLMistMotion.animation(reduceMotion: reduceMotion)) {
+                    preferDirect = useDirect
+                }
+                client.probeHomeRouteLatencies()
+            },
+            onReprobe: {
+                client.probeHomeRouteLatencies()
+            }
+        )
     }
 
     @ViewBuilder
@@ -3531,12 +3565,12 @@ struct RemoteView: View {
     }
 
     private func inputBar(darkSurface: Bool) -> some View {
-        let fieldFill: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.ceramic
-        let fieldBorder: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.strongHairline
+        let fieldFill: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.hairlineCapsuleFill
+        let fieldBorder: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.hairlineCapsuleStroke
         let iconTint: Color = darkSurface ? Color.white.opacity(0.9) : SLMistPalette.ink
         let promptTint: Color = darkSurface ? Color.white.opacity(0.48) : SLMistPalette.tertiaryInk
-        let sendSymbolFG: Color = darkSurface ? Color.black : Color.white
-        let sendSymbolBG: Color = darkSurface ? Color.cyan : SLMistPalette.charcoal
+        let sendSymbolFG: Color = darkSurface ? Color.black : SLMistPalette.obsidianText
+        let sendSymbolBG: Color = darkSurface ? Color.cyan : SLMistPalette.obsidian
         return HStack(alignment: .bottom, spacing: 8) {
             clipboardControl(darkSurface: darkSurface, iconTint: iconTint)
 
@@ -3655,8 +3689,8 @@ struct RemoteView: View {
 
     private func receiptBar(_ status: SLDispatch.Status, darkSurface: Bool = false) -> some View {
         let fg: Color = darkSurface ? Color.white : SLMistPalette.ink
-        let bg: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.surface
-        let border: Color = darkSurface ? Color.white.opacity(0.14) : SLMistPalette.pillBorder
+        let bg: Color = darkSurface ? Color.white.opacity(0.12) : SLMistPalette.ceramicGrey
+        let border: Color = darkSurface ? Color.white.opacity(0.14) : Color.clear
         return HStack(spacing: 10) {
             Text(status == .uncertain ? "请核对电脑输入，避免重复发送" : "\(client.slotDisplayName(client.lockedSlot)) · \(status.rawValue)")
                 .font(.caption)
@@ -3664,7 +3698,7 @@ struct RemoteView: View {
             if status == .uncertain || status == .rejected {
                 Button("已核对") { client.resolveDispatch(as: nil) }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(darkSurface ? Color.cyan : SLMistPalette.cyan)
+                    .foregroundStyle(darkSurface ? Color.cyan : SLMistPalette.ink)
                     .buttonStyle(.plain)
             } else if status != .sending && status != .done {
                 Menu("更新状态") {
@@ -3672,13 +3706,17 @@ struct RemoteView: View {
                     Button("确认已完成") { client.resolveDispatch(as: .done) }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(darkSurface ? Color.cyan : SLMistPalette.cyan)
+                .foregroundStyle(darkSurface ? Color.cyan : SLMistPalette.ink)
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 14).frame(minHeight: 32)
         .background(bg, in: Capsule())
-        .overlay { Capsule().strokeBorder(border, lineWidth: 0.6) }
+        .overlay {
+            if darkSurface {
+                Capsule().strokeBorder(border, lineWidth: 0.6)
+            }
+        }
     }
 
     private func dismissVideoDraft() {
@@ -3766,24 +3804,23 @@ struct RemoteView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    /// Porcelain-mist portrait remote workspace: slim header, two light selector pills,
-    /// floating rounded screen, frameless hairline toolbar, comfortable trackpad + keyboard area.
+    /// Subpage 4: Alabaster & Frosted Ceramic portrait remote workspace.
+    /// Slim top bar with 38pt hairline back button + monospaced ceramic-grey `FPS · ms` capsule,
+    /// floating rounded screen, frosted inset toolbar with obsidian active state, and recessed warm-paper trackpad + shortcut strip.
     private func portraitVideoView(host: String) -> some View {
         GeometryReader { geo in
             let maxVideoHeight: CGFloat = keyboardVisible
-                ? min(geo.size.height * 0.42, 240)
-                : min(geo.size.height * 0.40, 310)
+                ? min(geo.size.height * 0.42, 240.0)
+                : min(geo.size.height * 0.40, 310.0)
             let ratio: CGFloat = client.videoSize.width > 0 && client.videoSize.height > 0
                 ? client.videoSize.width / client.videoSize.height
                 : 16.0 / 9.0
-            let frameWidth: CGFloat = max(0, geo.size.width - 28)
-            let videoHeight: CGFloat = min(maxVideoHeight, max(168, frameWidth / max(0.6, ratio)))
+            let frameWidth: CGFloat = max(0.0, geo.size.width - 28.0)
+            let videoHeight: CGFloat = min(maxVideoHeight, max(168.0, frameWidth / max(0.6, ratio)))
 
             VStack(spacing: 0) {
                 portraitVideoTopBar
-                portraitVideoSelectorRow(host: host)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 6)
+                    .padding(.bottom, 8)
 
                 portraitScreenCard(height: videoHeight)
                     .padding(.horizontal, 14)
@@ -3805,12 +3842,8 @@ struct RemoteView: View {
                     RemoteTrackpadPad(client: client, cursor: $videoCursor, padActive: $padActive)
                         .padding(.horizontal, 14)
                         .padding(.top, 10)
+                        .padding(.bottom, 10)
                         .frame(maxHeight: .infinity)
-
-                    RemotePortraitQuickStrip(client: client)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 9)
-                        .padding(.bottom, 8)
                 } else {
                     Spacer(minLength: 8)
                 }
@@ -3825,114 +3858,61 @@ struct RemoteView: View {
     }
 
     private var portraitVideoTopBar: some View {
-        HStack(spacing: 8) {
+        let telemetryText: String = {
+            var parts: [String] = []
+            if client.videoFPS > 0 && !client.isSelectingWindow {
+                parts.append("\(client.videoFPS) FPS")
+            }
+            if let rtt = client.rttMs {
+                parts.append("\(rtt) ms")
+            }
+            if parts.isEmpty {
+                return client.isViewReady ? client.slotDisplayName(client.lockedSlot) : "同步中"
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        return HStack(spacing: 10) {
             SLChromeIconButton(symbol: "chevron.left", label: "返回") {
                 requestOrientation(landscape: false)
                 client.cancelToDisconnected()
             }
 
-            Text("远程屏幕")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(SLMistPalette.ink)
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("远程屏幕")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(SLMistPalette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                if client.lockedSlot != "full_screen" {
+                    Text(client.slotDisplayName(client.lockedSlot))
+                        .font(.caption2)
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
 
             Spacer(minLength: 0)
 
             HStack(spacing: 6) {
                 Circle()
                     .fill(client.isViewReady ? SLMistPalette.online : SLMistPalette.working)
-                    .frame(width: 6.5, height: 6.5)
-                if client.videoFPS > 0 && !client.isSelectingWindow {
-                    Text("\(client.videoFPS) FPS")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(SLMistPalette.ink)
-                }
-                if let rtt = client.rttMs {
-                    Text("\(rtt) ms")
-                        .font(.caption2.weight(.medium).monospacedDigit())
-                        .foregroundStyle(rtt > 150 ? SLMistPalette.working : SLMistPalette.secondaryInk)
-                }
-                Image(systemName: client.activeRouteLabel == "直连" ? "bolt.fill" : "globe")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(client.activeRouteLabel == "直连" ? SLMistPalette.online : SLMistPalette.cyan)
+                    .frame(width: 6, height: 6)
+                Text(telemetryText)
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(SLMistPalette.ink)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 11)
-            .frame(minHeight: 30)
-            .background {
-                Capsule()
-                    .fill(SLMistPalette.ceramic)
-                    .overlay { Capsule().strokeBorder(SLMistPalette.strongHairline, lineWidth: 0.65) }
-                    .shadow(color: SLMistPalette.shadowAmbient, radius: 5, y: 2)
-            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 32)
+            .background(SLMistPalette.ceramicGrey, in: Capsule())
             .accessibilityIdentifier("remote-video-status")
         }
         .padding(.horizontal, 12)
-        .padding(.top, 2)
-    }
-
-    private func portraitVideoSelectorRow(host: String) -> some View {
-        HStack(spacing: 10) {
-            Menu {
-                Button("全屏", systemImage: "desktopcomputer") { client.selectSlot("full_screen") }
-                ForEach(client.slots.filter { !$0.manualOnly }) { slot in
-                    Button(slot.inTray ? "\(slot.name) · 后台运行" : slot.name,
-                           systemImage: slot.slot == client.lockedSlot ? "checkmark" : "macwindow") {
-                        client.selectSlot(slot.slot)
-                    }
-                    .disabled(!slot.online)
-                }
-                Button("刷新窗口", systemImage: "arrow.clockwise") { client.requestWindowList() }
-            } label: {
-                SLMistPill {
-                    HStack(spacing: 6) {
-                        Image(systemName: client.lockedSlot == "full_screen" ? "desktopcomputer" : "macwindow")
-                            .font(.caption)
-                            .foregroundStyle(SLMistPalette.secondaryInk)
-                        Text(client.slotDisplayName(client.lockedSlot))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(SLMistPalette.tertiaryInk)
-                    }
-                }
-            }
-            .disabled(!client.isViewReady)
-            .accessibilityIdentifier("remote-window-menu")
-
-            Spacer(minLength: 0)
-
-            Menu {
-                Button("切换到 SL 工作室", systemImage: "sparkles") {
-                    client.connectTrustedHost(video: false)
-                }
-                Button(client.smoothVideo ? "切换清晰画质" : "切换流畅画质",
-                       systemImage: client.smoothVideo ? "sparkles" : "hare") {
-                    client.toggleVideoQuality()
-                }
-                Button("断开连接", systemImage: "xmark.circle", role: .destructive) {
-                    client.disconnect()
-                }
-            } label: {
-                SLMistPill {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(client.isViewReady ? SLMistPalette.online : SLMistPalette.working)
-                            .frame(width: 6, height: 6)
-                        Text(host)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(SLMistPalette.tertiaryInk)
-                    }
-                }
-            }
-        }
+        .padding(.top, 4)
     }
 
     private func portraitScreenCard(height: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         return RemoteVideoCanvas(client: client,
                                  trackpad: trackpad && client.canPoint,
                                  cursor: $videoCursor,
@@ -3946,27 +3926,20 @@ struct RemoteView: View {
         .foregroundStyle(.white)
         .tint(.white)
         .environment(\.colorScheme, .dark)
-        .background(SLMistPalette.charcoal)
+        .background(SLMistPalette.obsidian)
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.35), SLMistPalette.strongHairline],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: 0.85
-            )
+            shape.strokeBorder(SLMistPalette.panelOuterStroke, lineWidth: 1)
         }
-        .shadow(color: SLMistPalette.charcoal.opacity(0.16), radius: 18, y: 8)
+        .shadow(color: SLMistPalette.panelAmbientShadow, radius: 18, x: 0, y: 12)
         .overlay(alignment: .top) {
             if let message = client.actionFeedback {
                 Text(message)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(SLMistPalette.obsidianText)
                     .lineLimit(2)
                     .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(SLMistPalette.charcoal.opacity(0.88), in: Capsule())
+                    .background(SLMistPalette.obsidian.opacity(0.90), in: Capsule())
                     .padding(8)
                     .allowsHitTesting(false)
             }
@@ -4339,13 +4312,13 @@ struct RemoteView: View {
             : (status.alive ? SLMistPalette.online : SLMistPalette.tertiaryInk)
         let metaText = client.isStudioDemoMode ? "离线演示 · \(status.ticket)" : "\(host) · \(status.ticket)"
         return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("SL 工作室")
-                        .font(.headline.weight(.bold))
+                        .font(.headline.weight(.semibold))
                         .foregroundStyle(SLMistPalette.ink)
                         .accessibilityAddTraits(.isHeader)
-                    Circle().fill(onlineColor).frame(width: 6.5, height: 6.5)
+                    Circle().fill(onlineColor).frame(width: 6, height: 6)
                 }
                 Text(metaText)
                     .font(.caption2.weight(.medium).monospacedDigit())
@@ -4357,38 +4330,29 @@ struct RemoteView: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 0) {
-                Button {
+            HStack(spacing: 6) {
+                SLChromeIconButton(symbol: "rectangle.landscape.rotate", label: "切换横屏") {
                     requestOrientation(landscape: true)
-                } label: {
-                    Image(systemName: "rectangle.landscape.rotate")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(SLMistPalette.ink)
-                        .frame(width: 38, height: 38)
                 }
-                .accessibilityLabel("切换横屏")
                 .accessibilityIdentifier("studio-orientation-toggle")
 
-                Rectangle().fill(SLMistPalette.hairline).frame(width: 0.5, height: 16)
-
                 studioOverflowMenu
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(SLMistPalette.ink)
+                    .frame(width: 38, height: 38)
+                    .overlay { Circle().strokeBorder(SLMistPalette.iconRingStroke, lineWidth: 1) }
 
-                Rectangle().fill(SLMistPalette.hairline).frame(width: 0.5, height: 16)
-
-                Button("结束") { client.disconnect() }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(SLMistPalette.danger)
-                    .lineLimit(1)
-                    .padding(.horizontal, 11)
-                    .frame(minHeight: 38)
-            }
-            .buttonStyle(.plain)
-            .background {
-                Capsule()
-                    .fill(SLMistPalette.ceramic)
-                    .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.65) }
-                    .shadow(color: SLMistPalette.shadowAmbient, radius: 5, y: 2)
+                Button {
+                    client.disconnect()
+                } label: {
+                    Text("结束")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(SLMistPalette.danger)
+                        .padding(.horizontal, 13)
+                        .frame(minHeight: 38)
+                        .background(SLMistPalette.ceramicGrey, in: Capsule())
+                }
+                .buttonStyle(SLObsidianPressStyle())
             }
         }
         .padding(.top, 2)
@@ -4430,16 +4394,13 @@ struct RemoteView: View {
                 showLog = false
             }
 
-            SLCeramicCard(cornerRadius: 22) {
+            SLCeramicPanel(cornerRadius: 28) {
                 VStack(spacing: 0) {
                     studioToolbar(client.studioAgent)
-                    Rectangle()
-                        .fill(SLMistPalette.hairline)
-                        .frame(height: 0.5)
-                        .padding(.horizontal, 14)
+                    SLCeramicInsetDivider(horizontalInset: 16)
                     studioFeed
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 10)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -4454,18 +4415,20 @@ struct RemoteView: View {
     }
 
     private func studioToolbar(_ agent: StudioAgentID) -> some View {
-        HStack(spacing: 8) {
+        let primarySegTitle = agent == .muse ? "团队" : "对话"
+        let secondarySegTitle = agent == .muse ? "派单" : "日志"
+        return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(agent.title)
-                        .font(.subheadline.weight(.bold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(SLMistPalette.ink)
                     Text(seatName(for: agent))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(SLMistPalette.secondaryInk)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(SLMistPalette.recessed, in: Capsule())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(SLMistPalette.ceramicGrey, in: Capsule())
                 }
                 Text(partnerDutyLabel(for: agent))
                     .font(.caption2)
@@ -4475,41 +4438,36 @@ struct RemoteView: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 0) {
+            HStack(spacing: 6) {
                 Button { openAgentCard(agent) } label: {
                     Image(systemName: "person.text.rectangle")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(SLMistPalette.secondaryInk)
-                        .frame(width: 36, height: 34)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(SLMistPalette.ink)
+                        .frame(width: 32, height: 30)
+                        .background(SLMistPalette.ceramicGrey, in: Capsule())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("伙伴详情")
                 .accessibilityIdentifier("studio-partner-card")
 
                 if agent != .muse {
-                    Rectangle().fill(SLMistPalette.hairline).frame(width: 0.5, height: 15)
                     windowVideoButton(agent)
                         .labelStyle(.iconOnly)
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(SLMistPalette.ink)
-                        .frame(width: 36, height: 34)
+                        .frame(width: 32, height: 30)
+                        .background(SLMistPalette.ceramicGrey, in: Capsule())
                 }
 
-                Rectangle().fill(SLMistPalette.hairline).frame(width: 0.5, height: 15)
-
-                Button { showLog.toggle() } label: {
-                    Image(systemName: showLog ? "bubble.left" : "text.alignleft")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(showLog ? SLMistPalette.cyan : SLMistPalette.ink)
-                        .frame(width: 36, height: 34)
-                }
-                .accessibilityLabel(showLog ? "切换对话视图" : "切换原始日志")
+                SLCeramicSegmentedControl(
+                    options: [(false, primarySegTitle), (true, secondarySegTitle)],
+                    selection: $showLog
+                )
                 .accessibilityIdentifier("studio-toggle-log")
             }
-            .padding(.horizontal, 2)
-            .background(SLMistPalette.recessed.opacity(0.85), in: Capsule())
         }
-        .buttonStyle(.plain)
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .lineLimit(1).minimumScaleFactor(0.8)
     }
 
@@ -4560,65 +4518,61 @@ struct RemoteView: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(studioSlots) { slot in
-                        Button {
-                            selectStudioAgent(StudioAgentID(rawValue: slot.slot) ?? .muse)
-                            showBoard = false
-                            showLog = false
-                        } label: {
-                            memberTile(slot)
+                SLCeramicInsetGroup(cornerRadius: 20) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(studioSlots.enumerated()), id: \.element.id) { idx, slot in
+                            Button {
+                                selectStudioAgent(StudioAgentID(rawValue: slot.slot) ?? .muse)
+                                showBoard = false
+                                showLog = false
+                            } label: {
+                                memberInsetRow(slot)
+                            }
+                            .buttonStyle(.plain)
+                            if idx < studioSlots.count - 1 {
+                                SLCeramicInsetDivider()
+                            }
                         }
-                        .buttonStyle(SoftPress(fade: false))
                     }
                 }
-                .padding(.top, 2)
             }
         }
     }
 
-    private func memberTile(_ slot: RemoteAgentSlot) -> some View {
+    private func memberInsetRow(_ slot: RemoteAgentSlot) -> some View {
         let color: Color = slot.online
             ? (slot.activeOutput ? SLMistPalette.working : SLMistPalette.online)
-            : SLMistPalette.tertiaryInk.opacity(0.5)
+            : SLMistPalette.tertiaryInk.opacity(0.45)
         let seat: String = StudioAgentID(rawValue: slot.slot).map { seatName(for: $0) } ?? ""
         let statusText: String = client.dispatchStatus[slot.slot]?.rawValue ?? slot.onlineStatus
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Circle().fill(color).frame(width: 6.5, height: 6.5)
-                Text(slot.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SLMistPalette.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(SLMistPalette.tertiaryInk)
-            }
-            HStack(spacing: 4) {
-                if !seat.isEmpty {
-                    Text(seat)
-                        .font(.caption2)
-                        .foregroundStyle(SLMistPalette.tertiaryInk)
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(SLMistPalette.tertiaryInk)
-                }
-                Text(statusText)
+        return HStack(spacing: 10) {
+            Circle()
+                .fill(color)
+                .frame(width: 6.5, height: 6.5)
+            Text(slot.name)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(SLMistPalette.ink)
+                .lineLimit(1)
+            if !seat.isEmpty {
+                Text(seat)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(SLMistPalette.secondaryInk)
-                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(SLMistPalette.ceramicGrey, in: Capsule())
             }
+            Spacer(minLength: 6)
+            Text(statusText)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(SLMistPalette.secondaryInk)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(SLMistPalette.tertiaryInk)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SLMistPalette.recessed.opacity(0.70), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(SLMistPalette.hairline, lineWidth: 0.6)
-        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     private func memberLabel(_ slot: RemoteAgentSlot) -> some View {
@@ -4702,25 +4656,40 @@ struct RemoteView: View {
 
     @ViewBuilder
     private var dispatchFeed: some View {
-        Text(showLog ? "派单记录" : "团队伙伴")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(SLMistPalette.tertiaryInk)
-            .padding(.horizontal, 12)
-            .padding(.top, 2)
         if showLog {
-            ForEach(StudioAgentID.allCases.filter { $0 != .muse }) { member in
-                ForEach((client.history[member] ?? []).filter { !$0.sent }) { line in
-                    Text(verbatim: "\(member.title) · \(line.text)")
-                        .font(.footnote)
-                        .foregroundStyle(SLMistPalette.ink)
-                        .padding(.horizontal, 12)
+            let entries: [(String, StudioLine)] = StudioAgentID.allCases
+                .filter { $0 != .muse }
+                .flatMap { member in
+                    (client.history[member] ?? []).filter { !$0.sent }.map { (member.title, $0) }
                 }
-            }
-            if client.history.isEmpty {
-                Text("暂无派单记录")
-                    .font(.footnote)
-                    .foregroundStyle(SLMistPalette.tertiaryInk)
-                    .padding(.horizontal, 12)
+            SLCeramicInsetGroup(cornerRadius: 20) {
+                if entries.isEmpty {
+                    Text("暂无派单记录")
+                        .font(.footnote)
+                        .foregroundStyle(SLMistPalette.tertiaryInk)
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(entries.indices, id: \.self) { idx in
+                            let item = entries[idx]
+                            HStack(spacing: 8) {
+                                Text(item.0)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(SLMistPalette.ink)
+                                Text(verbatim: item.1.text)
+                                    .font(.footnote)
+                                    .foregroundStyle(SLMistPalette.secondaryInk)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            if idx < entries.count - 1 {
+                                SLCeramicInsetDivider()
+                            }
+                        }
+                    }
+                }
             }
         } else {
             boardRows(inSheet: false)
@@ -4790,12 +4759,7 @@ struct RemoteView: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 44)
-        .background {
-            Capsule()
-                .fill(SLMistPalette.ceramic)
-                .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.65) }
-                .shadow(color: SLMistPalette.shadowAmbient, radius: 4, y: 1.5)
-        }
+        .background(SLMistPalette.ceramicGrey, in: Capsule())
     }
 }
 

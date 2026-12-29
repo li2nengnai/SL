@@ -777,12 +777,18 @@ private struct EditingPinCard: View {
 }
 
 private struct SLStudioStageHostView: View {
+    private enum OfflineTab: Hashable {
+        case team
+        case focus
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var demo: StudioDemoAction?
     @ObservedObject var client: RemoteClient
     let onConnectRemote: (StudioAgentID) -> Void
 
     @State private var selectedAgent: StudioAgentID = .muse
+    @State private var offlineTab: OfflineTab = .team
     @State private var statusHint = "轻点小动物、电脑、白板或咖啡机互动"
 
     private var activeStates: [StudioAgentID: StudioAgentWorkState] {
@@ -822,34 +828,35 @@ private struct SLStudioStageHostView: View {
                     }
                     .padding(.horizontal, 12)
 
-                    SLCeramicCard(cornerRadius: 22) {
-                        VStack(spacing: 0) {
-                            HStack(spacing: 10) {
+                    SLCeramicPanel(cornerRadius: 28, padding: 14) {
+                        VStack(spacing: 12) {
+                            HStack(spacing: 8) {
                                 Text(statusHint)
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(SLMistPalette.secondaryInk)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                Spacer(minLength: 8)
+                                Spacer(minLength: 6)
                                 if client.studioStatus == nil {
                                     StudioDemoMenu(action: $demo)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.caption.weight(.medium))
                                         .foregroundStyle(SLMistPalette.ink)
                                         .padding(.horizontal, 10)
-                                        .frame(minHeight: 30)
-                                        .background(SLMistPalette.recessed, in: Capsule())
+                                        .frame(minHeight: 28)
+                                        .background(SLMistPalette.ceramicGrey, in: Capsule())
                                 }
+                                SLCeramicSegmentedControl(
+                                    options: [(.team, "团队"), (.focus, "工位")],
+                                    selection: $offlineTab
+                                )
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 11)
+                            .padding(.horizontal, 2)
 
-                            Rectangle()
-                                .fill(SLMistPalette.hairline)
-                                .frame(height: 0.5)
-                                .padding(.horizontal, 14)
-
-                            partnerList
-                                .padding(12)
+                            if offlineTab == .team {
+                                partnerInsetList
+                            } else {
+                                selectedPartnerFocusCard
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
@@ -872,38 +879,33 @@ private struct SLStudioStageHostView: View {
 
     private func controls(landscape: Bool) -> some View {
         HStack(spacing: 8) {
-            Button {
+            SLChromeIconButton(symbol: "chevron.left", label: "返回") {
                 SLOrientationLocker.setLandscapeAllowed(false)
                 dismiss()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(SLMistPalette.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回")
 
-            Text("SL 工作室")
-                .font(.headline)
-                .foregroundStyle(SLMistPalette.ink)
-                .lineLimit(1).minimumScaleFactor(0.75)
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("SL 工作室")
+                    .font(.headline)
+                    .foregroundStyle(SLMistPalette.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .accessibilityAddTraits(.isHeader)
+                if !landscape {
+                    Text("Studio Stage")
+                        .font(.system(.caption2, design: .serif).italic())
+                        .foregroundStyle(SLMistPalette.tertiaryInk)
+                }
+            }
 
             Spacer(minLength: 0)
 
-            Button {
+            SLChromeIconButton(
+                symbol: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
+                label: landscape ? "切换竖屏" : "切换横屏"
+            ) {
                 SLOrientationLocker.request(landscape: !landscape) { statusHint = $0 }
-            } label: {
-                Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                    .font(.body.weight(.regular))
-                    .foregroundStyle(SLMistPalette.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(landscape ? "切换竖屏" : "切换横屏")
             .accessibilityIdentifier("studio-orientation-toggle")
 
             Button { onConnectRemote(selectedAgent) } label: {
@@ -913,7 +915,7 @@ private struct SLStudioStageHostView: View {
                         .minimumScaleFactor(0.85)
                 }
             }
-            .buttonStyle(SoftPress(fade: false))
+            .buttonStyle(SLObsidianPressStyle())
             .accessibilityIdentifier("studio-connect-remote")
         }
         .padding(.horizontal, 12)
@@ -921,9 +923,9 @@ private struct SLStudioStageHostView: View {
         .background {
             if landscape {
                 Capsule()
-                    .fill(SLMistPalette.elevated)
-                    .overlay { Capsule().strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.5) }
-                    .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
+                    .fill(SLMistPalette.panelSolid)
+                    .overlay { Capsule().strokeBorder(SLMistPalette.panelOuterStroke, lineWidth: 1) }
+                    .shadow(color: SLMistPalette.panelAmbientShadow, radius: 14, y: 6)
                     .padding(.horizontal, 12)
             }
         }
@@ -954,10 +956,55 @@ private struct SLStudioStageHostView: View {
         }
     }
 
-    private var partnerList: some View {
-        VStack(spacing: 8) {
-            ForEach(StudioAgentID.allCases) { agent in
-                partnerRow(agent)
+    private var partnerInsetList: some View {
+        let agents = StudioAgentID.allCases
+        return SLCeramicInsetGroup(cornerRadius: 20) {
+            VStack(spacing: 0) {
+                ForEach(agents.indices, id: \.self) { idx in
+                    partnerRow(agents[idx])
+                    if idx < agents.count - 1 {
+                        SLCeramicInsetDivider()
+                    }
+                }
+            }
+        }
+    }
+
+    private var selectedPartnerFocusCard: some View {
+        let state = activeStates[selectedAgent] ?? .idle
+        return SLCeramicInsetGroup(cornerRadius: 20, padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(dotColor(for: state))
+                        .frame(width: 7, height: 7)
+                    Text(selectedAgent.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(SLMistPalette.ink)
+                    Text(seatLabel(for: selectedAgent))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(SLMistPalette.ceramicGrey, in: Capsule())
+                    Spacer(minLength: 6)
+                    Text(stateLabel(for: state))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                }
+
+                Text("当前为本机手绘舞台预览。连接电脑后可实时同步 \(selectedAgent.title) 终端对话与白板派单状态。")
+                    .font(.caption)
+                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .lineSpacing(3)
+
+                SLSecondaryCapsuleButton(
+                    title: "连接 \(selectedAgent.title) 在线窗口",
+                    symbol: "arrow.up.right",
+                    variant: .hairline
+                ) {
+                    onConnectRemote(selectedAgent)
+                }
             }
         }
     }
@@ -965,47 +1012,40 @@ private struct SLStudioStageHostView: View {
     private func partnerRow(_ agent: StudioAgentID) -> some View {
         let active: Bool = selectedAgent == agent
         let state: StudioAgentWorkState = activeStates[agent] ?? .idle
-        let dotColor: Color = dotColor(for: state)
         return Button {
             selectedAgent = agent
             statusHint = "已选中 \(agent.title)"
         } label: {
             HStack(spacing: 10) {
                 Circle()
-                    .fill(dotColor)
-                    .frame(width: 7, height: 7)
+                    .fill(dotColor(for: state))
+                    .frame(width: 6.5, height: 6.5)
                 Text(agent.title)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.subheadline.weight(active ? .semibold : .medium))
                     .foregroundStyle(SLMistPalette.ink)
                 Text(seatLabel(for: agent))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(SLMistPalette.secondaryInk)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.8), in: Capsule())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(SLMistPalette.ceramicGrey, in: Capsule())
                 Spacer(minLength: 8)
                 Text(stateLabel(for: state))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(active ? SLMistPalette.ink : SLMistPalette.secondaryInk)
-                if active {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(SLMistPalette.charcoal)
-                }
+                    .foregroundStyle(active ? SLMistPalette.obsidianText : SLMistPalette.secondaryInk)
+                    .padding(.horizontal, active ? 10 : 0)
+                    .padding(.vertical, active ? 4 : 0)
+                    .background {
+                        if active {
+                            Capsule().fill(SLMistPalette.obsidian)
+                        }
+                    }
             }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 46)
-            .background(
-                active ? SLMistPalette.recessed : SLMistPalette.recessed.opacity(0.45),
-                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(active ? SLMistPalette.strongHairline : SLMistPalette.hairline, lineWidth: active ? 0.9 : 0.5)
-            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
             .contentShape(Rectangle())
         }
-        .buttonStyle(SoftPress(fade: false))
+        .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -1021,24 +1061,23 @@ private struct SLStudioStageHostView: View {
                     HStack(spacing: 5) {
                         Circle().fill(dotColor(for: state)).frame(width: 6, height: 6)
                         Text(agent.title)
-                            .font(.caption.weight(active ? .semibold : .regular))
-                            .foregroundStyle(active ? SLMistPalette.ink : SLMistPalette.secondaryInk)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .foregroundStyle(active ? SLMistPalette.obsidianText : SLMistPalette.secondaryInk)
                     }
                     .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
-                    .background(active ? SLMistPalette.ink.opacity(0.08) : Color.clear, in: Capsule())
+                    .frame(minHeight: 36)
+                    .background(active ? SLMistPalette.obsidian : Color.clear, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(4)
         .background {
             Capsule()
-                .fill(SLMistPalette.elevated)
-                .overlay { Capsule().strokeBorder(SLMistPalette.pillBorder, lineWidth: 0.5) }
-                .shadow(color: Color.black.opacity(0.08), radius: 10, y: 4)
+                .fill(SLMistPalette.panelSolid)
+                .overlay { Capsule().strokeBorder(SLMistPalette.panelOuterStroke, lineWidth: 1) }
+                .shadow(color: SLMistPalette.panelAmbientShadow, radius: 14, y: 6)
         }
     }
 
@@ -1055,10 +1094,10 @@ private struct SLStudioStageHostView: View {
     private func dotColor(for state: StudioAgentWorkState) -> Color {
         switch state {
         case .thinking, .streaming: SLMistPalette.working
-        case .waiting: SLMistPalette.cyan
+        case .waiting: SLMistPalette.ink
         case .completed: SLMistPalette.online
         case .overworked: SLMistPalette.danger
-        case .idle, .resting: SLMistPalette.tertiaryInk.opacity(0.45)
+        case .idle, .resting: SLMistPalette.tertiaryInk.opacity(0.55)
         }
     }
 

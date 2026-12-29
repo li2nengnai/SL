@@ -1,71 +1,113 @@
 import SwiftUI
 
-// MARK: - 1. Optical Alabaster & Instrument Graphite Design System
+// MARK: - 1. Alabaster & Frosted Ceramic Material Tokens
 
-/// Crisp iOS 26 gallery-grade palette shared across Remote, Connection, Ended, Screen, and Studio subpages.
-/// Clean neutral-cool alabaster surfaces, luminous ceramic layers, and surgical telemetry accents — zero muddy yellow tints.
+/// Unified "Alabaster & Frosted Ceramic" palette for SkyLine's 5 subpages.
+/// Warm porcelain paper `#F7F6F2`, two-tier frosted ceramic surfaces, obsidian ink `#181817`, and liquid mercury accents.
 enum SLMistPalette {
-    static let canvas = Color(red: 0.957, green: 0.961, blue: 0.971)
-    static let canvasDeep = Color(red: 0.922, green: 0.931, blue: 0.949)
-    static let surface = Color.white.opacity(0.86)
-    static let elevated = Color.white
-    static let ceramic = Color.white.opacity(0.94)
-    static let recessed = Color(red: 0.929, green: 0.936, blue: 0.949)
+    // Canvas & 12pt micro-grid
+    static let canvas = Color(red: 247.0 / 255.0, green: 246.0 / 255.0, blue: 242.0 / 255.0)       // #F7F6F2
+    static let gridLine = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0).opacity(0.035)
+    static let darkCanvas = Color(red: 17.0 / 255.0, green: 17.0 / 255.0, blue: 16.0 / 255.0)      // #111110
+    static let darkGridLine = Color.white.opacity(0.04)
 
-    static let ink = Color(red: 0.067, green: 0.078, blue: 0.098)
-    static let secondaryInk = Color(red: 0.345, green: 0.376, blue: 0.427)
-    static let tertiaryInk = Color(red: 0.525, green: 0.557, blue: 0.608)
+    // Two-tier frosted ceramic layers
+    static let panelFill = Color(red: 242.0 / 255.0, green: 242.0 / 255.0, blue: 239.0 / 255.0).opacity(0.80)
+    static let panelSolid = Color(red: 242.0 / 255.0, green: 242.0 / 255.0, blue: 239.0 / 255.0)
+    static let panelOuterStroke = Color.white.opacity(0.88)
+    static let panelAmbientShadow = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0).opacity(0.12)
 
-    static let hairline = Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.085)
-    static let strongHairline = Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.135)
-    static let warmHairline = Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.11)
-    static let pillBorder = Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.11)
+    static let insetFill = Color(red: 224.0 / 255.0, green: 224.0 / 255.0, blue: 222.0 / 255.0).opacity(0.62)
+    static let insetDivider = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0).opacity(0.085)
+    static let trackpadFill = Color(red: 224.0 / 255.0, green: 224.0 / 255.0, blue: 222.0 / 255.0).opacity(0.52)
 
-    static let charcoal = Color(red: 0.078, green: 0.090, blue: 0.114)
-    static let charcoalRaised = Color(red: 0.125, green: 0.141, blue: 0.173)
-    static let charcoalBorder = Color.white.opacity(0.13)
+    // Controls & capsules
+    static let obsidian = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0)        // #181817
+    static let obsidianText = Color(red: 247.0 / 255.0, green: 246.0 / 255.0, blue: 242.0 / 255.0) // #F7F6F2
+    static let hairlineCapsuleFill = Color(red: 247.0 / 255.0, green: 246.0 / 255.0, blue: 242.0 / 255.0).opacity(0.72)
+    static let hairlineCapsuleStroke = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0).opacity(0.20)
+    static let ceramicGrey = Color(red: 234.0 / 255.0, green: 234.0 / 255.0, blue: 229.0 / 255.0)  // #EAEAE5
+    static let iconRingStroke = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0).opacity(0.42)
 
-    static let online = Color(red: 0.063, green: 0.635, blue: 0.396)
-    static let working = Color(red: 0.851, green: 0.510, blue: 0.094)
-    static let danger = Color(red: 0.839, green: 0.231, blue: 0.220)
-    static let cyan = Color(red: 0.118, green: 0.431, blue: 0.910)
+    // Typography inks
+    static let ink = Color(red: 26.0 / 255.0, green: 26.0 / 255.0, blue: 25.0 / 255.0)             // #1A1A19
+    static let secondaryInk = Color(red: 104.0 / 255.0, green: 104.0 / 255.0, blue: 102.0 / 255.0) // #686866
+    static let tertiaryInk = Color(red: 147.0 / 255.0, green: 147.0 / 255.0, blue: 145.0 / 255.0)  // #939391
 
-    static let shadowKey = Color(red: 0.06, green: 0.08, blue: 0.14).opacity(0.065)
-    static let shadowAmbient = Color(red: 0.06, green: 0.08, blue: 0.14).opacity(0.032)
+    // Liquid black-silver focal card
+    static let mercuryBase = Color(red: 15.0 / 255.0, green: 15.0 / 255.0, blue: 16.0 / 255.0)     // #0F0F10
+    static let mercuryTopRim = Color.white.opacity(0.24)
+
+    // Calm semantic status dots (zero glaring cobalt-blue)
+    static let online = Color(red: 0.133, green: 0.624, blue: 0.388)
+    static let working = Color(red: 0.796, green: 0.506, blue: 0.137)
+    static let danger = Color(red: 0.769, green: 0.239, blue: 0.220)
+
+    // Compatibility aliases mapped cleanly onto Alabaster & Frosted Ceramic tokens
+    static let surface = hairlineCapsuleFill
+    static let elevated = panelSolid
+    static let ceramic = panelFill
+    static let recessed = ceramicGrey
+    static let hairline = insetDivider
+    static let strongHairline = hairlineCapsuleStroke
+    static let pillBorder = hairlineCapsuleStroke
+    static let charcoal = obsidian
+    static let shadowKey = panelAmbientShadow
+    static let shadowAmbient = Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 23.0 / 255.0).opacity(0.05)
 }
 
-/// Atmospheric daylight backdrop mode tuned specifically for each subpage (zero oblique homepage Tyndall rays).
+/// Restrained editorial motion curve `cubic-bezier(0.22, 1, 0.36, 1)` respecting Reduce Motion.
+enum SLMistMotion {
+    static let curve = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.32)
+
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : curve
+    }
+}
+
+/// Backdrop variation across subpages while sharing the signature `#F7F6F2` + 12pt micro-grid canvas.
 enum SLRemoteLightStyle {
-    /// Subpage 1 (Remote Home): luminous zenith daylight mist with crisp cool horizon falloff.
     case morningDiffuse
-    /// Subpage 2 (Connecting): focused cobalt-silver optical aura centered behind the live link bridge.
     case sundialGlow
-    /// Subpage 3 (SL Studio): clean gallery alabaster that lets the hand-drawn 16:9 studio illustration breathe.
     case studioPaper
-    /// Subpage 4 (Remote Screen): ultra-clean studio slate-mist maximizing contrast around the dark desktop stream.
     case viewportEdge
-    /// Subpage 5 (Ended / Summary): calm silver-daylight receipt backdrop.
     case sessionSummary
 }
 
-private struct SLRemoteSky: View {
+private struct SLAlabasterGridCanvas: View {
     let style: SLRemoteLightStyle
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let isDark = colorScheme == .dark
         ZStack {
-            LinearGradient(
-                stops: [
-                    .init(color: Color(red: 0.976, green: 0.980, blue: 0.988), location: 0.0),
-                    .init(color: SLMistPalette.canvas, location: 0.48),
-                    .init(color: SLMistPalette.canvasDeep.opacity(0.72), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            if !reduceTransparency {
-                atmosphericGlow
+            (isDark ? SLMistPalette.darkCanvas : SLMistPalette.canvas)
+
+            Canvas { context, size in
+                let step: CGFloat = 12.0
+                var grid = Path()
+                var x: CGFloat = step
+                while x < size.width {
+                    grid.move(to: CGPoint(x: x, y: 0))
+                    grid.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = step
+                while y < size.height {
+                    grid.move(to: CGPoint(x: 0, y: y))
+                    grid.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                context.stroke(
+                    grid,
+                    with: .color(isDark ? SLMistPalette.darkGridLine : SLMistPalette.gridLine),
+                    lineWidth: 0.6
+                )
+            }
+
+            if !reduceTransparency && !isDark {
+                subtleZenithWash
             }
         }
         .ignoresSafeArea(.container)
@@ -74,78 +116,28 @@ private struct SLRemoteSky: View {
     }
 
     @ViewBuilder
-    private var atmosphericGlow: some View {
-        let strength: Double = contrast == .increased ? 0.35 : 1.0
+    private var subtleZenithWash: some View {
         switch style {
         case .morningDiffuse:
-            ZStack {
-                RadialGradient(
-                    stops: [
-                        .init(color: Color.white.opacity(0.92 * strength), location: 0.0),
-                        .init(color: Color(red: 0.90, green: 0.94, blue: 0.99).opacity(0.42 * strength), location: 0.48),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    center: UnitPoint(x: 0.50, y: 0.14),
-                    startRadius: 16,
-                    endRadius: 340
-                )
-                RadialGradient(
-                    stops: [
-                        .init(color: SLMistPalette.online.opacity(0.055 * strength), location: 0.0),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    center: UnitPoint(x: 0.86, y: 0.24),
-                    startRadius: 10,
-                    endRadius: 240
-                )
-            }
-
-        case .sundialGlow:
-            ZStack {
-                RadialGradient(
-                    stops: [
-                        .init(color: SLMistPalette.cyan.opacity(0.085 * strength), location: 0.0),
-                        .init(color: Color.white.opacity(0.55 * strength), location: 0.46),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    center: UnitPoint(x: 0.50, y: 0.25),
-                    startRadius: 16,
-                    endRadius: 320
-                )
-            }
-
-        case .studioPaper:
             RadialGradient(
-                stops: [
-                    .init(color: Color.white.opacity(0.75 * strength), location: 0.0),
-                    .init(color: .clear, location: 1.0)
-                ],
-                center: UnitPoint(x: 0.50, y: 0.18),
-                startRadius: 10,
-                endRadius: 340
+                colors: [Color.white.opacity(0.65), .clear],
+                center: UnitPoint(x: 0.22, y: 0.08),
+                startRadius: 12,
+                endRadius: 310
             )
-
-        case .viewportEdge:
+        case .sundialGlow:
             RadialGradient(
-                stops: [
-                    .init(color: Color.white.opacity(0.65 * strength), location: 0.0),
-                    .init(color: .clear, location: 1.0)
-                ],
+                colors: [Color.white.opacity(0.55), .clear],
+                center: UnitPoint(x: 0.50, y: 0.36),
+                startRadius: 16,
+                endRadius: 290
+            )
+        case .studioPaper, .viewportEdge, .sessionSummary:
+            RadialGradient(
+                colors: [Color.white.opacity(0.48), .clear],
                 center: UnitPoint(x: 0.50, y: 0.06),
                 startRadius: 10,
                 endRadius: 280
-            )
-
-        case .sessionSummary:
-            RadialGradient(
-                stops: [
-                    .init(color: Color.white.opacity(0.88 * strength), location: 0.0),
-                    .init(color: SLMistPalette.online.opacity(0.05 * strength), location: 0.42),
-                    .init(color: .clear, location: 1.0)
-                ],
-                center: UnitPoint(x: 0.50, y: 0.18),
-                startRadius: 14,
-                endRadius: 320
             )
         }
     }
@@ -153,17 +145,64 @@ private struct SLRemoteSky: View {
 
 extension View {
     func slRemoteSky(_ style: SLRemoteLightStyle = .morningDiffuse) -> some View {
-        background { SLRemoteSky(style: style) }
+        background { SLAlabasterGridCanvas(style: style) }
             .preferredColorScheme(.light)
             .tint(SLMistPalette.ink)
     }
 }
 
-// MARK: - 2. Shared Ceramic Card, Glass Controls & Precision Primitives
+// MARK: - 2. Two-Tier Frosted Ceramic Surfaces, Mercury Card & Tactile Controls
 
-/// Luminous specular ceramic card surface with top highlight bevel and two-stage ambient shadow.
-struct SLCeramicCard<Content: View>: View {
-    var cornerRadius: CGFloat = 24
+/// Primary translucent frosted ceramic panel (`rgba(242,242,239,0.80)` + `.ultraThinMaterial`, r=28, 1pt white rim, top inner highlight).
+struct SLCeramicPanel<Content: View>: View {
+    var cornerRadius: CGFloat = 28
+    var padding: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content()
+            .padding(padding)
+            .background {
+                ZStack {
+                    if reduceTransparency {
+                        shape.fill(SLMistPalette.panelSolid)
+                    } else {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(SLMistPalette.panelFill)
+                    }
+                }
+                .overlay(alignment: .top) {
+                    shape
+                        .inset(by: 1)
+                        .stroke(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.white.opacity(0.95), location: 0.0),
+                                    .init(color: Color.white.opacity(0.0), location: 0.18)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                }
+                .overlay {
+                    shape.strokeBorder(SLMistPalette.panelOuterStroke, lineWidth: 1)
+                }
+                .shadow(color: SLMistPalette.panelAmbientShadow, radius: 20, x: 0, y: 14)
+            }
+    }
+}
+
+/// Backward-compatible alias for lightweight ceramic surface usages.
+typealias SLCeramicCard = SLCeramicPanel
+
+/// Secondary recessed group (`rgba(224,224,222,0.62)`, r=20) seated inside `SLCeramicPanel` or standalone tool strips.
+struct SLCeramicInsetGroup<Content: View>: View {
+    var cornerRadius: CGFloat = 20
     var padding: CGFloat = 0
     @ViewBuilder let content: () -> Content
 
@@ -171,33 +210,108 @@ struct SLCeramicCard<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content()
             .padding(padding)
+            .background(SLMistPalette.insetFill, in: shape)
+    }
+}
+
+/// 1px hairline divider (`rgba(24,24,23,0.085)`) with 16pt horizontal inset for `SLCeramicInsetGroup`.
+struct SLCeramicInsetDivider: View {
+    var horizontalInset: CGFloat = 16
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Rectangle()
+            .fill(SLMistPalette.insetDivider)
+            .frame(height: 1.0 / max(1.0, displayScale))
+            .padding(.horizontal, horizontalInset)
+    }
+}
+
+/// Liquid Black-Silver Focal Card (`#0F0F10`, r=22, soft diagonal flowing silver sheen + 1pt `rgba(255,255,255,0.24)` top highlight).
+/// Restrained usage: maximum 1 focal card per page (Subpage 2 Connecting).
+struct SLMercuryCard<Content: View>: View {
+    var cornerRadius: CGFloat = 22
+    var progress: Double = 0.35
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content()
             .background {
-                shape
-                    .fill(SLMistPalette.ceramic)
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: reduceMotion)) { timeline in
+                    let phase: Double = reduceMotion
+                        ? 0.35
+                        : (sin(timeline.date.timeIntervalSinceReferenceDate * 0.85) + 1.0) * 0.5
+                    let shift: Double = min(1.0, max(0.0, progress * 0.55 + phase * 0.35))
+                    ZStack {
+                        shape.fill(SLMistPalette.mercuryBase)
+
+                        // Diagonal silver-grey radial specular sheen
+                        RadialGradient(
+                            stops: [
+                                .init(color: Color(white: 0.90).opacity(0.14), location: 0.0),
+                                .init(color: Color(white: 0.68).opacity(0.05), location: 0.48),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            center: UnitPoint(x: 0.22 + shift * 0.46, y: 0.12 + phase * 0.14),
+                            startRadius: 8,
+                            endRadius: 260
+                        )
+                        .clipShape(shape)
+
+                        // Restrained diagonal conic/linear metallic reflection band
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.white.opacity(0.07), location: 0.0),
+                                .init(color: .clear, location: 0.38),
+                                .init(color: Color(white: 0.78).opacity(0.05), location: 0.72),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: UnitPoint(x: 0.0, y: 0.0),
+                            endPoint: UnitPoint(x: 1.0, y: 0.92)
+                        )
+                        .clipShape(shape)
+                    }
                     .overlay {
                         shape.strokeBorder(
                             LinearGradient(
                                 stops: [
-                                    .init(color: Color.white.opacity(0.95), location: 0.0),
-                                    .init(color: SLMistPalette.hairline, location: 0.35),
-                                    .init(color: SLMistPalette.strongHairline, location: 1.0)
+                                    .init(color: SLMistPalette.mercuryTopRim, location: 0.0),
+                                    .init(color: Color.white.opacity(0.09), location: 0.36),
+                                    .init(color: Color.white.opacity(0.05), location: 1.0)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
-                            lineWidth: 0.75
+                            lineWidth: 1
                         )
                     }
-                    .shadow(color: SLMistPalette.shadowKey, radius: 16, y: 6)
-                    .shadow(color: SLMistPalette.shadowAmbient, radius: 3, y: 1)
+                    .shadow(color: Color.black.opacity(0.20), radius: 22, x: 0, y: 14)
+                }
             }
     }
 }
 
-/// Primary sculpted obsidian-graphite capsule action (or crisp ceramic secondary pill).
+/// Damped spring press style (`scale 0.965`) respecting Reduce Motion.
+struct SLObsidianPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.965 : 1.0)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.78),
+                value: configuration.isPressed
+            )
+    }
+}
+
+/// Obsidian solid primary CTA (`#181817` fill + `#F7F6F2` text) or hairline-outlined secondary capsule.
 struct SLRemoteAction: View {
     let title: String
-    let symbol: String
+    var symbol: String? = nil
     var prominent: Bool = true
     let action: () -> Void
 
@@ -207,51 +321,85 @@ struct SLRemoteAction: View {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .tracking(0.15)
-                Image(systemName: symbol)
-                    .font(.footnote.weight(.semibold))
+                if let symbol, !symbol.isEmpty {
+                    Image(systemName: symbol)
+                        .font(.footnote.weight(.semibold))
+                }
             }
-            .foregroundStyle(prominent ? Color.white : SLMistPalette.ink)
+            .foregroundStyle(prominent ? SLMistPalette.obsidianText : SLMistPalette.ink)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 22)
             .frame(maxWidth: .infinity, minHeight: 54)
             .background(pillBackground)
             .contentShape(Capsule())
         }
-        .buttonStyle(SoftPress(fade: false))
+        .buttonStyle(SLObsidianPressStyle())
     }
 
     @ViewBuilder
     private var pillBackground: some View {
         if prominent {
             Capsule()
-                .fill(
-                    LinearGradient(
-                        colors: [SLMistPalette.charcoalRaised, SLMistPalette.charcoal],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .overlay {
-                    Capsule().strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.04)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                }
-                .shadow(color: SLMistPalette.charcoal.opacity(0.24), radius: 14, y: 7)
+                .fill(SLMistPalette.obsidian)
+                .shadow(color: SLMistPalette.obsidian.opacity(0.16), radius: 14, x: 0, y: 7)
         } else {
             Capsule()
-                .fill(SLMistPalette.ceramic)
-                .overlay { Capsule().strokeBorder(SLMistPalette.strongHairline, lineWidth: 0.65) }
-                .shadow(color: SLMistPalette.shadowAmbient, radius: 6, y: 2)
+                .fill(SLMistPalette.hairlineCapsuleFill)
+                .overlay {
+                    Capsule().strokeBorder(SLMistPalette.hairlineCapsuleStroke, lineWidth: 1)
+                }
         }
     }
 }
 
-/// Tactile iOS 26 glass-ceramic selector pill for window, host, and quick navigation menus.
+/// Soft Mist Ceramic-Grey borderless capsule button (`#EAEAE5`) or Hairline Outlined capsule (`rgba(247,246,242,0.72)` + `1pt`).
+struct SLSecondaryCapsuleButton: View {
+    enum Variant {
+        case ceramicGrey
+        case hairline
+    }
+
+    let title: String
+    var symbol: String? = nil
+    var variant: Variant = .ceramicGrey
+    var foreground: Color = SLMistPalette.ink
+    var fullWidth: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let symbol, !symbol.isEmpty {
+                    Image(systemName: symbol)
+                        .font(.caption.weight(.semibold))
+                }
+                Text(title)
+                    .font(.footnote.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 44)
+            .background {
+                switch variant {
+                case .ceramicGrey:
+                    Capsule().fill(SLMistPalette.ceramicGrey)
+                case .hairline:
+                    Capsule()
+                        .fill(SLMistPalette.hairlineCapsuleFill)
+                        .overlay {
+                            Capsule().strokeBorder(SLMistPalette.hairlineCapsuleStroke, lineWidth: 1)
+                        }
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SLObsidianPressStyle())
+    }
+}
+
+/// Hairline selector pill for navigation actions (e.g. "连接电脑" in Studio header).
 struct SLMistPill<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -259,29 +407,21 @@ struct SLMistPill<Content: View>: View {
         content()
             .font(.footnote.weight(.medium))
             .foregroundStyle(SLMistPalette.ink)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .frame(minHeight: 36)
             .background {
                 Capsule()
-                    .fill(SLMistPalette.ceramic)
+                    .fill(SLMistPalette.hairlineCapsuleFill)
                     .overlay {
-                        Capsule().strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.9), SLMistPalette.strongHairline],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.65
-                        )
+                        Capsule().strokeBorder(SLMistPalette.hairlineCapsuleStroke, lineWidth: 1)
                     }
-                    .shadow(color: SLMistPalette.shadowKey.opacity(0.75), radius: 6, y: 2)
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }
 }
 
-/// Circular iOS 26 chrome button for navigation bars (44x44 hit target).
+/// 38pt circular hairline icon button (`Color.clear` + `1pt rgba(24,24,23,0.42)`, 44x44 hit target).
 struct SLChromeIconButton: View {
     let symbol: String
     let label: String
@@ -291,427 +431,310 @@ struct SLChromeIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14.5, weight: .medium))
                 .foregroundStyle(tint)
                 .frame(width: 38, height: 38)
-                .background {
-                    Circle()
-                        .fill(SLMistPalette.ceramic)
-                        .overlay { Circle().strokeBorder(SLMistPalette.hairline, lineWidth: 0.6) }
-                        .shadow(color: SLMistPalette.shadowAmbient, radius: 5, y: 2)
+                .overlay {
+                    Circle().strokeBorder(SLMistPalette.iconRingStroke, lineWidth: 1)
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(SoftPress(fade: false))
+        .buttonStyle(SLObsidianPressStyle())
         .accessibilityLabel(label)
     }
 }
 
-/// Reusable compact status pill with optical dot indicator.
-struct SLStatusCapsule: View {
-    let text: String
-    let tint: Color
-    var pulsing: Bool = false
+/// Sliding ceramic-grey / obsidian capsule segmented control (`#EAEAE5` rail + `#181817` active pill).
+struct SLCeramicSegmentedControl<Option: Hashable>: View {
+    let options: [(Option, String)]
+    @Binding var selection: Option
+
+    @Namespace private var segmentNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options.indices, id: \.self) { idx in
+                let optValue = options[idx].0
+                let optTitle = options[idx].1
+                let active = selection == optValue
+                Button {
+                    withAnimation(SLMistMotion.animation(reduceMotion: reduceMotion)) {
+                        selection = optValue
+                    }
+                } label: {
+                    Text(optTitle)
+                        .font(.caption.weight(active ? .semibold : .medium))
+                        .foregroundStyle(active ? SLMistPalette.obsidianText : SLMistPalette.secondaryInk)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 30)
+                        .background {
+                            if active {
+                                Capsule()
+                                    .fill(SLMistPalette.obsidian)
+                                    .matchedGeometryEffect(id: "sl-seg-pill", in: segmentNS)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(SLMistPalette.ceramicGrey, in: Capsule())
+    }
+}
+
+// MARK: - 3. Subpage 1: Minimal Host Identity & Dual-Route Ceramic Panel
+
+/// Editorial minimal host header (zero bulky reticle/crosshair rings).
+struct SLHostIdentityHeader: View {
+    let paired: Bool
+    let hostName: String
+    let editorialTag: String
+    let subtitle: String
+    let statusDotTint: Color
+    let isProbing: Bool
+    let keyError: String?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            ZStack {
-                if pulsing && !reduceMotion {
-                    Circle()
-                        .fill(tint.opacity(0.28))
-                        .frame(width: 12, height: 12)
-                        .scaleEffect(pulse ? 1.25 : 0.72)
-                        .opacity(pulse ? 0.15 : 0.75)
-                }
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Circle()
-                    .fill(tint)
-                    .frame(width: 6, height: 6)
-            }
-            Text(text)
-                .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(SLMistPalette.ink.opacity(0.86))
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 5)
-        .background {
-            Capsule()
-                .fill(tint.opacity(0.09))
-                .overlay { Capsule().strokeBorder(tint.opacity(0.20), lineWidth: 0.6) }
-        }
-        .onAppear {
-            guard pulsing && !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        }
-    }
-}
-
-// MARK: - 3. Subpage 1: Remote Host Console Hero & Dual-Route Telemetry Deck
-
-/// Precision optical host showcase card for Subpage 1 (Remote Home).
-struct SLHostHeroCard: View {
-    let paired: Bool
-    let hostName: String
-    let subtitle: String
-    let statusBadgeText: String
-    let statusTint: Color
-    let isProbing: Bool
-    let keyError: String?
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sweep = false
-
-    var body: some View {
-        SLCeramicCard(cornerRadius: 28) {
-            VStack(spacing: 0) {
-                ZStack {
-                    SLOpticalRingsCanvas(accent: statusTint, active: paired)
-                        .frame(height: 146)
-
-                    emblemCore
-                }
-                .padding(.top, 10)
-
-                VStack(spacing: 8) {
-                    Text(hostName)
-                        .font(.title3.weight(.bold))
-                        .tracking(0.2)
-                        .foregroundStyle(SLMistPalette.ink)
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-
-                    SLStatusCapsule(text: statusBadgeText, tint: statusTint, pulsing: isProbing)
-
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.footnote)
-                            .foregroundStyle(SLMistPalette.secondaryInk)
-                            .lineSpacing(3)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 2)
-                    }
-
-                    if let keyError, !keyError.isEmpty {
-                        Text(keyError)
-                            .font(.caption)
-                            .foregroundStyle(SLMistPalette.danger)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 18)
-
-                if paired {
-                    Rectangle()
-                        .fill(SLMistPalette.hairline)
-                        .frame(height: 0.5)
-                    trustSpecStrip
-                }
-            }
-        }
-    }
-
-    private var emblemCore: some View {
-        ZStack {
-            Circle()
-                .strokeBorder(SLMistPalette.strongHairline, lineWidth: 0.75)
-                .frame(width: 86, height: 86)
-
-            if paired {
-                Circle()
-                    .trim(from: 0.0, to: isProbing ? 0.28 : 0.42)
-                    .stroke(
-                        AngularGradient(
-                            colors: [statusTint.opacity(0.05), statusTint, statusTint.opacity(0.25)],
-                            center: .center
-                        ),
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
-                    )
-                    .frame(width: 86, height: 86)
-                    .rotationEffect(.degrees(sweep ? 360 : 0))
-                    .onAppear {
-                        guard !reduceMotion else { return }
-                        withAnimation(.linear(duration: isProbing ? 1.8 : 9.0).repeatForever(autoreverses: false)) {
-                            sweep = true
-                        }
-                    }
+                    .fill(statusDotTint)
+                    .frame(width: 6.5, height: 6.5)
+                    .opacity(isProbing && pulse ? 0.38 : 1.0)
+                Text(editorialTag)
+                    .font(.system(.caption, design: .serif).italic())
+                    .foregroundStyle(SLMistPalette.secondaryInk)
             }
 
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color.white, SLMistPalette.recessed.opacity(0.75)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay {
-                    Circle().strokeBorder(Color.white.opacity(0.95), lineWidth: 1.0)
-                }
-                .shadow(color: SLMistPalette.shadowKey, radius: 10, y: 4)
-                .frame(width: 68, height: 68)
-
-            Image(systemName: paired ? "desktopcomputer" : "qrcode.viewfinder")
-                .font(.system(size: 26, weight: .medium))
+            Text(hostName)
+                .font(.system(size: 25, weight: .semibold))
+                .monospacedDigit()
+                .tracking(-0.2)
                 .foregroundStyle(SLMistPalette.ink)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var trustSpecStrip: some View {
-        HStack(spacing: 0) {
-            specItem(icon: "lock.shield", text: "Ed25519")
-            divider
-            specItem(icon: "checkmark.seal", text: "证书指纹锁定")
-            divider
-            specItem(icon: "arrow.triangle.branch", text: "双路径容灾")
-        }
-        .padding(.vertical, 11)
-        .padding(.horizontal, 10)
-        .background(SLMistPalette.recessed.opacity(0.45))
-        .clipShape(
-            UnevenRoundedRectangle(
-                topLeadingRadius: 0,
-                bottomLeadingRadius: 28,
-                bottomTrailingRadius: 28,
-                topTrailingRadius: 0,
-                style: .continuous
-            )
-        )
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(SLMistPalette.hairline)
-            .frame(width: 0.5, height: 14)
-    }
-
-    private func specItem(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(SLMistPalette.secondaryInk)
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(SLMistPalette.secondaryInk)
+                .textSelection(.enabled)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
 
-/// Subtle geometric optical reticle behind the host emblem (zero doodles).
-private struct SLOpticalRingsCanvas: View {
-    let accent: Color
-    let active: Bool
-
-    var body: some View {
-        Canvas { context, size in
-            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-            for (idx, radius) in [CGFloat(56), 76, 98].enumerated() {
-                let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-                let opacity = (active ? 0.085 : 0.055) - Double(idx) * 0.02
-                context.stroke(
-                    Path(ellipseIn: rect),
-                    with: .color(SLMistPalette.ink.opacity(max(0.02, opacity))),
-                    style: StrokeStyle(lineWidth: 0.6, dash: idx == 1 ? [3, 4] : [])
-                )
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(SLMistPalette.secondaryInk)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
             }
 
-            // Crisp horizon & zenith hairlines framing the emblem
-            var cross = Path()
-            cross.move(to: CGPoint(x: center.x - 118, y: center.y))
-            cross.addLine(to: CGPoint(x: center.x - 52, y: center.y))
-            cross.move(to: CGPoint(x: center.x + 52, y: center.y))
-            cross.addLine(to: CGPoint(x: center.x + 118, y: center.y))
-            context.stroke(cross, with: .color(SLMistPalette.ink.opacity(0.06)), lineWidth: 0.6)
-
-            // Soft optical glow bloom centered behind emblem
-            let glowRect = CGRect(x: center.x - 74, y: center.y - 74, width: 148, height: 148)
-            context.fill(
-                Path(ellipseIn: glowRect),
-                with: .radialGradient(
-                    Gradient(colors: [accent.opacity(active ? 0.11 : 0.04), .clear]),
-                    center: center,
-                    startRadius: 12,
-                    endRadius: 74
-                )
-            )
+            if let keyError, !keyError.isEmpty {
+                Text(keyError)
+                    .font(.caption)
+                    .foregroundStyle(SLMistPalette.danger)
+                    .multilineTextAlignment(.center)
+            }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .onAppear { syncPulse() }
+        .onChange(of: isProbing) { _, _ in syncPulse() }
+    }
+
+    private func syncPulse() {
+        guard isProbing && !reduceMotion else {
+            pulse = false
+            return
+        }
+        withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+            pulse = true
+        }
     }
 }
 
-/// Side-by-side 2-column dual-route telemetry deck with live latency & signal quality bars.
+/// `SLCeramicPanel` embedding `SLCeramicInsetGroup` for dual routes (`直连` / `香港 ECS` + monospaced `ms` + green dot, tap to switch & probe).
 struct SLRouteTelemetryDeck: View {
     let directHost: String
     let relayHost: String
     let directLatencyMs: Int?
     let relayLatencyMs: Int?
     let isProbing: Bool
-    let onTap: () -> Void
+    let preferDirect: Bool
+    let onSelectRoute: (Bool) -> Void
+    let onReprobe: () -> Void
 
     var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 10) {
-                SLRouteMetricTile(
-                    role: "主路径",
-                    isPrimary: true,
-                    title: "Tailscale 直连",
-                    host: directHost,
-                    latencyMs: directLatencyMs,
-                    isProbing: isProbing
-                )
-                SLRouteMetricTile(
-                    role: "备选中转",
-                    isPrimary: false,
-                    title: "香港 ECS",
-                    host: relayHost,
-                    latencyMs: relayLatencyMs,
-                    isProbing: isProbing
-                )
+        SLCeramicPanel(cornerRadius: 28, padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("双路径通道")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                    Text("Dual Route")
+                        .font(.system(.caption2, design: .serif).italic())
+                        .foregroundStyle(SLMistPalette.tertiaryInk)
+                    Spacer(minLength: 8)
+                    Button(action: onReprobe) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(isProbing ? "测速中" : "测速")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 26)
+                        .background(SLMistPalette.ceramicGrey, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("重新测速双路径")
+                }
+                .padding(.horizontal, 4)
+
+                SLCeramicInsetGroup(cornerRadius: 20) {
+                    VStack(spacing: 0) {
+                        SLRouteOptionRow(
+                            title: "直连",
+                            host: directHost,
+                            latencyMs: directLatencyMs,
+                            isProbing: isProbing,
+                            isSelected: preferDirect
+                        ) {
+                            onSelectRoute(true)
+                        }
+
+                        SLCeramicInsetDivider()
+
+                        SLRouteOptionRow(
+                            title: "香港 ECS",
+                            host: relayHost,
+                            latencyMs: relayLatencyMs,
+                            isProbing: isProbing,
+                            isSelected: !preferDirect
+                        ) {
+                            onSelectRoute(false)
+                        }
+                    }
+                }
             }
         }
-        .buttonStyle(SoftPress(fade: false))
     }
 }
 
-private struct SLRouteMetricTile: View {
-    let role: String
-    let isPrimary: Bool
+private struct SLRouteOptionRow: View {
     let title: String
     let host: String
     let latencyMs: Int?
     let isProbing: Bool
+    let isSelected: Bool
+    let action: () -> Void
 
-    private var signalTint: Color {
-        guard let ms = latencyMs else { return SLMistPalette.tertiaryInk }
-        if ms < 0 { return SLMistPalette.tertiaryInk }
-        if ms <= 60 { return SLMistPalette.online }
-        if ms <= 160 { return SLMistPalette.working }
-        return SLMistPalette.danger
+    private var isReachable: Bool {
+        (latencyMs ?? -1) > 0
     }
 
-    private var activeBars: Int {
-        guard let ms = latencyMs, ms > 0 else { return 0 }
-        if ms <= 40 { return 4 }
-        if ms <= 100 { return 3 }
-        if ms <= 180 { return 2 }
-        return 1
+    private var dotTint: Color {
+        if isReachable { return SLMistPalette.online }
+        if isProbing { return SLMistPalette.working }
+        return SLMistPalette.tertiaryInk.opacity(0.45)
     }
 
-    private var latencyText: String {
+    private var latencyLabel: String {
         if let ms = latencyMs {
-            return ms < 0 ? "未连通" : "\(ms) ms"
+            return ms < 0 ? "未响应" : "\(ms) ms"
         }
         return isProbing ? "测速中" : "待测"
     }
 
     var body: some View {
-        SLCeramicCard(cornerRadius: 20) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Text(role)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isPrimary ? SLMistPalette.cyan : SLMistPalette.secondaryInk)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            (isPrimary ? SLMistPalette.cyan.opacity(0.10) : SLMistPalette.recessed),
-                            in: Capsule()
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(
+                            isSelected ? SLMistPalette.obsidian : SLMistPalette.tertiaryInk.opacity(0.45),
+                            lineWidth: 1.2
                         )
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(SLMistPalette.tertiaryInk)
+                        .frame(width: 15, height: 15)
+                    if isSelected {
+                        Circle()
+                            .fill(SLMistPalette.obsidian)
+                            .frame(width: 8, height: 8)
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
                         .foregroundStyle(SLMistPalette.ink)
-                        .lineLimit(1)
                     Text(verbatim: host)
-                        .font(.caption2.monospacedDigit())
+                        .font(.footnote.monospacedDigit())
                         .foregroundStyle(SLMistPalette.secondaryInk)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
 
-                HStack(alignment: .bottom, spacing: 6) {
-                    Text(latencyText)
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .foregroundStyle((latencyMs ?? -1) > 0 ? signalTint : SLMistPalette.tertiaryInk)
+                Spacer(minLength: 6)
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(dotTint)
+                        .frame(width: 6, height: 6)
+                    Text(latencyLabel)
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                        .foregroundStyle(isReachable ? SLMistPalette.ink : SLMistPalette.tertiaryInk)
                         .lineLimit(1)
-                    Spacer(minLength: 4)
-                    signalBars
                 }
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
         }
-    }
-
-    private var signalBars: some View {
-        HStack(alignment: .bottom, spacing: 2.5) {
-            ForEach(1...4, id: \.self) { level in
-                RoundedRectangle(cornerRadius: 1.2, style: .continuous)
-                    .fill(level <= activeBars ? signalTint : SLMistPalette.ink.opacity(0.10))
-                    .frame(width: 3.5, height: 4 + CGFloat(level) * 2.5)
-            }
-        }
-        .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-/// Compact 3-step guide shown on Subpage 1 when no computer is paired yet.
+/// Clean frosted ceramic 3-step pairing card shown on Subpage 1 when unpaired.
 struct SLUnpairedStepsCard: View {
     var body: some View {
-        SLCeramicCard(cornerRadius: 20) {
-            HStack(spacing: 8) {
-                step("01", "开启电脑伴随端")
-                arrow
-                step("02", "扫码锁定指纹")
-                arrow
-                step("03", "随时一键直连")
+        SLCeramicPanel(cornerRadius: 28, padding: 14) {
+            SLCeramicInsetGroup(cornerRadius: 20) {
+                VStack(spacing: 0) {
+                    stepRow(num: "01", title: "开启电脑伴随端", detail: "生成一次性配对二维码")
+                    SLCeramicInsetDivider()
+                    stepRow(num: "02", title: "扫码锁定证书指纹", detail: "Ed25519 本机签名校验")
+                    SLCeramicInsetDivider()
+                    stepRow(num: "03", title: "双路径随时直连", detail: "直连与香港 ECS 自动容灾")
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 14)
         }
     }
 
-    private var arrow: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(SLMistPalette.tertiaryInk.opacity(0.65))
-    }
-
-    private func step(_ num: String, _ title: String) -> some View {
-        VStack(spacing: 4) {
+    private func stepRow(num: String, title: String, detail: String) -> some View {
+        HStack(spacing: 12) {
             Text(num)
-                .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(SLMistPalette.cyan)
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(SLMistPalette.tertiaryInk)
+                .frame(width: 22, alignment: .leading)
             Text(title)
-                .font(.caption2.weight(.medium))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(SLMistPalette.ink)
+            Spacer(minLength: 8)
+            Text(detail)
+                .font(.caption)
                 .foregroundStyle(SLMistPalette.secondaryInk)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
+                .lineLimit(1)
         }
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
     }
 }
 
-// MARK: - 4. Subpage 2: Precision Optical Handshake Visualizer & Pipeline
+// MARK: - 4. Subpage 2: Single-Focus Liquid Black-Silver Connecting Card
 
 enum SLProbeState: Equatable {
     case pending
@@ -730,22 +753,22 @@ enum SLProbeState: Equatable {
         }
     }
 
-    var dotColor: Color {
+    var mercuryDotColor: Color {
         switch self {
-        case .pending: SLMistPalette.tertiaryInk.opacity(0.45)
-        case .probing: SLMistPalette.working
-        case .connected: SLMistPalette.online
-        case .failed: SLMistPalette.danger
-        case .disabled: SLMistPalette.tertiaryInk.opacity(0.28)
+        case .pending: Color.white.opacity(0.28)
+        case .probing: Color(red: 0.93, green: 0.72, blue: 0.34)
+        case .connected: Color(red: 0.25, green: 0.84, blue: 0.55)
+        case .failed: Color(red: 0.94, green: 0.40, blue: 0.38)
+        case .disabled: Color.white.opacity(0.18)
         }
     }
 
-    var textColor: Color {
+    var mercuryTextColor: Color {
         switch self {
-        case .pending, .disabled: SLMistPalette.tertiaryInk
-        case .probing: SLMistPalette.working
-        case .connected: SLMistPalette.online
-        case .failed: SLMistPalette.danger
+        case .pending, .disabled: Color.white.opacity(0.45)
+        case .probing: Color(white: 0.88)
+        case .connected: Color(red: 0.34, green: 0.88, blue: 0.61)
+        case .failed: Color(red: 0.95, green: 0.48, blue: 0.45)
         }
     }
 }
@@ -757,232 +780,133 @@ struct SLProbeRow: Identifiable, Equatable {
     let state: SLProbeState
 }
 
-/// Modern optical handshake deck for Subpage 2 (Connecting) — luminous ceramic & liquid waveguide, zero black card.
+/// Single focal `SLMercuryCard` on Subpage 2 (Connecting): serif-italic micro-label, stage progress bar, and 3 hairline probe rows.
 struct SLOpticalConnectingDeck: View {
     let title: String
     let host: String
     let rows: [SLProbeRow]
     let footer: String
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+
     private var completedSteps: Int {
         rows.filter { $0.state == .connected }.count
     }
 
-    private var hasConnectedRoute: Bool {
-        rows.prefix(2).contains { $0.state == .connected }
+    private var probingCount: Int {
+        rows.filter { $0.state == .probing }.count
     }
 
-    private var progressFraction: CGFloat {
-        let base: CGFloat = 0.18
-        let done = CGFloat(completedSteps) / CGFloat(max(1, rows.count))
-        return min(1.0, max(base, done))
+    private var progressFraction: Double {
+        let total = Double(max(1, rows.count))
+        let partial = Double(completedSteps) + Double(probingCount) * 0.35
+        return min(1.0, max(0.16, partial / total))
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            heroBridgeCard
-            pipelineCard
+        SLMercuryCard(cornerRadius: 22, progress: progressFraction) {
+            VStack(alignment: .leading, spacing: 0) {
+                headerSection
+                    .padding(.horizontal, 20)
+                    .padding(.top, 20)
+                    .padding(.bottom, 16)
+
+                mercuryDivider(inset: 0)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                        SLMercuryProbeRow(row: row)
+                        if idx < rows.count - 1 {
+                            mercuryDivider(inset: 20)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            }
         }
         .accessibilityElement(children: .contain)
     }
 
-    private var heroBridgeCard: some View {
-        SLCeramicCard(cornerRadius: 28) {
-            VStack(spacing: 16) {
-                HStack(alignment: .center, spacing: 0) {
-                    endpointNode(symbol: "iphone", title: "iPhone", active: true)
-                    SLWaveguideCanvas(connected: hasConnectedRoute)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 76)
-                    endpointNode(symbol: "desktopcomputer", title: host.isEmpty ? "电脑" : host, active: hasConnectedRoute)
+    private var headerSection: some View {
+        let routeReady = rows.prefix(2).contains { $0.state == .connected }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Text("Secure Link")
+                    .font(.system(.caption, design: .serif).italic())
+                    .foregroundStyle(Color.white.opacity(0.56))
+                Spacer(minLength: 8)
+                if !host.isEmpty {
+                    Text(verbatim: host)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.50))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 20)
-
-                VStack(spacing: 6) {
-                    Text(title)
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(SLMistPalette.ink)
-                    if !footer.isEmpty {
-                        SLStatusCapsule(
-                            text: footer,
-                            tint: hasConnectedRoute ? SLMistPalette.online : SLMistPalette.cyan,
-                            pulsing: true
-                        )
-                    }
-                }
-
-                // Precision optical progress bar
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(SLMistPalette.ink.opacity(0.07))
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        SLMistPalette.cyan,
-                                        hasConnectedRoute ? SLMistPalette.online : SLMistPalette.cyan.opacity(0.75)
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(24, geo.size.width * progressFraction))
-                            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: completedSteps)
-                    }
-                }
-                .frame(height: 4)
-                .padding(.horizontal, 22)
-                .padding(.bottom, 20)
             }
-        }
-    }
 
-    private func endpointNode(symbol: String, title: String, active: Bool) -> some View {
-        VStack(spacing: 8) {
-            ZStack {
+            HStack(spacing: 8) {
                 Circle()
-                    .fill(SLMistPalette.recessed.opacity(0.75))
-                    .overlay {
-                        Circle().strokeBorder(
-                            active ? SLMistPalette.cyan.opacity(0.32) : SLMistPalette.hairline,
-                            lineWidth: 0.9
-                        )
-                    }
-                    .frame(width: 54, height: 54)
-                Image(systemName: symbol)
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(SLMistPalette.ink)
+                    .fill(routeReady ? Color(red: 0.28, green: 0.86, blue: 0.57) : Color(white: 0.88))
+                    .frame(width: 7, height: 7)
+                Text(title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(SLMistPalette.obsidianText)
+                Spacer(minLength: 6)
+                if !footer.isEmpty {
+                    Text(footer)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.56))
+                        .lineLimit(1)
+                }
             }
-            Text(title)
-                .font(.caption2.weight(.medium).monospaced())
-                .foregroundStyle(SLMistPalette.secondaryInk)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(width: 72)
+
+            GeometryReader { geo in
+                let barWidth = max(24.0, geo.size.width * CGFloat(progressFraction))
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.12))
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(white: 0.72), Color.white],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: barWidth)
+                        .animation(SLMistMotion.animation(reduceMotion: reduceMotion), value: progressFraction)
+                }
+            }
+            .frame(height: 2.5)
         }
     }
 
-    private var pipelineCard: some View {
-        SLCeramicCard(cornerRadius: 22) {
-            VStack(spacing: 0) {
-                ForEach(rows.indices, id: \.self) { index in
-                    SLProbeStepRow(row: rows[index], index: index + 1)
-                    if index < rows.count - 1 {
-                        Rectangle()
-                            .fill(SLMistPalette.hairline)
-                            .frame(height: 0.5)
-                            .padding(.leading, 54)
-                            .padding(.trailing, 16)
-                    }
-                }
-            }
-            .padding(.vertical, 6)
-        }
+    private func mercuryDivider(inset: CGFloat) -> some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.085))
+            .frame(height: 1.0 / max(1.0, displayScale))
+            .padding(.horizontal, inset)
     }
 }
 
-private struct SLWaveguideCanvas: View {
-    let connected: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { tick in
-            let t = reduceMotion ? 0.5 : tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.0) / 2.0
-            Canvas { context, size in
-                let w = size.width
-                let cy = size.height * 0.44
-                let p0 = CGPoint(x: 6, y: cy)
-                let p2 = CGPoint(x: w - 6, y: cy)
-                let upperCtrl = CGPoint(x: w * 0.5, y: 10)
-                let lowerCtrl = CGPoint(x: w * 0.5, y: size.height - 12)
-
-                // Secondary relay curve (subtle dashed baseline)
-                var lowerArc = Path()
-                lowerArc.move(to: p0)
-                lowerArc.addQuadCurve(to: p2, control: lowerCtrl)
-                context.stroke(
-                    lowerArc,
-                    with: .color(SLMistPalette.ink.opacity(0.10)),
-                    style: StrokeStyle(lineWidth: 0.85, dash: [3, 4])
-                )
-
-                // Primary optical channel arc
-                var upperArc = Path()
-                upperArc.move(to: p0)
-                upperArc.addQuadCurve(to: p2, control: upperCtrl)
-                let channelTint = connected ? SLMistPalette.online : SLMistPalette.cyan
-                context.stroke(
-                    upperArc,
-                    with: .color(channelTint.opacity(connected ? 0.42 : 0.24)),
-                    style: StrokeStyle(lineWidth: 1.35, lineCap: .round)
-                )
-
-                // Central verification node lens
-                let mid = CGPoint(x: w * 0.5, y: cy)
-                let lensRect = CGRect(x: mid.x - 10, y: mid.y - 10, width: 20, height: 20)
-                context.fill(Path(ellipseIn: lensRect), with: .color(Color.white))
-                context.stroke(
-                    Path(ellipseIn: lensRect),
-                    with: .color(channelTint.opacity(0.35)),
-                    lineWidth: 0.9
-                )
-                context.fill(
-                    Path(ellipseIn: CGRect(x: mid.x - 3, y: mid.y - 3, width: 6, height: 6)),
-                    with: .color(channelTint)
-                )
-
-                // Gliding photonic packets along the primary arc
-                for offset in [0.0, 0.5] {
-                    let frac = (t + offset).truncatingRemainder(dividingBy: 1.0)
-                    let pt = quadPoint(t: CGFloat(frac), p0: p0, p1: upperCtrl, p2: p2)
-                    let edgeFade = sin(frac * .pi)
-                    let halo = CGRect(x: pt.x - 8, y: pt.y - 8, width: 16, height: 16)
-                    context.fill(
-                        Path(ellipseIn: halo),
-                        with: .radialGradient(
-                            Gradient(colors: [channelTint.opacity(0.42 * edgeFade), .clear]),
-                            center: pt,
-                            startRadius: 1,
-                            endRadius: 8
-                        )
-                    )
-                    context.fill(
-                        Path(ellipseIn: CGRect(x: pt.x - 2.6, y: pt.y - 2.6, width: 5.2, height: 5.2)),
-                        with: .color(channelTint.opacity(0.95 * edgeFade))
-                    )
-                }
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func quadPoint(t: CGFloat, p0: CGPoint, p1: CGPoint, p2: CGPoint) -> CGPoint {
-        let mt = 1 - t
-        return CGPoint(
-            x: mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x,
-            y: mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y
-        )
-    }
-}
-
-private struct SLProbeStepRow: View {
+private struct SLMercuryProbeRow: View {
     let row: SLProbeRow
-    let index: Int
 
     var body: some View {
         HStack(spacing: 12) {
-            stepBadge
-
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(row.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(row.state == .disabled ? SLMistPalette.tertiaryInk : SLMistPalette.ink)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(
+                        row.state == .disabled
+                            ? Color.white.opacity(0.42)
+                            : SLMistPalette.obsidianText.opacity(0.94)
+                    )
                 if !row.detail.isEmpty {
                     Text(verbatim: row.detail)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(SLMistPalette.tertiaryInk)
+                        .foregroundStyle(Color.white.opacity(0.44))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -990,47 +914,29 @@ private struct SLProbeStepRow: View {
 
             Spacer(minLength: 8)
 
-            Text(row.state.label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(row.state.textColor)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(row.state.dotColor.opacity(0.11), in: Capsule())
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-
-    private var stepBadge: some View {
-        ZStack {
-            Circle()
-                .fill(row.state.dotColor.opacity(0.12))
-                .frame(width: 28, height: 28)
-            switch row.state {
-            case .probing:
-                ProgressView()
-                    .tint(row.state.dotColor)
-                    .controlSize(.mini)
-            case .connected:
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(row.state.dotColor)
-            case .failed:
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(row.state.dotColor)
-            case .pending, .disabled:
-                Text("\(index)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(SLMistPalette.tertiaryInk)
+            HStack(spacing: 6) {
+                if row.state == .probing {
+                    ProgressView()
+                        .tint(Color(white: 0.85))
+                        .controlSize(.mini)
+                } else {
+                    Circle()
+                        .fill(row.state.mercuryDotColor)
+                        .frame(width: 6, height: 6)
+                }
+                Text(row.state.label)
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(row.state.mercuryTextColor)
             }
         }
+        .padding(.horizontal, 20)
+        .frame(minHeight: 54)
     }
 }
 
-// MARK: - 5. Subpage 3: Session Ended Receipt & Transient State Cards
+// MARK: - 5. Subpage 3: Session Ended Frosted Receipt & Transient Cards
 
-/// Real session telemetry captured at disconnect/failure so the Ended screen shows genuine session facts.
+/// Real session telemetry captured at disconnect/failure.
 struct SLSessionSummary: Equatable {
     let host: String
     let modeLabel: String
@@ -1066,31 +972,36 @@ struct SLSessionSummary: Equatable {
     }
 }
 
-/// Complete, structured ceramic receipt deck for Subpage 3 (Ended / Disconnected) — zero lifeless blank expanse.
+/// Centered soft frosted `SLCeramicPanel` embedding `SLCeramicInsetGroup` with only core captured receipt rows (zero bloated 2x2 grid).
 struct SLSessionReceiptCard: View {
     let reason: String
     let summary: SLSessionSummary?
     let fallbackHost: String?
 
     var body: some View {
-        SLCeramicCard(cornerRadius: 28) {
-            VStack(spacing: 0) {
-                VStack(spacing: 12) {
-                    ZStack {
+        let hostText: String = {
+            if let summary, !summary.host.isEmpty { return summary.host }
+            return fallbackHost ?? "未记录主机"
+        }()
+        let durationText = summary?.formattedDuration ?? "—"
+        let routeText = summary?.formattedRoute ?? "双路径待命"
+        let focusText = summary.map { "\($0.modeLabel) · \($0.lastTargetName)" } ?? "SL 工作室"
+
+        return SLCeramicPanel(cornerRadius: 28, padding: 16) {
+            VStack(spacing: 14) {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Circle()
-                            .strokeBorder(SLMistPalette.online.opacity(0.24), lineWidth: 1.0)
-                            .frame(width: 72, height: 72)
-                        Circle()
-                            .fill(SLMistPalette.online.opacity(0.09))
-                            .frame(width: 56, height: 56)
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(SLMistPalette.online)
+                            .fill(SLMistPalette.tertiaryInk)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(summary.map { "Session Closed · \($0.formattedTime)" } ?? "Session Closed")
+                            .font(.system(.caption, design: .serif).italic().monospacedDigit())
+                            .foregroundStyle(SLMistPalette.tertiaryInk)
                     }
-                    .padding(.top, 22)
+                    .padding(.top, 4)
 
                     Text("本次连接已结束")
-                        .font(.title3.weight(.bold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(SLMistPalette.ink)
 
                     Text(reason)
@@ -1098,140 +1009,42 @@ struct SLSessionReceiptCard: View {
                         .foregroundStyle(SLMistPalette.secondaryInk)
                         .multilineTextAlignment(.center)
                         .lineSpacing(3)
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 8)
+                }
 
-                    if let summary {
-                        SLStatusCapsule(text: "结束于 \(summary.formattedTime)", tint: SLMistPalette.secondaryInk)
+                SLCeramicInsetGroup(cornerRadius: 20) {
+                    VStack(spacing: 0) {
+                        receiptRow(label: "主机", value: hostText, mono: true)
+                        SLCeramicInsetDivider()
+                        receiptRow(label: "时长", value: durationText, mono: true)
+                        SLCeramicInsetDivider()
+                        receiptRow(label: "通道与延迟", value: routeText, mono: true)
+                        SLCeramicInsetDivider()
+                        receiptRow(label: "最后焦点", value: focusText, mono: false)
                     }
                 }
-                .padding(.bottom, 18)
-
-                Rectangle()
-                    .fill(SLMistPalette.hairline)
-                    .frame(height: 0.5)
-
-                telemetryGrid
-                    .padding(14)
             }
         }
     }
 
-    private var telemetryGrid: some View {
-        let hostText: String = {
-            if let summary, !summary.host.isEmpty { return summary.host }
-            return fallbackHost ?? "未记录主机"
-        }()
-        let durationText = summary?.formattedDuration ?? "—"
-        let routeText = summary?.formattedRoute ?? "双路径就绪"
-        let focusText = summary.map { "\($0.modeLabel) · \($0.lastTargetName)" } ?? "SL 工作室"
-
-        return VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                receiptMetric(icon: "desktopcomputer", label: "目标主机", value: hostText, mono: true)
-                receiptMetric(icon: "clock", label: "连接时长", value: durationText, mono: true)
-            }
-            HStack(spacing: 8) {
-                receiptMetric(icon: "bolt.horizontal", label: "通道与延迟", value: routeText, mono: true)
-                receiptMetric(icon: "macwindow", label: "最后焦点", value: focusText, mono: false)
-            }
-        }
-    }
-
-    private func receiptMetric(icon: String, label: String, value: String, mono: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(SLMistPalette.tertiaryInk)
-                Text(label)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(SLMistPalette.tertiaryInk)
-            }
+    private func receiptRow(label: String, value: String, mono: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.footnote)
+                .foregroundStyle(SLMistPalette.secondaryInk)
+            Spacer(minLength: 10)
             Text(verbatim: value)
-                .font(mono ? .caption.weight(.semibold).monospacedDigit() : .caption.weight(.semibold))
+                .font(mono ? .footnote.weight(.medium).monospacedDigit() : .footnote.weight(.medium))
                 .foregroundStyle(SLMistPalette.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SLMistPalette.recessed.opacity(0.62), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 16)
+        .frame(minHeight: 44)
     }
 }
 
-/// Side-by-side quick mode resume cards shown on the Ended screen when a paired host is ready.
-struct SLQuickReentryDeck: View {
-    let preferredVideo: Bool
-    let onOpenStudio: () -> Void
-    let onOpenVideo: () -> Void
-
-    var body: some View {
-        HStack(spacing: 10) {
-            reentryTile(
-                symbol: "sparkles",
-                tint: SLMistPalette.cyan,
-                title: "SL 工作室",
-                subtitle: "轻量化对话与伙伴舞台",
-                highlighted: !preferredVideo,
-                action: onOpenStudio
-            )
-            reentryTile(
-                symbol: "macwindow",
-                tint: SLMistPalette.ink,
-                title: "远程屏幕",
-                subtitle: "实时桌面与精准触控",
-                highlighted: preferredVideo,
-                action: onOpenVideo
-            )
-        }
-    }
-
-    private func reentryTile(
-        symbol: String,
-        tint: Color,
-        title: String,
-        subtitle: String,
-        highlighted: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            SLCeramicCard(cornerRadius: 20) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Image(systemName: symbol)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(tint)
-                            .frame(width: 32, height: 32)
-                            .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        Spacer()
-                        if highlighted {
-                            Text("上次")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(SLMistPalette.secondaryInk)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(SLMistPalette.recessed, in: Capsule())
-                        }
-                    }
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(SLMistPalette.ink)
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(SLMistPalette.secondaryInk)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .buttonStyle(SoftPress(fade: false))
-    }
-}
-
-/// Sculpted ceramic hero card for Waiting / Locked / Failed / Keychain transient states.
+/// Frosted ceramic card for Waiting / Locked / Failed / Keychain transient states.
 struct SLTransientHeroCard: View {
     let symbol: String
     let accent: Color
@@ -1241,86 +1054,94 @@ struct SLTransientHeroCard: View {
     var highlightCode: String? = nil
 
     var body: some View {
-        SLCeramicCard(cornerRadius: 28) {
-            VStack(spacing: 14) {
+        SLCeramicPanel(cornerRadius: 28, padding: 22) {
+            VStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .strokeBorder(accent.opacity(0.24), lineWidth: 1.0)
-                        .frame(width: 74, height: 74)
-                    Circle()
-                        .fill(accent.opacity(0.10))
-                        .frame(width: 58, height: 58)
+                        .fill(SLMistPalette.ceramicGrey)
+                        .frame(width: 56, height: 56)
                     Image(systemName: symbol)
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.system(size: 22, weight: .medium))
                         .foregroundStyle(accent)
                 }
 
-                SLStatusCapsule(text: badge, tint: accent)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 6, height: 6)
+                    Text(badge)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                }
 
                 Text(title)
-                    .font(.title3.weight(.bold))
+                    .font(.title3.weight(.semibold))
                     .foregroundStyle(SLMistPalette.ink)
                     .multilineTextAlignment(.center)
 
                 if let code = highlightCode, !code.isEmpty {
                     Text(verbatim: code)
-                        .font(.system(size: 28, weight: .bold, design: .monospaced))
+                        .font(.system(size: 26, weight: .semibold, design: .monospaced))
                         .tracking(5)
                         .foregroundStyle(SLMistPalette.ink)
                         .padding(.horizontal, 20)
                         .padding(.vertical, 10)
-                        .background(SLMistPalette.recessed, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(SLMistPalette.insetFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
                 if !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(SLMistPalette.secondaryInk)
-                        .lineSpacing(4)
+                        .lineSpacing(3.5)
                         .multilineTextAlignment(.center)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
         }
     }
 }
 
-// MARK: - 6. Subpage 5: SL Studio Roster Rail & Empty Workspace Deck
+// MARK: - 6. Subpage 5: SL Studio Sliding Companion Segmented Rail & Quiet Empty State
 
-/// Interactive 5-companion live roster strip directly beneath the hand-drawn Studio stage.
+/// Sliding ceramic-grey / obsidian capsule roster rail for the 5 Studio companions.
 struct SLStudioAgentRosterBar: View {
     let selected: StudioAgentID
     let states: [StudioAgentID: StudioAgentWorkState]
     let statusLabel: (StudioAgentID) -> String
     let onSelect: (StudioAgentID) -> Void
 
+    @Namespace private var rosterNS
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
+            HStack(spacing: 4) {
                 ForEach(StudioAgentID.allCases) { id in
                     let isSelected = id == selected
                     let state = states[id] ?? .idle
-                    SLStudioRosterChip(
+                    SLStudioRosterSegmentButton(
                         title: id.title,
                         duty: shortDuty(for: state, fallback: statusLabel(id)),
                         dotColor: dotColor(for: state),
-                        selected: isSelected
+                        selected: isSelected,
+                        namespace: rosterNS
                     ) {
-                        onSelect(id)
+                        withAnimation(SLMistMotion.animation(reduceMotion: reduceMotion)) {
+                            onSelect(id)
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 2)
+            .padding(4)
+            .background(SLMistPalette.insetFill, in: Capsule())
         }
     }
 
     private func dotColor(for state: StudioAgentWorkState) -> Color {
         switch state {
         case .thinking, .streaming: SLMistPalette.working
-        case .waiting: SLMistPalette.cyan
+        case .waiting: SLMistPalette.ink
         case .completed: SLMistPalette.online
         case .overworked: SLMistPalette.danger
         case .idle, .resting: SLMistPalette.tertiaryInk.opacity(0.65)
@@ -1339,48 +1160,44 @@ struct SLStudioAgentRosterBar: View {
     }
 }
 
-private struct SLStudioRosterChip: View {
+private struct SLStudioRosterSegmentButton: View {
     let title: String
     let duty: String
     let dotColor: Color
     let selected: Bool
+    let namespace: Namespace.ID
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5.5) {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 6.5, height: 6.5)
+                    .frame(width: 6, height: 6)
                 Text(title)
                     .font(.footnote.weight(selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? Color.white : SLMistPalette.ink)
+                    .foregroundStyle(selected ? SLMistPalette.obsidianText : SLMistPalette.ink)
                 Text(duty)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(selected ? Color.white.opacity(0.72) : SLMistPalette.tertiaryInk)
+                    .foregroundStyle(selected ? SLMistPalette.obsidianText.opacity(0.68) : SLMistPalette.tertiaryInk)
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 36)
+            .frame(minHeight: 34)
             .background {
                 if selected {
                     Capsule()
-                        .fill(SLMistPalette.charcoal)
-                        .shadow(color: SLMistPalette.charcoal.opacity(0.20), radius: 8, y: 3)
-                } else {
-                    Capsule()
-                        .fill(SLMistPalette.ceramic)
-                        .overlay { Capsule().strokeBorder(SLMistPalette.hairline, lineWidth: 0.65) }
+                        .fill(SLMistPalette.obsidian)
+                        .matchedGeometryEffect(id: "sl-studio-roster-pill", in: namespace)
                 }
             }
-            .frame(minHeight: 42)
-            .contentShape(Rectangle())
+            .contentShape(Capsule())
         }
-        .buttonStyle(SoftPress(fade: false))
+        .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
-/// Refined gallery empty-conversation card for SL Studio (zero cartoon doodles).
+/// Quiet frosted inset empty-conversation state for SL Studio.
 struct SLStudioEmptyState: View {
     let agentTitle: String
     let seatLabel: String
@@ -1389,50 +1206,47 @@ struct SLStudioEmptyState: View {
     let onOpenBoard: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(SLMistPalette.recessed)
-                    .frame(width: 48, height: 48)
-                Image(systemName: "bubble.left.and.text.bubble.right")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(SLMistPalette.secondaryInk)
-            }
-
-            VStack(spacing: 5) {
-                Text("\(agentTitle) · \(dutyLabel)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SLMistPalette.ink)
-                Text("暂无对话记录 · 工位「\(seatLabel)」，轻点上方舞台角色或连接在线窗口即可沟通")
-                    .font(.caption)
-                    .foregroundStyle(SLMistPalette.secondaryInk)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .padding(.horizontal, 18)
-            }
-
-            HStack(spacing: 8) {
-                Button(action: onInspect) {
-                    Label("伙伴详情", systemImage: "person.text.rectangle")
-                        .font(.caption.weight(.medium))
+        SLCeramicInsetGroup(cornerRadius: 20, padding: 18) {
+            VStack(spacing: 12) {
+                VStack(spacing: 4) {
+                    Text("\(agentTitle) · \(dutyLabel)")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(SLMistPalette.ink)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(SLMistPalette.recessed, in: Capsule())
+                    Text("暂无对话记录 · 工位「\(seatLabel)」，轻点上方舞台角色或连接在线窗口即可沟通")
+                        .font(.caption)
+                        .foregroundStyle(SLMistPalette.secondaryInk)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(3)
                 }
-                Button(action: onOpenBoard) {
-                    Label("白板工单", systemImage: "list.bullet.rectangle")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(SLMistPalette.ink)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(SLMistPalette.recessed, in: Capsule())
+
+                HStack(spacing: 8) {
+                    Button(action: onInspect) {
+                        Label("伙伴详情", systemImage: "person.text.rectangle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(SLMistPalette.ink)
+                            .padding(.horizontal, 13)
+                            .frame(minHeight: 34)
+                            .background(SLMistPalette.hairlineCapsuleFill, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(SLMistPalette.hairlineCapsuleStroke, lineWidth: 1)
+                            }
+                    }
+                    Button(action: onOpenBoard) {
+                        Label("白板工单", systemImage: "list.bullet.rectangle")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(SLMistPalette.ink)
+                            .padding(.horizontal, 13)
+                            .frame(minHeight: 34)
+                            .background(SLMistPalette.hairlineCapsuleFill, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(SLMistPalette.hairlineCapsuleStroke, lineWidth: 1)
+                            }
+                    }
                 }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .padding(.horizontal, 12)
     }
 }
