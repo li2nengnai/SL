@@ -214,28 +214,15 @@ struct RemoteVideoBar: View {
     }
 
     private var statusBar: some View {
-        Button(action: onHide) {
-            HStack(spacing: 6) {
-                Circle().fill(client.isViewReady ? Color.green : .orange).frame(width: 6, height: 6)
-                Text(client.slotDisplayName(client.lockedSlot))
-                Text(status)
-                if client.videoFPS > 0 && !client.isSelectingWindow {
-                    Text("\(client.videoFPS) FPS").monospacedDigit()
-                    if let rtt = client.rttMs {
-                        Text("\(rtt) ms").monospacedDigit()
-                            .foregroundStyle(rtt > 150 ? Color.orange : .white)
-                    }
-                    Image(systemName: client.activeRouteLabel == "直连" ? "bolt.fill" : "globe")
-                        .accessibilityLabel(client.activeRouteLabel)
-                }
-                Image(systemName: "chevron.down")
-            }
-            .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-            .padding(.horizontal, 10).frame(minHeight: 24)
-            .background(.white.opacity(0.1), in: Capsule())
-        }
-        .accessibilityHint("收起控制条")
-        .accessibilityIdentifier("remote-video-status")
+        RemoteLandscapeStatusPill(
+            telemetry: client.telemetry,
+            isViewReady: client.isViewReady,
+            isSelectingWindow: client.isSelectingWindow,
+            slotTitle: client.slotDisplayName(client.lockedSlot),
+            statusText: status,
+            activeRouteLabel: client.activeRouteLabel,
+            onHide: onHide
+        )
     }
 
     private var tools: some View {
@@ -316,6 +303,41 @@ struct RemoteVideoBar: View {
         .background(Color(red: 0.06, green: 0.08, blue: 0.11).opacity(0.94),
                     in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 8).padding(.vertical, 4)
+    }
+}
+
+private struct RemoteLandscapeStatusPill: View {
+    @ObservedObject var telemetry: RemoteTelemetry
+    let isViewReady: Bool
+    let isSelectingWindow: Bool
+    let slotTitle: String
+    let statusText: String
+    let activeRouteLabel: String
+    let onHide: () -> Void
+
+    var body: some View {
+        Button(action: onHide) {
+            HStack(spacing: 6) {
+                Circle().fill(isViewReady ? Color.green : .orange).frame(width: 6, height: 6)
+                Text(slotTitle)
+                Text(statusText)
+                if telemetry.videoFPS > 0 && !isSelectingWindow {
+                    Text("\(telemetry.videoFPS) FPS").monospacedDigit()
+                    if let rtt = telemetry.rttMs {
+                        Text("\(rtt) ms").monospacedDigit()
+                            .foregroundStyle(rtt > 150 ? Color.orange : .white)
+                    }
+                    Image(systemName: activeRouteLabel == "直连" ? "bolt.fill" : "globe")
+                        .accessibilityLabel(activeRouteLabel)
+                }
+                Image(systemName: "chevron.down")
+            }
+            .font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            .padding(.horizontal, 10).frame(minHeight: 24)
+            .background(.white.opacity(0.1), in: Capsule())
+        }
+        .accessibilityHint("收起控制条")
+        .accessibilityIdentifier("remote-video-status")
     }
 }
 
@@ -467,13 +489,30 @@ struct RemotePortraitToolbar: View {
     }
 }
 
+/// Two-stage non-linear pointer acceleration curve:
+/// Stage 1 (`<= 140 pt/s`) slows down to `0.58...1.0x` for pixel-accurate targeting;
+/// Stage 2 (`> 140 pt/s`) smoothly ramps up to `2.45x` so a single brisk thumb flick crosses a full desktop.
+enum TrackpadAcceleration {
+    static func gain(forSpeed speed: CGFloat) -> CGFloat {
+        if speed <= 140.0 {
+            let t = min(1.0, max(0.0, speed / 140.0))
+            return 0.58 + 0.42 * t
+        }
+        let excess = min(1.0, (speed - 140.0) / 860.0)
+        return 1.0 + 1.45 * excess * (2.0 - excess)
+    }
+}
+
 /// Clean warm-paper recessed frosted trackpad (`rgba(224,224,222,0.52)` with 12pt canvas grid showing through)
 /// paired with a compact top tactile shortcut strip (`Esc`、`Tab`、`粘贴`、`回车`、`右键`).
-/// Zero X/Y coordinate bar and zero 4-corner calibration marks.
+/// Long-press `Esc` sends `Ctrl+C`; long-press `Tab` sends `↑`. Zero X/Y coordinate bar and zero 4-corner marks.
 struct RemoteTrackpadPad: View {
     @ObservedObject var client: RemoteClient
     @Binding var cursor: CGPoint
     @Binding var padActive: Bool
+
+    @State private var tapHapticCount = 0
+    @State private var rescueHapticCount = 0
 
     private let touchShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
 
@@ -482,6 +521,8 @@ struct RemoteTrackpadPad: View {
             shortcutKeyStrip
             touchSurface
         }
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.55), trigger: tapHapticCount)
+        .sensoryFeedback(.impact(weight: .medium, intensity: 0.80), trigger: rescueHapticCount)
         .accessibilityElement(children: .contain)
     }
 
@@ -489,68 +530,89 @@ struct RemoteTrackpadPad: View {
         let canKey = client.canPoint && !client.lockedManualOnly
         let canPaste = client.isInputReady && !client.lockedManualOnly
         return HStack(spacing: 6) {
-            tactileKey("Esc", enabled: canKey) {
-                padActive = true
-                client.sendPointer("key", at: cursor, key: "esc")
-            }
-
-            tactileKey("Tab", enabled: canKey) {
-                padActive = true
-                client.sendPointer("key", at: cursor, key: "tab")
-            }
-
-            tactileKey("粘贴", enabled: canPaste) {
-                if client.clipboardPayload != nil {
-                    client.pasteComputerClipboard(autoEnter: false)
-                } else {
-                    client.pastePhoneClipboard(autoEnter: false)
+            RemoteTactileShortcutKey(
+                title: "Esc",
+                enabled: canKey,
+                hint: "长按发送 Ctrl+C 中断命令",
+                onTap: {
+                    padActive = true
+                    tapHapticCount += 1
+                    client.sendPointer("key", at: cursor, key: "esc")
+                },
+                onLongPress: {
+                    padActive = true
+                    rescueHapticCount += 1
+                    client.sendPointer("key", at: cursor, key: "copy")
+                    client.notifyUser("已发送 Ctrl+C")
                 }
-            }
+            )
+
+            RemoteTactileShortcutKey(
+                title: "Tab",
+                enabled: canKey,
+                hint: "长按发送上方向键调出上一条命令",
+                onTap: {
+                    padActive = true
+                    tapHapticCount += 1
+                    client.sendPointer("key", at: cursor, key: "tab")
+                },
+                onLongPress: {
+                    padActive = true
+                    rescueHapticCount += 1
+                    client.sendPointer("key", at: cursor, key: "up")
+                    client.notifyUser("已发送 ↑")
+                }
+            )
+
+            RemoteTactileShortcutKey(
+                title: "粘贴",
+                enabled: canPaste,
+                onTap: {
+                    tapHapticCount += 1
+                    if client.clipboardPayload != nil {
+                        client.pasteComputerClipboard(autoEnter: false)
+                    } else {
+                        client.pastePhoneClipboard(autoEnter: false)
+                    }
+                }
+            )
             .contextMenu {
                 Button("粘贴手机剪贴板", systemImage: "iphone.and.arrow.forward") {
+                    tapHapticCount += 1
                     client.pastePhoneClipboard(autoEnter: false)
                 }
                 if let clip = client.clipboardPayload {
                     Button("粘贴电脑剪贴板（\(clip.charCount)字）", systemImage: "doc.on.clipboard.fill") {
+                        tapHapticCount += 1
                         client.pasteComputerClipboard(autoEnter: false)
                     }
                 }
                 Button("取回电脑剪贴板", systemImage: "arrow.down.doc") {
+                    tapHapticCount += 1
                     client.pullClipboardFromComputer()
                 }
             }
 
-            tactileKey("回车", enabled: canKey) {
-                padActive = true
-                client.sendPointer("key", at: cursor, key: "enter")
-            }
-
-            tactileKey("右键", enabled: client.canPoint) {
-                padActive = true
-                client.sendPointer("right_click", at: cursor, wheel: 0)
-            }
-        }
-    }
-
-    private func tactileKey(_ title: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        let keyShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(enabled ? SLMistPalette.ink : SLMistPalette.tertiaryInk)
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .background {
-                    keyShape
-                        .fill(SLMistPalette.hairlineCapsuleFill)
-                        .overlay {
-                            keyShape.strokeBorder(SLMistPalette.hairlineCapsuleStroke.opacity(0.65), lineWidth: 0.8)
-                        }
-                        .shadow(color: SLMistPalette.shadowAmbient, radius: 3, x: 0, y: 1.5)
+            RemoteTactileShortcutKey(
+                title: "回车",
+                enabled: canKey,
+                onTap: {
+                    padActive = true
+                    tapHapticCount += 1
+                    client.sendPointer("key", at: cursor, key: "enter")
                 }
-                .contentShape(keyShape)
+            )
+
+            RemoteTactileShortcutKey(
+                title: "右键",
+                enabled: client.canPoint,
+                onTap: {
+                    padActive = true
+                    tapHapticCount += 1
+                    client.sendPointer("right_click", at: cursor, wheel: 0)
+                }
+            )
         }
-        .buttonStyle(SLObsidianPressStyle())
-        .disabled(!enabled)
     }
 
     private var touchSurface: some View {
@@ -579,12 +641,14 @@ struct RemoteTrackpadPad: View {
 
                 if client.canPoint {
                     TrackpadTouchBridge(
-                        onMove: { delta in
+                        onMove: { delta, velocity in
                             padActive = true
+                            let speed = hypot(velocity.x, velocity.y)
+                            let gain = TrackpadAcceleration.gain(forSpeed: speed)
                             let scaleX = max(geo.size.width, 180.0)
                             let scaleY = max(geo.size.height, 130.0)
-                            cursor.x = min(1.0, max(0.0, cursor.x + delta.x / scaleX))
-                            cursor.y = min(1.0, max(0.0, cursor.y + delta.y / scaleY))
+                            cursor.x = min(1.0, max(0.0, cursor.x + (delta.x * gain) / scaleX))
+                            cursor.y = min(1.0, max(0.0, cursor.y + (delta.y * gain) / scaleY))
                         },
                         onClick: {
                             padActive = true
@@ -592,6 +656,7 @@ struct RemoteTrackpadPad: View {
                         },
                         onRightClick: {
                             padActive = true
+                            tapHapticCount += 1
                             client.sendPointer("right_click", at: cursor, wheel: 0)
                         },
                         onScroll: { wheel in
@@ -606,14 +671,13 @@ struct RemoteTrackpadPad: View {
     }
 
     private var centerHint: some View {
-        VStack(spacing: 5) {
-            Text(hintText)
-                .font(.caption)
-                .foregroundStyle(SLMistPalette.tertiaryInk)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-        }
-        .allowsHitTesting(false)
+        Text(hintText)
+            .font(.caption)
+            .foregroundStyle(SLMistPalette.tertiaryInk)
+            .multilineTextAlignment(.center)
+            .lineSpacing(3)
+            .padding(.horizontal, 24)
+            .allowsHitTesting(false)
     }
 
     private var hintText: String {
@@ -623,12 +687,58 @@ struct RemoteTrackpadPad: View {
         if !client.canPoint {
             return "当前窗口为只读状态，请在电脑端开启操控"
         }
-        return "单指滑移 · 轻点左键 · 长按右键 · 双指滚屏"
+        return "单指变速滑移 · 轻点左键 · 长按右键 · 双指滚屏\n长按 Esc 发 Ctrl+C · 长按 Tab 发 ↑"
+    }
+}
+
+private struct RemoteTactileShortcutKey: View {
+    let title: String
+    let enabled: Bool
+    var hint: String? = nil
+    let onTap: () -> Void
+    var onLongPress: (() -> Void)? = nil
+
+    @State private var longPressConsumedAt: Date = .distantPast
+    private let keyShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+    var body: some View {
+        Button {
+            guard Date().timeIntervalSince(longPressConsumedAt) > 0.6 else {
+                longPressConsumedAt = .distantPast
+                return
+            }
+            onTap()
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(enabled ? SLMistPalette.ink : SLMistPalette.tertiaryInk)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background {
+                    keyShape
+                        .fill(SLMistPalette.hairlineCapsuleFill)
+                        .overlay {
+                            keyShape.strokeBorder(SLMistPalette.hairlineCapsuleStroke.opacity(0.65), lineWidth: 0.8)
+                        }
+                        .shadow(color: SLMistPalette.shadowAmbient, radius: 3, x: 0, y: 1.5)
+                }
+                .contentShape(keyShape)
+        }
+        .buttonStyle(SLObsidianPressStyle())
+        .disabled(!enabled)
+        .accessibilityHint(hint ?? "")
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.42)
+                .onEnded { _ in
+                    guard enabled, let onLongPress else { return }
+                    longPressConsumedAt = Date()
+                    onLongPress()
+                }
+        )
     }
 }
 
 private struct TrackpadTouchBridge: UIViewRepresentable {
-    let onMove: (CGPoint) -> Void
+    let onMove: (CGPoint, CGPoint) -> Void
     let onClick: () -> Void
     let onRightClick: () -> Void
     let onScroll: (Int) -> Void
@@ -670,7 +780,8 @@ private struct TrackpadTouchBridge: UIViewRepresentable {
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
             guard gesture.state == .began || gesture.state == .changed else { return }
             let delta = gesture.translation(in: gesture.view)
-            bridge.onMove(delta)
+            let velocity = gesture.velocity(in: gesture.view)
+            bridge.onMove(delta, velocity)
             gesture.setTranslation(.zero, in: gesture.view)
         }
 
@@ -745,489 +856,4 @@ struct StudioLine: Identifiable {
     let time = Date()
     let text: String
     let sent: Bool
-}
-
-/// Top liquid droplet banner emerging cleanly below the Dynamic Island for ~0.8s on Agent switches.
-struct RemoteIslandDroplet: View {
-    let text: String?
-    let reduceMotion: Bool
-
-    var body: some View {
-        ZStack {
-            if let text, !text.isEmpty {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 6, height: 6)
-                    Text(text)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 30)
-                .slGlass(in: Capsule(), style: .clear, interactive: false)
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .asymmetric(
-                            insertion: .scale(scale: 0.45, anchor: .top).combined(with: .offset(y: -18)).combined(with: .opacity),
-                            removal: .scale(scale: 0.55, anchor: .top).combined(with: .offset(y: -16)).combined(with: .opacity)
-                        )
-                )
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.72), value: text)
-        .allowsHitTesting(false)
-    }
-}
-
-/// Single-finger light-curtain (Before / Live) overlay for UI review and diff verification.
-struct RemoteGhostCompareOverlay: View {
-    let snapshot: UIImage
-    @Binding var splitRatio: CGFloat
-    let onDismiss: () -> Void
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = max(1, geo.size.width)
-            let h = max(1, geo.size.height)
-            let splitX = max(24, min(w - 24, w * splitRatio))
-
-            ZStack(alignment: .leading) {
-                Image(uiImage: snapshot)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: w, height: h)
-                    .mask(
-                        HStack(spacing: 0) {
-                            Rectangle().frame(width: splitX)
-                            Spacer(minLength: 0)
-                        }
-                    )
-                    .allowsHitTesting(false)
-
-                // Luminous vertical curtain line
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.white.opacity(0.15), .white.opacity(0.92), .white.opacity(0.15)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 2, height: h)
-                    .shadow(color: .white.opacity(0.65), radius: 6, x: 0, y: 0)
-                    .position(x: splitX, y: h / 2)
-                    .allowsHitTesting(false)
-
-                // Draggable glass handle
-                HStack(spacing: 3) {
-                    Image(systemName: "chevron.left").font(.system(size: 10, weight: .bold))
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
-                }
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .slGlass(in: Circle(), style: .clear, interactive: true)
-                .position(x: splitX, y: h * 0.5)
-                .allowsHitTesting(false)
-
-                // Subtle top tags
-                VStack {
-                    HStack {
-                        Text("定格快照")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 26)
-                            .slGlass(in: Capsule(), style: .clear)
-                        Spacer()
-                        Button(action: onDismiss) {
-                            Label("退出对比", systemImage: "xmark")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .frame(height: 30)
-                                .slGlass(in: Capsule(), style: .clear, interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(SoftPress(fade: false))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 56)
-                    Spacer()
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { val in
-                        splitRatio = max(0.06, min(0.94, val.location.x / w))
-                    }
-            )
-            .accessibilityLabel("单指光幕对比，左右拖动查看差异")
-        }
-    }
-}
-
-/// Curved Liquid Glass rail shape whose rounded caps sit concentrically around the arc slots.
-struct ArcTrackShape: InsettableShape {
-    let radius: CGFloat
-    let startDeg: Double
-    let endDeg: Double
-    let trackWidth: CGFloat
-    let mirrored: Bool
-    var insetAmount: CGFloat = 0
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        var arc = Path()
-        arc.addArc(
-            center: center,
-            radius: radius,
-            startAngle: .degrees(-startDeg),
-            endAngle: .degrees(-endDeg),
-            clockwise: mirrored
-        )
-        let effectiveWidth = max(2, trackWidth - insetAmount * 2)
-        return arc.strokedPath(StrokeStyle(lineWidth: effectiveWidth, lineCap: .round))
-    }
-
-    func inset(by amount: CGFloat) -> ArcTrackShape {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
-}
-
-struct RemoteArcOrbSwitcher: View {
-    static let orbDiameter: CGFloat = 44
-    static let trackWidth: CGFloat = 56
-    static let anchorDiameter: CGFloat = 54
-    static let deadzoneRadius: CGFloat = 34
-
-    let slots: [RemoteAgentSlot]
-    let currentSlot: String
-    let isAnyOutputting: Bool
-    let reduceMotion: Bool
-    var containerWidth: CGFloat = 393
-    var mirrored: Bool = false
-    @Binding var isExpanded: Bool
-    let onSelectSlot: (String) -> Void
-
-    @Namespace private var orbNS
-    @State private var hoveredSlot: String?
-    @State private var dragActive = false
-    @State private var pulse = false
-
-    private var visibleEntries: [RemoteAgentSlot] {
-        let filtered = slots.filter { !($0.collapseWhenOffline && !$0.online) }
-        let full = RemoteAgentSlot(slot: "full_screen", name: "全屏", online: true, manualOnly: false, activeOutput: false, collapseWhenOffline: false)
-        return filtered + [full]
-    }
-
-    static func arcAngles(for total: Int, mirrored: Bool = false) -> (startDeg: Double, endDeg: Double) {
-        let start = total <= 5 ? 178.0 : 180.0
-        let end = total <= 5 ? 90.0 : 88.0
-        return mirrored ? (180.0 - start, 180.0 - end) : (start, end)
-    }
-
-    static func fanRadius(for total: Int, containerWidth: CGFloat) -> CGFloat {
-        // Guaranteed >=16pt net clearance (chord >= 61pt for a 46pt selection beside a 44pt orb) without dropping below anchor centerline
-        let base: CGFloat = total <= 5 ? 161 : 192
-        let anchorInset: CGFloat = 18 + anchorDiameter / 2 // 45pt
-        let edgeSafe: CGFloat = 14 + orbDiameter / 2       // 36pt
-        let maxReach = max(96, containerWidth - anchorInset - edgeSafe)
-        return min(base, maxReach)
-    }
-
-    static func satelliteOffset(index: Int, total: Int, containerWidth: CGFloat, mirrored: Bool = false) -> CGSize {
-        let radius = fanRadius(for: total, containerWidth: containerWidth)
-        let (startDeg, endDeg) = arcAngles(for: total, mirrored: mirrored)
-        guard total > 1 else {
-            return CGSize(width: mirrored ? radius : -radius, height: 0)
-        }
-        let t = Double(index) / Double(max(1, total - 1))
-        let rad = (startDeg + (endDeg - startDeg) * t) * .pi / 180.0
-        return CGSize(width: CGFloat(cos(rad)) * radius, height: CGFloat(-sin(rad)) * radius)
-    }
-
-    static func hitTestSlot(translation: CGSize, entries: [RemoteAgentSlot], containerWidth: CGFloat, mirrored: Bool = false) -> String? {
-        let dist = hypot(translation.width, translation.height)
-        guard dist >= deadzoneRadius, !entries.isEmpty else { return nil }
-        let (startDeg, endDeg) = arcAngles(for: entries.count, mirrored: mirrored)
-        var deg = atan2(Double(-translation.height), Double(translation.width)) * 180.0 / .pi
-        if !mirrored && deg < -90 { deg += 360 }
-        let lo = min(startDeg, endDeg) - 16.0
-        let hi = max(startDeg, endDeg) + 16.0
-        guard deg >= lo && deg <= hi else { return nil }
-        var best: (String, Double)?
-        for (idx, item) in entries.enumerated() {
-            let t = entries.count > 1 ? Double(idx) / Double(entries.count - 1) : 0
-            let slotDeg = startDeg + (endDeg - startDeg) * t
-            let diff = abs(deg - slotDeg)
-            if best == nil || diff < best!.1 {
-                best = (item.slot, diff)
-            }
-        }
-        return best?.0
-    }
-
-    private var expandAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.74, blendDuration: 0.08)
-    }
-
-    private var selectionAnimation: Animation? {
-        reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.74)
-    }
-
-    private var collapseAnimation: Animation? {
-        // Critically damped spring prevents off-screen overshoot on collapse
-        reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.96)
-    }
-
-    private func activeSlotID(in entries: [RemoteAgentSlot]) -> String? {
-        if let hoveredSlot { return hoveredSlot }
-        if !dragActive, entries.contains(where: { $0.slot == currentSlot }) {
-            return currentSlot
-        }
-        return nil
-    }
-
-    var body: some View {
-        let entries = visibleEntries
-        let arcR = Self.fanRadius(for: entries.count, containerWidth: containerWidth)
-        let angles = Self.arcAngles(for: entries.count, mirrored: mirrored)
-        let activeID = activeSlotID(in: entries)
-        let trackShape = ArcTrackShape(
-            radius: arcR,
-            startDeg: angles.startDeg,
-            endDeg: angles.endDeg,
-            trackWidth: Self.trackWidth,
-            mirrored: mirrored
-        )
-
-        // Outer ZStack stays strictly 54x54 so expanding never shifts the anchor center.
-        SLGlassGroup(spacing: 4) {
-            ZStack {
-                if isExpanded {
-                    ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
-                        let off = Self.satelliteOffset(index: idx, total: entries.count, containerWidth: containerWidth, mirrored: mirrored)
-                        let selected = activeID == item.slot
-                        let online = item.online || item.slot == "full_screen"
-                        Button {
-                            withAnimation(collapseAnimation) {
-                                isExpanded = false
-                                hoveredSlot = nil
-                            }
-                            onSelectSlot(item.slot)
-                        } label: {
-                            ZStack {
-                                VStack(spacing: 2) {
-                                    Image(systemName: item.symbolName)
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text(item.name)
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.72)
-                                        .frame(width: 30)
-                                        .fixedSize()
-                                }
-                                .foregroundStyle(Color.white.opacity(online ? 1 : 0.6))
-
-                                if item.activeOutput {
-                                    Circle()
-                                        .fill(Color(red: 0.204, green: 0.780, blue: 0.349))
-                                        .overlay(Circle().strokeBorder(selected ? Color.white : Color.black, lineWidth: 1))
-                                        .frame(width: 7, height: 7)
-                                        .frame(width: 32, height: 32, alignment: .topTrailing)
-                                        .offset(x: -5, y: 5)
-                                }
-                            }
-                        }
-                        .buttonBorderShape(.circle)
-                        .controlSize(.small)
-                        .slGlassButton(prominent: selected)
-                        .tint(Color(red: 0.25, green: 0.36, blue: 0.46))
-                        .slGlassID(item.slot, in: orbNS)
-                        .frame(width: Self.orbDiameter, height: Self.orbDiameter)
-                        .contentShape(Circle())
-                        .scaleEffect(selected ? 1.03 : 1.0, anchor: .center)
-                        .animation(selectionAnimation, value: selected)
-                        .offset(off)
-                        .zIndex(selected ? 1.5 : 1.0)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .asymmetric(
-                                    insertion: .offset(x: -off.width, y: -off.height)
-                                        .combined(with: .scale(scale: 0.25, anchor: .center))
-                                        .combined(with: .opacity),
-                                    removal: .offset(x: -off.width, y: -off.height)
-                                        .combined(with: .scale(scale: 0.20, anchor: .center))
-                                        .combined(with: .opacity)
-                                )
-                        )
-                        .accessibilityLabel(item.name)
-                    }
-                }
-
-                Image(systemName: isExpanded ? "xmark" : "cloud.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .scaleEffect(isAnyOutputting && pulse ? 1.12 : 1)
-                    .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
-                    .slGlass(in: Circle(), style: .remote, interactive: true)
-                    .slGlassID("orb-anchor", in: orbNS)
-                    .contentShape(Circle())
-                    .zIndex(2)
-                    .onTapGesture {
-                        withAnimation(isExpanded ? collapseAnimation : expandAnimation) {
-                            isExpanded.toggle()
-                            hoveredSlot = nil
-                        }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 6)
-                            .onChanged { val in
-                                if !isExpanded {
-                                    withAnimation(expandAnimation) {
-                                        isExpanded = true
-                                    }
-                                }
-                                dragActive = true
-                                let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
-                                if hit != hoveredSlot {
-                                    withAnimation(selectionAnimation) {
-                                        hoveredSlot = hit
-                                    }
-                                }
-                            }
-                            .onEnded { val in
-                                let hit = Self.hitTestSlot(translation: val.translation, entries: entries, containerWidth: containerWidth, mirrored: mirrored)
-                                dragActive = false
-                                withAnimation(collapseAnimation) {
-                                    isExpanded = false
-                                    hoveredSlot = nil
-                                }
-                                if let hit {
-                                    onSelectSlot(hit)
-                                }
-                            }
-                    )
-                    .sensoryFeedback(.selection, trigger: hoveredSlot)
-                    .accessibilityLabel("切换 Agent 窗口")
-                    .accessibilityHint("按住并向左上滑动选择 Agent，或轻点展开")
-            }
-            .frame(width: Self.anchorDiameter, height: Self.anchorDiameter)
-            .background {
-                if isExpanded {
-                    Color.clear
-                        .frame(width: arcR * 2 + Self.trackWidth, height: arcR * 2 + Self.trackWidth)
-                        .slGlass(in: trackShape, style: .clear, tint: Color.black.opacity(0.28))
-                        .slGlassID("orb-track", in: orbNS)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
-            }
-        }
-        .animation(isExpanded ? expandAnimation : collapseAnimation, value: isExpanded)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
-        }
-    }
-}
-
-/// Compact quick-tool strip above the single persistent bottom input capsule.
-struct RemoteCommandComposerBar: View {
-    var manualOnly: Bool = false
-    var hasDraft: Bool = false
-    var canGhostCompare: Bool = false
-    let onPasteOnly: () -> Void
-    let onSafeKey: (String) -> Void
-    let onScroll: (Int) -> Void
-    let onGhostCompare: () -> Void
-    let onClose: () -> Void
-
-    private var keys: [(label: String, key: String)] {
-        let base: [(label: String, key: String)] = [
-            ("回车 ↵", "enter"),
-            ("Esc", "esc"),
-            ("全选", "select_all"),
-            ("复制", "copy"),
-            ("退格", "backspace"),
-        ]
-        return manualOnly ? base.filter { $0.key != "enter" } : base
-    }
-
-    var body: some View {
-        SLGlassGroup(spacing: 8) {
-            HStack(spacing: 4) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Button { onScroll(360) } label: {
-                            Label("上滚", systemImage: "arrow.up")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(height: 32)
-                        }
-                        .slGlassButton()
-
-                        Button { onScroll(-360) } label: {
-                            Label("下滚", systemImage: "arrow.down")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(height: 32)
-                        }
-                        .slGlassButton()
-
-                        if !manualOnly {
-                            Button(action: onPasteOnly) {
-                                Text("仅粘贴")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(hasDraft ? .white : .white.opacity(0.55))
-                                    .frame(height: 32)
-                            }
-                            .slGlassButton()
-                            .disabled(!hasDraft)
-                            .accessibilityLabel("仅粘贴草稿不回车")
-                        }
-
-                        Button(action: onGhostCompare) {
-                            Label("定格对比", systemImage: "rectangle.lefthalf.inset.filled.arrow.left")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(canGhostCompare ? .white : .white.opacity(0.55))
-                                .frame(height: 32)
-                        }
-                        .slGlassButton()
-                        .disabled(!canGhostCompare)
-
-                        ForEach(keys, id: \.key) { item in
-                            Button { onSafeKey(item.key) } label: {
-                                Text(item.label)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(height: 32)
-                            }
-                            .slGlassButton()
-                        }
-                    }
-                }
-
-                Button(action: onClose) {
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                }
-                .slGlassButton()
-                .accessibilityLabel("收起快捷工具带")
-            }
-            .padding(.horizontal, 12)
-        }
-    }
 }

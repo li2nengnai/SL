@@ -540,9 +540,20 @@ private struct RemotePacket: Decodable, Sendable {
     let demo: Bool?
 }
 
+/// Isolated 1Hz FPS & heartbeat RTT observable so telemetry updates never invalidate `RemoteView`, trackpad, or Studio trees.
+@MainActor
+final class RemoteTelemetry: ObservableObject {
+    @Published fileprivate(set) var videoFPS = 0
+    @Published fileprivate(set) var rttMs: Int?
+}
+
 @MainActor
 final class RemoteClient: NSObject, ObservableObject {
     private static var cachedPendingSaveRecord: TrustedHostRecord?
+
+    let telemetry = RemoteTelemetry()
+    var videoFPS: Int { telemetry.videoFPS }
+    var rttMs: Int? { telemetry.rttMs }
 
     @Published var studioAgent: StudioAgentID = .muse {
         didSet {
@@ -552,7 +563,6 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var studioReady = false
     @Published private(set) var videoDecoder: SLVideoDecoder?
     @Published private(set) var videoJPEG: UIImage?
-    @Published private(set) var videoFPS = 0
     @Published private(set) var videoSize = CGSize.zero
     private var lastVideoSequence: UInt32 = 0
     private var videoFrames = 0
@@ -645,7 +655,6 @@ final class RemoteClient: NSObject, ObservableObject {
     @Published private(set) var pendingSaveRecord: TrustedHostRecord?
     @Published private(set) var diagnostic = RemoteDiagnostic()
     @Published private(set) var needsRepair = false
-    @Published private(set) var rttMs: Int?
     @Published private(set) var slots: [RemoteAgentSlot] = RemoteAgentSlot.defaults
     @Published private(set) var lockedSlot: String = "full_screen"
     @Published private(set) var lockedManualOnly: Bool = false
@@ -808,7 +817,10 @@ final class RemoteClient: NSObject, ObservableObject {
         }
         if !silentResume {
             wantsVideo = video
-            smoothVideo = UserDefaults.standard.string(forKey: "sl.videoQuality") == "smooth"
+            smoothVideo = Self.resolveSmoothVideo(
+                storedMode: UserDefaults.standard.string(forKey: "sl.videoQuality") ?? "auto",
+                isRelay: false
+            )
             autoReconnectTask?.cancel()
             autoReconnectTask = nil
             autoReconnectAttempts = 0
@@ -831,6 +843,10 @@ final class RemoteClient: NSObject, ObservableObject {
             self.pendingFallbackEndpoints = candidates
             let route = self.pendingFallbackEndpoints.remove(at: index)
             self.activeRouteLabel = route.label
+            self.smoothVideo = Self.resolveSmoothVideo(
+                storedMode: UserDefaults.standard.string(forKey: "sl.videoQuality") ?? "auto",
+                isRelay: route.label == "ECS 中转"
+            )
             self.startConnection(url: route.url, host: rec.host, fpBytes: fpBytes, code: "已配对",
                                  pairToken: nil, preserveStudio: silentResume)
         }
@@ -954,6 +970,18 @@ final class RemoteClient: NSObject, ObservableObject {
         }
     }
 
+    private var isBackgroundKeepAliveEnabled: Bool {
+        (UserDefaults.standard.object(forKey: "sl.bgKeepAlive") as? Bool) ?? true
+    }
+
+    static func resolveSmoothVideo(storedMode: String, isRelay: Bool) -> Bool {
+        switch storedMode {
+        case "smooth": return true
+        case "hd", "clear": return false
+        default: return isRelay || ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+
     func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
         case .inactive: break
@@ -971,8 +999,14 @@ final class RemoteClient: NSObject, ObservableObject {
             case .viewOnly, .hostStatus, .requestingControl, .controllable:
                 inputPaused = true
                 rememberResumeWindow()
-                syncLiveActivity()
-                beginBackgroundKeepAliveTask()
+                if isBackgroundKeepAliveEnabled {
+                    syncLiveActivity()
+                    beginBackgroundKeepAliveTask()
+                } else if task != nil {
+                    suspendSocketForBackground()
+                } else {
+                    syncLiveActivity()
+                }
             default:
                 break
             }
@@ -1358,7 +1392,7 @@ final class RemoteClient: NSObject, ObservableObject {
         let elapsed = now.timeIntervalSince(sampleStart)
         guard elapsed >= 1 else { return }
         let fps = Int((Double(videoFrames) / elapsed).rounded())
-        if fps != videoFPS { videoFPS = fps }
+        if fps != telemetry.videoFPS { telemetry.videoFPS = fps }
         videoFrames = 0
         sampleStart = now
     }
@@ -1517,7 +1551,8 @@ final class RemoteClient: NSObject, ObservableObject {
                 }
                 if let sentTs = pkt.ts, sentTs > 0, sentTs <= Date().timeIntervalSince1970 * 1000 {
                     let nowMs = Date().timeIntervalSince1970 * 1000
-                    rttMs = max(1, Int(nowMs - sentTs))
+                    let nextRtt = max(1, Int(nowMs - sentTs))
+                    if telemetry.rttMs != nextRtt { telemetry.rttMs = nextRtt }
                 }
             default:
                 return
@@ -1888,6 +1923,10 @@ final class RemoteClient: NSObject, ObservableObject {
             if activeRouteLabel == "ECS 中转" { relayProbeState = .failed }
             let next = pendingFallbackEndpoints.removeFirst()
             activeRouteLabel = next.label
+            smoothVideo = Self.resolveSmoothVideo(
+                storedMode: UserDefaults.standard.string(forKey: "sl.videoQuality") ?? "auto",
+                isRelay: next.label == "ECS 中转"
+            )
             startConnection(
                 url: next.url,
                 host: expectedHost,
@@ -2015,7 +2054,7 @@ final class RemoteClient: NSObject, ObservableObject {
         videoSize = .zero
         lastVideoSequence = 0
         videoFrames = 0
-        videoFPS = 0
+        if telemetry.videoFPS != 0 { telemetry.videoFPS = 0 }
         sampleStart = Date()
     }
 
@@ -2032,7 +2071,18 @@ final class RemoteClient: NSObject, ObservableObject {
     func toggleVideoQuality() {
         guard wantsVideo, isViewReady, let sid = expectedSid else { return }
         smoothVideo.toggle()
+        UserDefaults.standard.set(smoothVideo ? "smooth" : "hd", forKey: "sl.videoQuality")
         sendJSON(["type": "request_idr", "sid": sid, "video_quality": videoQuality])
+    }
+
+    func syncVideoQualityFromDefaults() {
+        let stored = UserDefaults.standard.string(forKey: "sl.videoQuality") ?? "auto"
+        let next = Self.resolveSmoothVideo(storedMode: stored, isRelay: activeRouteLabel == "ECS 中转")
+        guard next != smoothVideo else { return }
+        smoothVideo = next
+        if wantsVideo, isViewReady, let sid = expectedSid {
+            sendJSON(["type": "request_idr", "sid": sid, "video_quality": videoQuality])
+        }
     }
 
     func selectSlot(_ slot: String, openVideo: Bool = false) {
@@ -2367,7 +2417,7 @@ final class RemoteClient: NSObject, ObservableObject {
         session?.invalidateAndCancel()
         session = nil
         studioReady = false
-        rttMs = nil
+        if telemetry.rttMs != nil { telemetry.rttMs = nil }
         selectingSlot = nil
         if let paste = pendingPaste { dispatchStatus[paste.slot] = .uncertain }
         pendingPaste = nil
@@ -2417,6 +2467,7 @@ final class RemoteClient: NSObject, ObservableObject {
         case "display_changed", "capture_lost": return "电脑授权屏幕已变化或不可捕获。"
         case "manual_only_blocked": return "Gemini 纯手动模式：已硬拦截点击、粘贴与回车。"
         case "manual_only_no_enter": return "Gemini 纯手动模式：仅允许粘贴与点击，已拦截自动回车。"
+        case "disallowed_key": return "电脑伴随端尚未放行该按键，请更新电脑端伴随服务。"
         case "focus_failed", "focus_mismatch": return "目标窗口未处于前台，已安全拦截操作。"
         case "window_occluded": return "目标窗口被其他窗口遮挡，已取消点击。"
         case "window_offline": return "该 Agent 窗口当前未运行。"
@@ -2801,6 +2852,40 @@ extension RemoteClient {
         client.clearSession(endLiveActivity: false, preserveStudio: true)
         precondition(client.dispatchStatus["codex"] == .uncertain && client.pendingPaste == nil)
         precondition(client.commandDraft == "听写草稿")
+        client.cancelToDisconnected()
+
+        // Verify telemetry isolation, videoQuality bidirectional sync, bgKeepAlive=false, and trackpad acceleration
+        precondition(TrackpadAcceleration.gain(forSpeed: 20.0) < 1.0)
+        precondition(abs(TrackpadAcceleration.gain(forSpeed: 140.0) - 1.0) < 0.001)
+        precondition(TrackpadAcceleration.gain(forSpeed: 950.0) > 2.2)
+        var clientFires = 0
+        let sub = client.objectWillChange.sink { _ in clientFires += 1 }
+        client.videoFrames = 60
+        client.sampleVideoFPS(at: client.sampleStart.addingTimeInterval(1.0))
+        precondition(client.videoFPS == 60 && clientFires == 0)
+        _ = sub
+        let prevQual = UserDefaults.standard.object(forKey: "sl.videoQuality")
+        let prevKeep = UserDefaults.standard.object(forKey: "sl.bgKeepAlive")
+        defer {
+            if let prevQual { UserDefaults.standard.set(prevQual, forKey: "sl.videoQuality") }
+            else { UserDefaults.standard.removeObject(forKey: "sl.videoQuality") }
+            if let prevKeep { UserDefaults.standard.set(prevKeep, forKey: "sl.bgKeepAlive") }
+            else { UserDefaults.standard.removeObject(forKey: "sl.bgKeepAlive") }
+        }
+        client.wantsVideo = true
+        client.stage = .viewOnly(host: "test", code: "")
+        client.studioReady = true
+        client.expectedSid = "s1"
+        client.smoothVideo = false
+        client.toggleVideoQuality()
+        precondition(client.smoothVideo && UserDefaults.standard.string(forKey: "sl.videoQuality") == "smooth")
+        UserDefaults.standard.set("hd", forKey: "sl.videoQuality")
+        client.syncVideoQualityFromDefaults()
+        precondition(!client.smoothVideo)
+        UserDefaults.standard.set(false, forKey: "sl.bgKeepAlive")
+        client.task = ws
+        client.handleScenePhaseChange(.background)
+        precondition(client.suspendedInBackground && client.backgroundTaskID == .invalid)
         client.cancelToDisconnected()
         ws.cancel()
     }
@@ -3858,21 +3943,7 @@ struct RemoteView: View {
     }
 
     private var portraitVideoTopBar: some View {
-        let telemetryText: String = {
-            var parts: [String] = []
-            if client.videoFPS > 0 && !client.isSelectingWindow {
-                parts.append("\(client.videoFPS) FPS")
-            }
-            if let rtt = client.rttMs {
-                parts.append("\(rtt) ms")
-            }
-            if parts.isEmpty {
-                return client.isViewReady ? client.slotDisplayName(client.lockedSlot) : "同步中"
-            }
-            return parts.joined(separator: " · ")
-        }()
-
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             SLChromeIconButton(symbol: "chevron.left", label: "返回") {
                 requestOrientation(landscape: false)
                 client.cancelToDisconnected()
@@ -3893,19 +3964,12 @@ struct RemoteView: View {
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(client.isViewReady ? SLMistPalette.online : SLMistPalette.working)
-                    .frame(width: 6, height: 6)
-                Text(telemetryText)
-                    .font(.caption.weight(.medium).monospacedDigit())
-                    .foregroundStyle(SLMistPalette.ink)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 32)
-            .background(SLMistPalette.ceramicGrey, in: Capsule())
-            .accessibilityIdentifier("remote-video-status")
+            RemotePortraitTelemetryCapsule(
+                telemetry: client.telemetry,
+                isViewReady: client.isViewReady,
+                isSelectingWindow: client.isSelectingWindow,
+                fallbackLabel: client.isViewReady ? client.slotDisplayName(client.lockedSlot) : "同步中"
+            )
         }
         .padding(.horizontal, 12)
         .padding(.top, 4)
@@ -4760,6 +4824,40 @@ struct RemoteView: View {
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 44)
         .background(SLMistPalette.ceramicGrey, in: Capsule())
+    }
+}
+
+private struct RemotePortraitTelemetryCapsule: View {
+    @ObservedObject var telemetry: RemoteTelemetry
+    let isViewReady: Bool
+    let isSelectingWindow: Bool
+    let fallbackLabel: String
+
+    private var telemetryText: String {
+        var parts: [String] = []
+        if telemetry.videoFPS > 0 && !isSelectingWindow {
+            parts.append("\(telemetry.videoFPS) FPS")
+        }
+        if let rtt = telemetry.rttMs {
+            parts.append("\(rtt) ms")
+        }
+        return parts.isEmpty ? fallbackLabel : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(isViewReady ? SLMistPalette.online : SLMistPalette.working)
+                .frame(width: 6, height: 6)
+            Text(telemetryText)
+                .font(.caption.weight(.medium).monospacedDigit())
+                .foregroundStyle(SLMistPalette.ink)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 32)
+        .background(SLMistPalette.ceramicGrey, in: Capsule())
+        .accessibilityIdentifier("remote-video-status")
     }
 }
 

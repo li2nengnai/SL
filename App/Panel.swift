@@ -29,12 +29,8 @@ struct Panel: View {
     @AppStorage("sl.preferDirect") private var preferDirect = false
     @AppStorage("sl.bgKeepAlive") private var bgKeepAlive = true
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"
-    @AppStorage("sl.stillEnhance") private var stillEnhance = true
-    @AppStorage("sl.edgeFrost") private var edgeFrost = true
     @AppStorage("sl.homeMotto") private var homeMotto = "云端常明"
     @AppStorage("sl.skyContrast") private var skyContrast = 0.65
-    @AppStorage("sl.voicePolish") private var voicePolish = true
-    @AppStorage("sl.voiceCancelHysteresis") private var voiceCancelHysteresis = true
 
     private var active: Space { desk.data.active }
     private var skyContrastLabel: String {
@@ -293,23 +289,12 @@ struct Panel: View {
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
+                        .onChange(of: videoQuality) { _, _ in
+                            client.syncVideoQualityFromDefaults()
+                        }
                     }
                     .frame(minHeight: 48)
                     .padding(.horizontal, 16)
-
-                    rowDivider
-
-                    Toggle("静止画质增强", isOn: $stillEnhance)
-                        .tint(Color(uiColor: .systemGreen))
-                        .frame(minHeight: 48)
-                        .padding(.horizontal, 16)
-
-                    rowDivider
-
-                    Toggle("边缘柔化", isOn: $edgeFrost)
-                        .tint(Color(uiColor: .systemGreen))
-                        .frame(minHeight: 48)
-                        .padding(.horizontal, 16)
                 }
 
                 // 3. 首页与外观
@@ -451,22 +436,8 @@ struct Panel: View {
                     .buttonStyle(.plain)
                 }
 
-                // 4. 语音与工作台
-                SLSheetCard(header: "语音与工作台") {
-                    Toggle("语音润色", isOn: $voicePolish)
-                        .tint(Color(uiColor: .systemGreen))
-                        .frame(minHeight: 48)
-                        .padding(.horizontal, 16)
-
-                    rowDivider
-
-                    Toggle("防误触取消缓冲", isOn: $voiceCancelHysteresis)
-                        .tint(Color(uiColor: .systemGreen))
-                        .frame(minHeight: 48)
-                        .padding(.horizontal, 16)
-
-                    rowDivider
-
+                // 4. 工作台与远程
+                SLSheetCard(header: "工作台与远程") {
                     Text("SL 工作空间（5 位伙伴） · 已锁定保护")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -589,9 +560,7 @@ struct Panel: View {
             "SkyLine (S·L) \(appVersionString)",
             "空间: \(active.name) (共 \(visibleSpaces.count) 个)",
             "宿主: \(client.trustedHost.map { RemoteClient.directEndpoint(for: $0) } ?? "未配对")",
-            "直连: \(preferDirect), 后台保活: \(bgKeepAlive)",
-            "画质: \(videoQuality), 静止增强: \(stillEnhance), 边缘柔化: \(edgeFrost)",
-            "语音润色: \(voicePolish), 取消缓冲: \(voiceCancelHysteresis)"
+            "直连: \(preferDirect), 后台保活: \(bgKeepAlive), 画质: \(videoQuality)"
         ].joined(separator: "\n")
         UIPasteboard.general.string = summary
         copiedSummary = true
