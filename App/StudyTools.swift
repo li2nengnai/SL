@@ -4,12 +4,21 @@ import UniformTypeIdentifiers
 // MARK: - Knowledge (Notes / Chapters / Interactive 2D Map)
 
 struct Knowledge: View {
+    var initialTab: Int = 0
+    var initialSubject: Int = 0
     @EnvironmentObject private var model: Learning
     @Environment(\.colorScheme) private var scheme
-    @State private var subject = 0
+    @State private var subject: Int
     @State private var search = ""
-    @State private var tab = 0
+    @State private var tab: Int
     @State private var editor: Article?
+
+    init(initialTab: Int = 0, initialSubject: Int = 0) {
+        self.initialTab = initialTab
+        self.initialSubject = initialSubject
+        _tab = State(initialValue: initialTab)
+        _subject = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
+    }
 
     var body: some View {
         ScrollView {

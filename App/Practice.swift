@@ -326,9 +326,12 @@ struct Mistakes: View {
     @State private var query = ""
 
     var body: some View {
-        let items = model.errors.filter { query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) }
+        let allErrors = model.errors
+        let items = query.isEmpty
+            ? allErrors
+            : allErrors.filter { $0.text.localizedCaseInsensitiveContains(query) }
         ScrollView {
-            VStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 14) {
                 if !items.isEmpty {
                     NavigationLink {
                         Practice(fixed: items.map(\.id))
@@ -387,17 +390,26 @@ struct Mistakes: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .slStudyBackdrop(.studioPaper)
+        .accessibilityIdentifier("mistakes-view")
         .searchable(text: $query, prompt: "搜索错题")
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView(
-                    "没有匹配的错题",
+                    allErrors.isEmpty ? "还没有错题" : "没有匹配的错题",
                     systemImage: "bookmark",
-                    description: Text("错答和手动标记的题目会保存在这里。")
+                    description: Text(
+                        allErrors.isEmpty
+                            ? "错答和手动标记的题目会保存在这里。"
+                            : "试试换一个关键词重新搜索。"
+                    )
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }

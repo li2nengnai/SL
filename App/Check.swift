@@ -168,12 +168,131 @@ extension Learning {
         let encMin = SLByteEncoding(signed: -128)
         precondition(encMin.rawByte == 0x80 && encMin.signMagnitude == "不可表示" && encMin.onesComplement == "不可表示" && encMin.twosComplement == "1000 0000")
 
-        // Round 1/2 tap suppression window check
+        // Round 1/2 tap suppression window & Phase A (A1.1 + A1.2) resolver/fade/scrub checks
         var launchCheck = SLStudyLaunchSession()
         launchCheck.armTapSuppression(0.35)
         precondition(launchCheck.shouldSuppressTap)
         launchCheck.reset()
         precondition(launchCheck.shouldSuppressTap)
+
+        precondition(abs(SLStudyLaunchGeometry.exitFade(forProgress: 0.0)) < 1e-6)
+        precondition(abs(SLStudyLaunchGeometry.exitFade(forProgress: 0.20) - 0.5) < 1e-6)
+        precondition(abs(SLStudyLaunchGeometry.exitFade(forProgress: 0.40) - 1.0) < 1e-6)
+        precondition(abs(SLStudyLaunchGeometry.exitFade(forProgress: 1.0) - 1.0) < 1e-6)
+
+        var resolverLib = Library()
+        progress.exam = nil
+        progress.focusEnd = nil
+        progress.drafts.removeAll()
+        progress.lastTask = "/mock-exam" // Historical visit alone MUST NOT produce a fake "继续"
+        let personalResolved = SLMainActionResolver.resolve(space: resolverLib.spaces[0], library: resolverLib, learning: self)
+        precondition(personalResolved.title == "随手记" && personalResolved.source == .spaceDefault)
+        let learnResolved = SLMainActionResolver.resolve(space: resolverLib.spaces[1], library: resolverLib, learning: self)
+        precondition(learnResolved.title == "刷题" && learnResolved.source == .spaceDefault)
+        let makeResolved = SLMainActionResolver.resolve(space: resolverLib.spaces[2], library: resolverLib, learning: self)
+        precondition(makeResolved.title == "新建草稿" && makeResolved.source == .spaceDefault)
+
+        // Real unfinished exam context -> "继续模考"
+        progress.exam = Paper(title: "未完试卷", ids: [sample.id], deadline: Date().addingTimeInterval(300))
+        let resumeExam = SLMainActionResolver.resolve(space: resolverLib.spaces[1], library: resolverLib, learning: self)
+        precondition(resumeExam.title == "继续模考" && resumeExam.source == .unfinishedResume)
+
+        // Explicit user primary overrides resume & space default; reset restores space default
+        resolverLib.spaces[2].setExplicitPrimary("remote")
+        let explicitMake = SLMainActionResolver.resolve(space: resolverLib.spaces[2], library: resolverLib, learning: self)
+        precondition(explicitMake.title == "远程电脑" && explicitMake.source == .explicitPrimary)
+        resolverLib.spaces[2].resetPrimaryToDefault()
+        let resetMake = SLMainActionResolver.resolve(space: resolverLib.spaces[2], library: resolverLib, learning: self)
+        precondition(resetMake.title == "新建草稿" && resetMake.source == .spaceDefault)
+
+        // Invalid legacy primary falls back cleanly to "随手记"
+        var brokenSpace = Space(id: "custom", name: "自定义", primary: "non-existent-id")
+        brokenSpace.customPrimary = true
+        let fallbackResolved = SLMainActionResolver.resolve(space: brokenSpace, library: resolverLib, learning: self)
+        precondition(fallbackResolved.title == "随手记" && fallbackResolved.source == .fallback)
+        try restore(backup)
+
+        let scrubSpaces = [resolverLib.spaces[1], resolverLib.spaces[2]]
+        precondition(SLStudyLaunchGeometry.scrubbedSpaceID(deltaX: 20, baseID: "learn", candidates: scrubSpaces) == "learn")
+        precondition(SLStudyLaunchGeometry.scrubbedSpaceID(deltaX: 68, baseID: "learn", candidates: scrubSpaces) == "make")
+
+        // Phase A2 (A2.1 + A2.2): 8-module archive snapshot order & 3D projection C0/C1 continuity + boundary checks
+        let hallSnap = SLStudyHallSnapshot.capture(from: self)
+        precondition(SLStudyHallSnapshot.defaultFocusIndex == 3)
+        precondition(hallSnap.items.count == 8)
+        precondition(hallSnap.items.map(\.accessibilityID) == [
+            "archive-notes", "archive-map", "archive-cards", "archive-practice",
+            "archive-mistakes", "archive-exam", "archive-math", "archive-it"
+        ])
+        precondition(hallSnap.items.map(\.route) == [
+            "/knowledge", "/knowledge/map", "/flashcards", "/practice",
+            "/wrong-book", "/mock-exam", "/math", "/it-lab"
+        ])
+        precondition(hallSnap.items[3].title == "刷题")
+
+        // Angle & scale & centerY & focusWeight boundary checks
+        precondition(abs(SLGlassArchiveProjection.angleDegrees(forDistance: 0.0) - 50.0) < 1e-9)
+        precondition(SLGlassArchiveProjection.angleDegrees(forDistance: 6.0) > 82.0 && SLGlassArchiveProjection.angleDegrees(forDistance: 6.0) < 83.0)
+        precondition(abs(SLGlassArchiveProjection.scale(forDistance: 0.0) - 1.0) < 1e-6)
+        precondition(SLGlassArchiveProjection.scale(forDistance: 7.0) > 0.80)
+        precondition(abs(SLGlassArchiveProjection.centerY(forDistance: 0.0) - 129.0) < 1e-6)
+        precondition(abs(SLGlassArchiveProjection.focusWeight(forSignedDistance: 0.0) - 1.0) < 1e-6)
+        precondition(abs(SLGlassArchiveProjection.focusWeight(forSignedDistance: 0.80)) < 1e-6)
+        precondition(abs(SLGlassArchiveProjection.focusWeight(forSignedDistance: -0.80)) < 1e-6)
+
+        // X(r) C0 and C1 derivative continuity at r = 1 (value = 88, derivative = 56 on both sides)
+        precondition(abs(SLGlassArchiveProjection.horizontalOffset(forDistance: 0.0)) < 1e-9)
+        precondition(abs(SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0) - 88.0) < 1e-9)
+        let eps = 1e-6
+        let xLeft = SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0 - eps)
+        let xMid = SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0)
+        let xRight = SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0 + eps)
+        let slopeLeft = (xMid - xLeft) / eps
+        let slopeRight = (xRight - xMid) / eps
+        precondition(abs(xRight - xLeft) < 2e-4)
+        precondition(abs(slopeLeft - 56.0) < 1e-3 && abs(slopeRight - 56.0) < 1e-3)
+
+        // Symmetry, strict monotonicity, zIndex ordering, and 8-slice hitTest at default focus q = 3.0
+        var lastX: CGFloat = -1000
+        for idx in 0..<8 {
+            let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0)
+            precondition(p.centerX > lastX)
+            lastX = p.centerX
+            let hit = SLGlassArchiveProjection.hitTest(point: CGPoint(x: p.centerX, y: p.centerY), count: 8, q: 3.0, stageWidth: 393.0)
+            precondition(hit == idx)
+        }
+        let poseLeft = SLGlassArchiveProjection.pose(index: 2, q: 3.0, stageWidth: 393.0)
+        let poseRight = SLGlassArchiveProjection.pose(index: 4, q: 3.0, stageWidth: 393.0)
+        precondition(abs((poseLeft.centerX + poseRight.centerX) - 393.0) < 1e-4)
+        precondition(SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0).zIndex == 100.0)
+
+        // Phase A2 Batch 2 (A2.4 + A2.5): Inspect 36° angle, subject-filtered snapshot, "暂无" zero-record accuracy, and commit target lock
+        precondition(abs(SLGlassArchiveProjection.angleDegrees(forDistance: 0.0, inspectProgress: 1.0) - 36.0) < 1e-9)
+        precondition(SLGlassArchiveProjection.angleDegrees(forDistance: 2.0, inspectProgress: 1.0) > 75.0)
+
+        var emptyHistory = progress
+        emptyHistory.practice.removeAll()
+        emptyHistory.exams.removeAll()
+        progress = emptyHistory
+        let zeroRecordSnap = SLStudyHallSnapshot.capture(from: self, subjectFilter: 0)
+        precondition(zeroRecordSnap.accuracyText == "暂无")
+        let mathSnap = SLStudyHallSnapshot.capture(from: self, subjectFilter: 3)
+        precondition(mathSnap.subjectFilterTitle == "高数一" && mathSnap.accuracyText == "暂无")
+        precondition(mathSnap.nodeCount > 0 && mathSnap.nodeCount < zeroRecordSnap.nodeCount)
+        precondition(mathSnap.edgeCount > 0 && mathSnap.edgeCount < zeroRecordSnap.edgeCount)
+        try restore(backup)
+
+        let w0 = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: 0.0)
+        let wMid = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: 0.50)
+        let w1 = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: 1.0)
+        precondition(w0.capsuleStretch == 0 && w0.sliceSeparation == 0)
+        precondition(wMid.capsuleStretch == 1 && wMid.liftAndMist == 1 && wMid.glassFolderAndPages > 0 && wMid.sliceSeparation == 0)
+        precondition(w1.glassFolderAndPages == 1 && w1.sliceSeparation == 1)
+
+        var commitLockSession = SLStudyLaunchSession()
+        commitLockSession.lockCommit(target: .studyHall(destinationSpaces: []), destinationSpaceID: "learn", archiveFocusIndex: 3)
+        precondition(commitLockSession.phase == .committing && commitLockSession.lockedDestinationSpaceID == "learn")
+        precondition(commitLockSession.lockedPreviewTarget == .studyHall(destinationSpaces: []))
 
         try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery, layout, graph, models and remote protocol OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }

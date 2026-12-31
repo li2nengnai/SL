@@ -3,6 +3,7 @@ import UIKit
 
 struct Panel: View {
     @EnvironmentObject private var desk: Desk
+    @EnvironmentObject private var learning: Learning
     @EnvironmentObject private var client: RemoteClient
     @Environment(\.colorScheme) private var scheme
     let start: Page
@@ -45,11 +46,14 @@ struct Panel: View {
         desk.data.visibleSpaces(showStudyModules: showStudyModules)
     }
     private var visiblePrimaryName: String {
-        if let tool = desk.data.tool(active.primary),
-           tool.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) {
-            return tool.name
-        }
-        return Tool.builtins[0].name
+        SLMainActionResolver.resolve(
+            space: active,
+            library: desk.data,
+            learning: learning,
+            remoteStage: client.stage,
+            showStudyModules: showStudyModules,
+            showMathLab: showMathLab
+        ).title
     }
     private var mode: Page {
         if primaryList { return .primary }
@@ -92,7 +96,7 @@ struct Panel: View {
             }
         }) { item in
             ToolEditor(item: item, pinNew: true, onPinNew: { pendingPin = $0 }) { saved in
-                if mode == .primary { desk.data.active.primary = saved.id }
+                if mode == .primary { desk.data.active.setExplicitPrimary(saved.id) }
             }
             .slPanelSheet()
         }
@@ -712,6 +716,22 @@ struct Panel: View {
                         }
                     }
                 } else {
+                    if mode == .primary && active.hasExplicitPrimary {
+                        SLSheetCard {
+                            Button {
+                                desk.data.active.resetPrimaryToDefault()
+                                close()
+                            } label: {
+                                Label("恢复空间默认", systemImage: "arrow.uturn.backward")
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("reset-space-primary")
+                        }
+                    }
+
                     let personal = matches.filter {
                         $0.kind != .study && $0.kind != .space && (showMathLab || $0.kind != .graph)
                     }
@@ -792,7 +812,7 @@ struct Panel: View {
             Button {
                 switch mode {
                 case .primary:
-                    desk.data.active.primary = item.id
+                    desk.data.active.setExplicitPrimary(item.id)
                     close()
                 case .add:
                     if !pinned { desk.addPin(item) }
@@ -821,7 +841,7 @@ struct Panel: View {
             }
 
             if mode == .primary {
-                if active.primary == item.id {
+                if active.hasExplicitPrimary && active.primary == item.id {
                     Image(systemName: "checkmark").fontWeight(.semibold)
                 }
             } else {

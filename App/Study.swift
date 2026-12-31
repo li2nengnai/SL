@@ -4,14 +4,29 @@ import WebKit
 struct StudyView: View {
     @EnvironmentObject private var learning: Learning
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let start: String
+    var initialSubjectFilter: Int = 0
+    var onHallFirstFrameReady: (() -> Void)? = nil
+
+    @Namespace private var archiveZoomNamespace
     @State private var path: [String] = []
+    @State private var hallFocusedIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
+    @State private var hallSubjectFilter: Int = 0
+    @State private var didSeedSubjectFilter = false
 
     var body: some View {
         NavigationStack(path: $path) {
-            StudyPage(route: start, onNavigate: { route in
-                path.append(route)
-            })
+            StudyPage(
+                route: start,
+                onNavigate: { route in
+                    path.append(route)
+                },
+                hallFocusedIndex: $hallFocusedIndex,
+                hallSubjectFilter: $hallSubjectFilter,
+                zoomNamespace: archiveZoomNamespace,
+                onHallFirstFrameReady: onHallFirstFrameReady
+            )
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { dismiss() } label: { Label("返回空间", systemImage: "chevron.down") }
@@ -41,9 +56,30 @@ struct StudyView: View {
                 }
             }
             .navigationDestination(for: String.self) { route in
-                StudyPage(route: route, onNavigate: { next in
-                    path.append(next)
-                })
+                StudyPage(
+                    route: route,
+                    onNavigate: { next in
+                        path.append(next)
+                    },
+                    hallFocusedIndex: $hallFocusedIndex,
+                    hallSubjectFilter: $hallSubjectFilter,
+                    zoomNamespace: archiveZoomNamespace
+                )
+                .modifier(
+                    SLStudyZoomDestinationModifier(
+                        route: route,
+                        namespace: archiveZoomNamespace,
+                        enabled: start == "/" && !reduceMotion && SLStudyHallSnapshot.isArchiveRoute(route)
+                    )
+                )
+            }
+        }
+        .onAppear {
+            if !didSeedSubjectFilter {
+                didSeedSubjectFilter = true
+                if (0...4).contains(initialSubjectFilter) {
+                    hallSubjectFilter = initialSubjectFilter
+                }
             }
         }
         .alert("学习记录", isPresented: Binding(get: { learning.storageError != nil }, set: { if !$0 { learning.storageError = nil } })) {
@@ -52,15 +88,38 @@ struct StudyView: View {
     }
 }
 
+private struct SLStudyZoomDestinationModifier: ViewModifier {
+    let route: String
+    let namespace: Namespace.ID
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), enabled {
+            content.navigationTransition(.zoom(sourceID: route, in: namespace))
+        } else {
+            content
+        }
+    }
+}
+
 struct StudyPage: View {
     let route: String
     var onNavigate: (String) -> Void = { _ in }
+    var hallFocusedIndex: Binding<Int>? = nil
+    var hallSubjectFilter: Binding<Int>? = nil
+    var zoomNamespace: Namespace.ID? = nil
+    var onHallFirstFrameReady: (() -> Void)? = nil
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
+
+    private var activeSubjectFilter: Int {
+        hallSubjectFilter?.wrappedValue ?? 0
+    }
 
     private var title: String {
         switch route {
         case "/": return "专升本"
+        case "/knowledge/map": return "知识图谱"
         case "/math", "graph": return "函数实验室"
         case "/index": return "全部学习工具"
         default: return desk.data.tool(route)?.name ?? "学习"
@@ -70,13 +129,21 @@ struct StudyPage: View {
     var body: some View {
         Group {
             switch route {
-            case "/": SLStudyHall(onNavigate: onNavigate)
+            case "/":
+                SLStudyHall(
+                    onNavigate: onNavigate,
+                    externalFocusedIndex: hallFocusedIndex,
+                    externalSubjectFilter: hallSubjectFilter,
+                    zoomNamespace: zoomNamespace,
+                    onHallFirstFrameReady: onHallFirstFrameReady
+                )
             case "/practice": Practice()
             case "/flashcards": ReviewCards()
             case "/mock-exam": Exams()
             case "/history": History()
             case "/wrong-book": Mistakes()
-            case "/knowledge": Knowledge()
+            case "/knowledge": Knowledge(initialTab: 0, initialSubject: activeSubjectFilter)
+            case "/knowledge/map": Knowledge(initialTab: 2, initialSubject: activeSubjectFilter)
             case "/plan": Focus()
             case "/policy": Schools()
             case "/it-lab": BinaryLab()
@@ -85,19 +152,28 @@ struct StudyPage: View {
             case "/settings": StudySettings()
             case "/math", "graph": GraphLab(embedded: true)
             case "/index": StudyIndex()
-            default: SLStudyHall(onNavigate: onNavigate)
+            default:
+                SLStudyHall(
+                    onNavigate: onNavigate,
+                    externalFocusedIndex: hallFocusedIndex,
+                    externalSubjectFilter: hallSubjectFilter,
+                    zoomNamespace: zoomNamespace,
+                    onHallFirstFrameReady: onHallFirstFrameReady
+                )
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .slStudyBackdrop(.studioPaper)
         .onAppear {
-            let targetID = route == "/math" ? "graph" : route
+            let canonicalRoute = route == "/knowledge/map" ? "/knowledge" : route
+            let targetID = canonicalRoute == "/math" ? "graph" : canonicalRoute
             if desk.data.tool(targetID) != nil {
                 desk.data.touch(targetID)
             }
-            if ["/practice", "/flashcards", "/mock-exam", "/knowledge"].contains(route) && learning.progress.lastTask != route {
-                learning.progress.lastTask = route
+            if ["/practice", "/flashcards", "/mock-exam", "/knowledge"].contains(canonicalRoute) && learning.progress.lastTask != canonicalRoute {
+                learning.progress.lastTask = canonicalRoute
             }
         }
     }

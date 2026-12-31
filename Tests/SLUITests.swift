@@ -89,7 +89,9 @@ final class SLUITests: XCTestCase {
         let start = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -140)))
         XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.descendants(matching: .any)["pocket-practice"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["glass-archive"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["archive-practice"].firstMatch.exists)
         app.buttons["close-study"].firstMatch.tap()
         XCTAssertTrue(mainAction.waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["spaces"].firstMatch.label.contains("日常"))
@@ -121,24 +123,34 @@ final class SLUITests: XCTestCase {
         let start = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -140)))
 
-        XCTAssertTrue(app.descendants(matching: .any)["pocket-practice"].firstMatch.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.descendants(matching: .any)["pocket-memory"].firstMatch.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["pocket-lab"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["glass-archive"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["archive-control-bar"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["archive-detail"].firstMatch.exists)
+        for archiveID in [
+            "archive-notes", "archive-map", "archive-cards", "archive-practice",
+            "archive-mistakes", "archive-exam", "archive-math", "archive-it"
+        ] {
+            XCTAssertTrue(app.buttons[archiveID].firstMatch.exists, archiveID)
+        }
 
-        // Quick 44x44 action button on lab pocket goes straight to GraphLab
-        let quickGraph = app.buttons["pocket-quick-graph"].firstMatch
-        if !quickGraph.isHittable { app.swipeUp() }
-        XCTAssertTrue(quickGraph.waitForExistence(timeout: 6))
-        quickGraph.tap()
+        // Focus 07 函数实验室 (/math) -> open embedded GraphLab -> pop back preserves focus index
+        app.buttons["archive-math"].firstMatch.tap()
+        let openFocused = app.buttons["archive-open-focused"].firstMatch
+        XCTAssertTrue(openFocused.waitForExistence(timeout: 6))
+        openFocused.tap()
         XCTAssertTrue(app.descendants(matching: .any)["graph-canvas"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.label.contains("函数实验室"))
 
-        // Overflow menu ("study-more") exposes the remaining 7 routes
+        // Overflow menu ("study-more") exposes the remaining 7 tools
         let more = app.buttons["study-more"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 8))
         more.tap()
         XCTAssertTrue(app.buttons["学习记录"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["学习偏好"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["全部工具索引"].firstMatch.exists)
     }
 
     @MainActor
@@ -153,34 +165,26 @@ final class SLUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -140)))
         XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
 
-        // Pull out exposed card > 36pt from default-expanded pocket 01 to enter Practice
-        let practiceCard = app.descendants(matching: .any)["pocket-card-/practice"].firstMatch
-        XCTAssertTrue(practiceCard.waitForExistence(timeout: 8))
-        let cardOrigin = practiceCard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        cardOrigin.press(forDuration: 0.05, thenDragTo: cardOrigin.withOffset(CGVector(dx: 0, dy: -70)))
+        // 1. Default focus is 04 刷题 -> tapping focal slice enters close-up Inspect State (`archive-inspect` + `archive-open`)
+        app.buttons["archive-practice"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["archive-inspect"].firstMatch.waitForExistence(timeout: 5))
+        let openInspect = app.buttons["archive-open"].firstMatch
+        XCTAssertTrue(openInspect.waitForExistence(timeout: 5))
+        openInspect.tap()
         XCTAssertTrue(app.buttons["subject"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Expand pocket 02 -> enter Knowledge -> switch to 2D Knowledge Map
-        let memoryPocket = app.descendants(matching: .any)["pocket-memory"].firstMatch
-        XCTAssertTrue(memoryPocket.waitForExistence(timeout: 8))
-        memoryPocket.tap()
-        let knowledgeCard = app.descendants(matching: .any)["pocket-card-/knowledge"].firstMatch
-        XCTAssertTrue(knowledgeCard.waitForExistence(timeout: 6))
-        knowledgeCard.tap()
-        let mapTab = app.buttons["图谱"].firstMatch
-        XCTAssertTrue(mapTab.waitForExistence(timeout: 8))
-        mapTab.tap()
+        // 2. Neighbor slice 02 知识图谱 -> tap once to focus, tap again for `archive-inspect`, enter -> direct /knowledge/map tab 2
+        app.buttons["archive-map"].firstMatch.tap()
+        app.buttons["archive-map"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["archive-open"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["archive-open"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["knowledge-map"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Expand pocket 03 -> enter BinaryLab -> test -128 preset
-        let labPocket = app.descendants(matching: .any)["pocket-lab"].firstMatch
-        if !labPocket.isHittable { app.swipeUp() }
-        labPocket.tap()
-        let itCard = app.descendants(matching: .any)["pocket-card-/it-lab"].firstMatch
-        XCTAssertTrue(itCard.waitForExistence(timeout: 6))
-        itCard.tap()
+        // 3. Slice 08 信息演练 (/it-lab) -> BinaryLab -128 two's complement boundary verification
+        app.buttons["archive-it"].firstMatch.tap()
+        app.buttons["archive-open-focused"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["binary-lab"].firstMatch.waitForExistence(timeout: 8))
         let minPreset = app.buttons["binary-preset--128"].firstMatch
         if !minPreset.isHittable { app.swipeUp() }
@@ -200,8 +204,99 @@ final class SLUITests: XCTestCase {
         let learnSpace = app.buttons["space-learn"].firstMatch
         XCTAssertTrue(learnSpace.waitForExistence(timeout: 8))
         learnSpace.tap()
+
+        // Learn space hosts SLStudyHall & 3D Glass Archive directly on Home and hides the "电脑离线" status pill
+        XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["glass-archive"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["home-status"].exists)
+        XCTAssertFalse(app.staticTexts["电脑离线"].exists)
+
         let mainAction = app.buttons["main-action"].firstMatch
         XCTAssertTrue(mainAction.waitForExistence(timeout: 8))
         XCTAssertTrue(mainAction.label.contains("刷题"))
+    }
+
+    @MainActor
+    func testMistakesEmptyFullWidthAndSearchFilter() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+
+        let mainAction = app.buttons["main-action"].firstMatch
+        XCTAssertTrue(mainAction.waitForExistence(timeout: 10))
+        let start = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -140)))
+        XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
+
+        // 1. Empty Mistakes book: full-width container (no 36pt collapse) + "还没有错题"
+        app.buttons["archive-mistakes"].firstMatch.tap()
+        app.buttons["archive-open-focused"].firstMatch.tap()
+        let mistakesView = app.descendants(matching: .any)["mistakes-view"].firstMatch
+        XCTAssertTrue(mistakesView.waitForExistence(timeout: 8))
+        XCTAssertGreaterThan(mistakesView.frame.width, 320)
+        XCTAssertTrue(app.staticTexts["还没有错题"].firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 2. Bookmark 1 question in Practice so Mistakes has 1 item
+        app.buttons["archive-practice"].firstMatch.tap()
+        app.buttons["archive-open-focused"].firstMatch.tap()
+        let bookmarkButton = app.buttons["标记到错题本"].firstMatch
+        XCTAssertTrue(bookmarkButton.waitForExistence(timeout: 8))
+        bookmarkButton.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 3. Re-open Mistakes -> search unmatched keyword -> "没有匹配的错题" -> clear search -> restores item
+        app.buttons["archive-mistakes"].firstMatch.tap()
+        app.buttons["archive-open-focused"].firstMatch.tap()
+        let retryAllButton = app.buttons["重新练习这 1 道错题"].firstMatch
+        XCTAssertTrue(retryAllButton.waitForExistence(timeout: 8))
+
+        let searchField = app.searchFields.firstMatch
+        if !searchField.exists {
+            app.swipeDown()
+        }
+        XCTAssertTrue(searchField.waitForExistence(timeout: 6))
+        searchField.tap()
+        searchField.typeText("ZZZ_NO_MATCH_999")
+        XCTAssertTrue(app.staticTexts["没有匹配的错题"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(mistakesView.frame.width, 320)
+
+        let clearSearchButton = searchField.buttons.firstMatch
+        if clearSearchButton.exists {
+            clearSearchButton.tap()
+        }
+        XCTAssertTrue(retryAllButton.waitForExistence(timeout: 6))
+
+        // Cleanup bookmark so sandbox errors stay clean for subsequent runs
+        retryAllButton.tap()
+        if app.buttons["标记到错题本"].firstMatch.waitForExistence(timeout: 6) {
+            app.buttons["标记到错题本"].firstMatch.tap()
+        }
+    }
+
+    @MainActor
+    func testUniversalPanelLongPressAndSpaceDefaults() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+
+        let mainAction = app.buttons["main-action"].firstMatch
+        XCTAssertTrue(mainAction.waitForExistence(timeout: 10))
+        XCTAssertTrue(mainAction.label.contains("随手记"))
+
+        // 380ms long press opens compact Universal Panel and strictly suppresses short-press compose editor
+        mainAction.press(forDuration: 0.50)
+        let panel = app.descendants(matching: .any)["universal-action-panel"].firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textViews["note-editor"].firstMatch.exists)
+
+        // Persistent space switch inside Universal Panel -> Make space default action is "新建草稿"
+        let makeChip = app.buttons["universal-space-make"].firstMatch
+        XCTAssertTrue(makeChip.waitForExistence(timeout: 4))
+        makeChip.tap()
+        XCTAssertTrue(app.buttons["spaces"].firstMatch.label.contains("创作"))
+        XCTAssertTrue(mainAction.label.contains("新建草稿"))
     }
 }

@@ -105,6 +105,7 @@ struct Home: View {
     @AppStorage("sl.skyContrast") private var skyContrast = 0.65
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @GestureState private var steeringLight = false
+    @GestureState private var trackingMainActionTouch = false
     @StateObject private var remoteClient = RemoteClient()
     @State private var page: Page?
     @State private var editor: Tool?
@@ -129,10 +130,20 @@ struct Home: View {
     @State private var studyLaunch = SLStudyLaunchSession()
     @State private var studyOriginSpaceID: String?
     @State private var studyOverlayResetTask: Task<Void, Never>?
+    @State private var mainActionLongPressTask: Task<Void, Never>?
+    @State private var showUniversalPanel = false
+    @State private var showQuickNewSpaceAlert = false
+    @State private var quickNewSpaceName = ""
+    @State private var spaceSwitchHistory: [String] = []
+    @State private var learnHallFocusedIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
+    @State private var learnHallSubjectFilter: Int = 0
+    @State private var studyHallFirstFrameReady = false
     private let showStudyModules = true
     private let showMathLab = true
 
     private var active: Space { desk.data.active }
+    /// True when the user explicitly switched to `learn` (`专升本`) space on Home (not editing desktop pins).
+    private var isLearnHallInline: Bool { active.id == "learn" && !editing }
     private var visibleSpaces: [Space] {
         desk.data.visibleSpaces(showStudyModules: showStudyModules)
     }
@@ -145,14 +156,58 @@ struct Home: View {
             return isToolVisible(item)
         }
     }
-    private var main: Tool {
-        if let tool = desk.data.tool(active.primary), isToolVisible(tool) {
-            return tool
-        }
-        return Tool.builtins[0]
+    private var resolvedMainAction: SLResolvedMainAction {
+        SLMainActionResolver.resolve(
+            space: active,
+            library: desk.data,
+            learning: learning,
+            remoteStage: remoteClient.stage,
+            showStudyModules: showStudyModules,
+            showMathLab: showMathLab
+        )
     }
+    private var pullDestinationSpaces: [Space] {
+        visibleSpaces.filter { $0.id != active.id }
+    }
+    private func defaultPullDestinationSpaceID() -> String? {
+        let candidates = pullDestinationSpaces
+        guard !candidates.isEmpty else { return nil }
+        if let recent = spaceSwitchHistory.first(where: { id in candidates.contains(where: { $0.id == id }) }) {
+            return recent
+        }
+        if active.id == "personal", let learn = candidates.first(where: { $0.id == "learn" }) {
+            return learn.id
+        }
+        if let learn = candidates.first(where: { $0.id == "learn" }) {
+            return learn.id
+        }
+        return candidates.first?.id
+    }
+    private var activePullPreviewTarget: SLPullPreviewTarget {
+        let destinations = pullDestinationSpaces
+        guard !destinations.isEmpty else {
+            return .coreTools(active, coreActions: coreActions(for: active))
+        }
+        let targetID = studyLaunch.preselectedSpaceID ?? defaultPullDestinationSpaceID()
+        let targetSpace = destinations.first(where: { $0.id == targetID }) ?? destinations[0]
+        if targetSpace.id == "learn" {
+            return .studyHall(destinationSpaces: destinations)
+        }
+        return .space(targetSpace, coreActions: coreActions(for: targetSpace), destinationSpaces: destinations)
+    }
+    private func coreActions(for space: Space) -> [SLCoreActionSpec] {
+        SLMainActionResolver.coreActions(
+            for: space,
+            library: desk.data,
+            learning: learning,
+            remoteStage: remoteClient.stage,
+            showStudyModules: showStudyModules,
+            showMathLab: showMathLab
+        )
+    }
+    private var pullExitFade: CGFloat { studyLaunch.exitFade }
     private var canLaunchStudyByPull: Bool {
-        !editing && homeActive && scenePhase == .active && active.id != "learn" && !mainActionFrame.isEmpty
+        !editing && homeActive && !showUniversalPanel && !showQuickNewSpaceAlert && scenePhase == .active && !mainActionFrame.isEmpty
     }
     private func isMainActionLaunchStart(_ point: CGPoint) -> Bool {
         canLaunchStudyByPull && SLStudyLaunchGeometry.capsuleContains(point, in: mainActionFrame)
@@ -160,9 +215,11 @@ struct Home: View {
     private var homeForegroundHidden: Bool { page != nil || editor != nil }
     private var homeActive: Bool { page == nil && editor == nil && study == nil && !graph && !remote && !studio }
     private var motion: Animation? { reduce ? nil : .spring(duration: 0.36, bounce: 0.16) }
-    private var beamRunning: Bool { homeActive && desk.problem == nil && desk.data.motion && !reduce && scenePhase == .active }
+    private var beamRunning: Bool { homeActive && !isLearnHallInline && desk.problem == nil && desk.data.motion && !reduce && scenePhase == .active }
     /// Light ink once the sky is pressed down far enough; deep ink over bright morning mist.
     private var skyInk: SLSkyInk { SLSkyInk(light: scheme == .dark || skyContrast >= 0.5) }
+    private var effectiveHomeScheme: ColorScheme { isLearnHallInline ? scheme : (skyInk.light ? .dark : scheme) }
+    private var effectiveHomeSkyInk: SLSkyInk { isLearnHallInline ? SLSkyInk(light: scheme == .dark) : skyInk }
 
     var body: some View {
         ZStack {
@@ -173,18 +230,33 @@ struct Home: View {
                             .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
                     }
                 }
+                .padding(.horizontal, 21)
                 .frame(minHeight: homeForegroundHidden ? headerHeight : nil)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     if !homeForegroundHidden && height > 0 { headerHeight = height }
                 }
 
-                canvas
-                    .opacity(homeForegroundHidden ? 0 : 1)
-                    .scaleEffect(homeForegroundHidden ? 0.97 : 1)
-                    .allowsHitTesting(!homeForegroundHidden)
-                    .accessibilityHidden(homeForegroundHidden)
-                    .animation(reduce ? nil : .easeInOut(duration: 0.45), value: skyInk)
-                    .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
+                Group {
+                    if isLearnHallInline {
+                        SLStudyHall(
+                            onNavigate: { route in
+                                openStudyRouteFromInlineLearnHall(route)
+                            },
+                            externalFocusedIndex: $learnHallFocusedIndex,
+                            externalSubjectFilter: $learnHallSubjectFilter,
+                            embeddedInHome: true
+                        )
+                    } else {
+                        canvas
+                            .padding(.horizontal, 21)
+                    }
+                }
+                .opacity(homeForegroundHidden ? 0 : 1)
+                .scaleEffect(homeForegroundHidden ? 0.97 : 1)
+                .allowsHitTesting(!homeForegroundHidden)
+                .accessibilityHidden(homeForegroundHidden)
+                .animation(reduce ? nil : .easeInOut(duration: 0.45), value: skyInk)
+                .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
 
                 ZStack {
                     if !homeForegroundHidden {
@@ -192,20 +264,20 @@ struct Home: View {
                             .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
                     }
                 }
+                .padding(.horizontal, 21)
                 .frame(minHeight: homeForegroundHidden ? footerHeight : nil)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     if !homeForegroundHidden && height > 0 { footerHeight = height }
                 }
             }
             .ignoresSafeArea(.keyboard)
-            .padding(.horizontal, 21)
             .padding(.top, 12)
             .padding(.bottom, 12)
-            .environment(\.slSkyInk, skyInk)
-            .environment(\.colorScheme, skyInk.light ? .dark : scheme)
+            .environment(\.slSkyInk, effectiveHomeSkyInk)
+            .environment(\.colorScheme, effectiveHomeScheme)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(!homeForegroundHidden)
-            .accessibilityHidden(homeForegroundHidden)
+            .allowsHitTesting(!homeForegroundHidden && !showUniversalPanel)
+            .accessibilityHidden(homeForegroundHidden || showUniversalPanel)
 
             if let selected = page {
                 Panel(start: selected, choose: { item in
@@ -224,9 +296,53 @@ struct Home: View {
                 .zIndex(20)
             }
 
+            if showUniversalPanel {
+                SLUniversalActionPanel(
+                    spaces: visibleSpaces,
+                    activeSpaceID: active.id,
+                    canResetPrimary: active.hasExplicitPrimary,
+                    coreActions: coreActions(for: active),
+                    onSelectSpace: { picked in
+                        closeUniversalPanel()
+                        if picked.id != active.id {
+                            studyOriginSpaceID = nil
+                            switchSpace(picked.id)
+                        }
+                    },
+                    onCreateSpace: {
+                        closeUniversalPanel()
+                        quickNewSpaceName = ""
+                        showQuickNewSpaceAlert = true
+                    },
+                    onTriggerAction: { action in
+                        closeUniversalPanel()
+                        triggerCoreAction(action)
+                    },
+                    onOpenRecent: {
+                        closeUniversalPanel()
+                        page = .recent
+                    },
+                    onResetPrimary: {
+                        desk.data.active.resetPrimaryToDefault()
+                        closeUniversalPanel()
+                    },
+                    onOpenAllSpaces: {
+                        closeUniversalPanel()
+                        page = .spaces
+                    },
+                    onDismiss: closeUniversalPanel
+                )
+                .environment(\.colorScheme, effectiveHomeScheme)
+                .zIndex(25)
+            }
+
             if studyLaunch.isOverlayVisible {
-                SLStudyLaunchOverlay(originFrame: mainActionFrame, session: studyLaunch)
-                    .zIndex(30)
+                SLStudyLaunchOverlay(
+                    originFrame: mainActionFrame,
+                    session: studyLaunch,
+                    previewTarget: activePullPreviewTarget
+                )
+                .zIndex(30)
             }
         }
         .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
@@ -234,23 +350,45 @@ struct Home: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             ZStack {
-                Sky(active: beamRunning, live: desk.data.motion && !lowPower, speed: desk.data.speed)
+                Sky(active: beamRunning, live: desk.data.motion && !lowPower && !isLearnHallInline, speed: desk.data.speed)
+                    .opacity(isLearnHallInline ? 0 : 1)
                 SLTyndallLayer(field: tyndall, running: beamRunning, steering: steeringLight,
-                               preview: page == .options, contrast: skyContrast)
-                    .opacity(homeForegroundHidden && page != .options ? 0 : 1)
-                    .animation(reduce ? nil : .easeInOut(duration: 0.35), value: homeForegroundHidden && page != .options)
+                               preview: page == .options && !isLearnHallInline, contrast: skyContrast)
+                    .opacity((homeForegroundHidden && page != .options) || isLearnHallInline ? 0 : 1)
+                    .animation(reduce ? nil : .easeInOut(duration: 0.35), value: (homeForegroundHidden && page != .options) || isLearnHallInline)
+                if isLearnHallInline {
+                    Color.clear
+                        .slStudyBackdrop(.studioPaper)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
             }
         }
         .environment(\.slTyndall, SLTyndallContext(field: tyndall, running: beamRunning))
         .onPreferenceChange(SLVerseFrames.self) { frames in
             tyndall.registerVerse(frames)
         }
-        .simultaneousGesture(lightGesture, including: beamRunning && !editing ? .all : .subviews)
+        .simultaneousGesture(lightGesture, including: beamRunning && !editing && !showUniversalPanel ? .all : .subviews)
         .simultaneousGesture(studyPullGesture, including: canLaunchStudyByPull ? .all : .none)
-        .onChange(of: canLaunchStudyByPull) { _, allowed in
-            if !allowed && studyLaunch.phase != .committing && studyLaunch.phase != .idle {
-                studyOverlayResetTask?.cancel()
+        .onChange(of: trackingMainActionTouch) { _, touching in
+            guard !touching else { return }
+            mainActionLongPressTask?.cancel()
+            mainActionLongPressTask = nil
+            switch studyLaunch.phase {
+            case .tracking, .rejected, .longPressed:
                 studyLaunch.reset()
+            default:
+                break
+            }
+        }
+        .onChange(of: canLaunchStudyByPull) { _, allowed in
+            if !allowed {
+                mainActionLongPressTask?.cancel()
+                mainActionLongPressTask = nil
+                if studyLaunch.phase != .committing && studyLaunch.phase != .idle {
+                    studyOverlayResetTask?.cancel()
+                    studyLaunch.reset()
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
@@ -301,6 +439,7 @@ struct Home: View {
         .fullScreenCover(item: $study, onDismiss: {
             studyOverlayResetTask?.cancel()
             studyOverlayResetTask = nil
+            studyHallFirstFrameReady = false
             studyLaunch.reset()
             if let origin = studyOriginSpaceID {
                 studyOriginSpaceID = nil
@@ -310,7 +449,13 @@ struct Home: View {
             }
             consumeDeferredRemoteLinkIfIdle()
         }) { tool in
-            StudyView(start: tool.value)
+            StudyView(
+                start: tool.value,
+                initialSubjectFilter: isLearnHallInline ? learnHallSubjectFilter : 0,
+                onHallFirstFrameReady: {
+                    studyHallFirstFrameReady = true
+                }
+            )
         }
         .onChange(of: panelEditingTool) { _, isEditing in
             if !isEditing { consumeDeferredRemoteLinkIfIdle() }
@@ -331,7 +476,6 @@ struct Home: View {
             let env = ProcessInfo.processInfo.environment
             if env["SL_VALIDATE"] == "yes" {
                 SLTyndallField.checkLight()
-                precondition(SLMeadowAction.foliage.count == 3, "Missing RGBA meadow layers")
                 try! learning.checkOfflineStudy()
             }
             if let sheet = env["SL_CHECK_SHEET"] {
@@ -351,6 +495,18 @@ struct Home: View {
         .alert("SL", isPresented: Binding(get: { desk.problem != nil }, set: { if !$0 { desk.problem = nil } })) {
             Button("知道了") { desk.problem = nil }
         } message: { Text(desk.problem ?? "") }
+        .alert("新建空间", isPresented: $showQuickNewSpaceAlert) {
+            TextField("名称", text: $quickNewSpaceName)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                let title = quickNewSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { return }
+                let space = Space(name: title)
+                desk.data.spaces.append(space)
+                switchSpace(space.id)
+            }
+            .disabled(quickNewSpaceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 
     private var header: some View {
@@ -361,7 +517,9 @@ struct Home: View {
                         Button {
                             if let old = layoutBeforeEdit {
                                 desk.data.active.pins = old.pins.filter { desk.data.tool($0.id) != nil }
-                                desk.data.active.primary = desk.data.tool(old.primary) == nil ? "new" : old.primary
+                                let validOldPrimary = desk.data.tool(old.primary) != nil
+                                desk.data.active.primary = validOldPrimary ? old.primary : Space.defaultPrimaryID(for: old.id)
+                                desk.data.active.customPrimary = validOldPrimary ? old.customPrimary : nil
                             }
                             finishEdit()
                         } label: {
@@ -391,6 +549,24 @@ struct Home: View {
                         .accessibilityIdentifier("finish-edit")
                     }
                 }
+            } else if isLearnHallInline {
+                SLLearnSpaceTopBar(
+                    spaceName: active.name,
+                    stage: remoteClient.stage,
+                    onSpaceTap: { page = .spaces },
+                    onStudioTap: { studio = true },
+                    onRemoteTap: {
+                        if let item = desk.data.tool("remote") {
+                            launch(item)
+                        } else {
+                            remote = true
+                        }
+                    },
+                    onSettingsTap: { page = .options },
+                    onRecentTap: { page = .recent },
+                    onEditDesktopTap: beginEdit
+                )
+                .padding(.horizontal, -5)
             } else {
                 SLGlassTopBar(
                     darkSky: skyInk.light,
@@ -415,7 +591,7 @@ struct Home: View {
         .buttonStyle(.plain)
         .font(.system(size: 21, weight: .medium))
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .frame(minHeight: 44).padding(.bottom, 14)
+        .frame(minHeight: 44).padding(.bottom, isLearnHallInline ? 6 : 14)
     }
 
     private var lightGesture: some Gesture {
@@ -434,73 +610,245 @@ struct Home: View {
     }
 
     private var studyPullGesture: some Gesture {
-        DragGesture(minimumDistance: SLStudyLaunchSpec.dragMinimumDistance, coordinateSpace: .global)
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($trackingMainActionTouch) { value, touching, _ in
+                if SLStudyLaunchGeometry.capsuleContains(value.startLocation, in: mainActionFrame) {
+                    touching = true
+                }
+            }
             .onChanged { value in
                 guard canLaunchStudyByPull else { return }
                 if studyLaunch.phase == .idle {
-                    studyOverlayResetTask?.cancel()
-                    if SLStudyLaunchGeometry.capsuleContains(value.startLocation, in: mainActionFrame) {
-                        studyLaunch.phase = .tracking
-                        studyLaunch.overlayOpacity = 1
-                    } else {
-                        studyLaunch.phase = .rejected
+                    guard SLStudyLaunchGeometry.capsuleContains(value.startLocation, in: mainActionFrame) else {
                         return
                     }
+                    studyOverlayResetTask?.cancel()
+                    studyLaunch.beginTouch()
+                    scheduleMainActionLongPress()
                 }
+                guard studyLaunch.startedInCapsule else { return }
                 guard studyLaunch.phase == .tracking || studyLaunch.phase == .locked else { return }
+
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if hypot(dx, dy) >= SLStudyLaunchSpec.tapMoveTolerance {
+                    mainActionLongPressTask?.cancel()
+                    mainActionLongPressTask = nil
+                    studyLaunch.gestureConsumed = true
+                    studyLaunch.armTapSuppression()
+                }
+
                 switch SLStudyLaunchGeometry.evaluate(
-                    dx: value.translation.width,
-                    dy: value.translation.height,
+                    dx: dx,
+                    dy: dy,
                     alreadyLocked: studyLaunch.phase == .locked
                 ) {
                 case .pending:
                     break
                 case .locked(let pull):
-                    studyLaunch.phase = .locked
+                    mainActionLongPressTask?.cancel()
+                    mainActionLongPressTask = nil
+                    if studyLaunch.phase != .locked {
+                        studyLaunch.lockPull(
+                            initialSpaceID: defaultPullDestinationSpaceID(),
+                            lockTranslationX: dx
+                        )
+                    }
                     studyLaunch.pull = pull
                     studyLaunch.armTapSuppression()
+
+                    let destinations = pullDestinationSpaces
+                    if destinations.count > 1 {
+                        let nextID = SLStudyLaunchGeometry.scrubbedSpaceID(
+                            deltaX: dx - studyLaunch.lockTranslationX,
+                            baseID: studyLaunch.basePreselectedSpaceID,
+                            candidates: destinations
+                        )
+                        if nextID != studyLaunch.preselectedSpaceID {
+                            studyLaunch.preselectedSpaceID = nextID
+                            SLStudyHaptics.triggerSelection()
+                        }
+                    }
+
                     if studyLaunch.reachedThreshold && !studyLaunch.didTriggerHaptic {
                         studyLaunch.didTriggerHaptic = true
                         SLStudyHaptics.triggerThreshold()
                     }
                 case .rejected:
+                    mainActionLongPressTask?.cancel()
+                    mainActionLongPressTask = nil
                     studyLaunch.phase = .rejected
+                    studyLaunch.gestureConsumed = true
+                    studyLaunch.armTapSuppression()
                 }
             }
-            .onEnded { _ in
-                if studyLaunch.phase == .locked {
+            .onEnded { value in
+                guard SLStudyLaunchGeometry.capsuleContains(value.startLocation, in: mainActionFrame) else { return }
+                mainActionLongPressTask?.cancel()
+                mainActionLongPressTask = nil
+                switch studyLaunch.phase {
+                case .locked:
                     if studyLaunch.reachedThreshold {
-                        commitStudyLaunchFromPull()
+                        commitPullLaunch()
                     } else {
                         reboundStudyLaunch()
                     }
-                } else if studyLaunch.phase != .committing {
+                case .longPressed, .rejected:
+                    studyLaunch.armTapSuppression()
                     studyLaunch.reset()
+                case .tracking:
+                    if hypot(value.translation.width, value.translation.height) >= SLStudyLaunchSpec.tapMoveTolerance {
+                        studyLaunch.armTapSuppression()
+                    }
+                    studyLaunch.reset()
+                case .idle, .committing:
+                    break
                 }
             }
     }
 
-    private func commitStudyLaunchFromPull() {
-        studyOverlayResetTask?.cancel()
-        studyOriginSpaceID = desk.data.current
-        studyLaunch.phase = .committing
-        studyLaunch.overlayOpacity = 1
-        studyLaunch.armTapSuppression()
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
-            if desk.data.spaces.contains(where: { $0.id == "learn" }) {
-                desk.data.current = "learn"
-            }
-            study = desk.data.tool("/") ?? Tool.study("/", "专升本", "globe.asia.australia")
+    private func scheduleMainActionLongPress() {
+        mainActionLongPressTask?.cancel()
+        mainActionLongPressTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(Int(SLStudyLaunchSpec.longPressDuration * 1000)))
+            guard !Task.isCancelled,
+                  canLaunchStudyByPull,
+                  studyLaunch.phase == .tracking,
+                  !studyLaunch.gestureConsumed else { return }
+            studyLaunch.phase = .longPressed
+            studyLaunch.gestureConsumed = true
+            studyLaunch.armTapSuppression(0.5)
+            SLStudyHaptics.triggerLongPress()
+            openUniversalPanel()
         }
+    }
+
+    private func openUniversalPanel() {
+        guard !editing else { return }
+        withAnimation(reduce ? .easeInOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.88)) {
+            showUniversalPanel = true
+        }
+    }
+
+    private func closeUniversalPanel() {
+        withAnimation(reduce ? .easeInOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.88)) {
+            showUniversalPanel = false
+        }
+    }
+
+    private func triggerCoreAction(_ spec: SLCoreActionSpec) {
+        switch spec.target {
+        case .tool(let item):
+            launch(item)
+        case .studio:
+            studio = true
+        }
+    }
+
+    private func commitPullLaunch() {
+        studyOverlayResetTask?.cancel()
+        // Lock target space & archive focus ID immediately before mutating `desk.data.current` so target never drifts!
+        let lockedTarget = activePullPreviewTarget
+        let lockedSpaceID: String? = {
+            switch lockedTarget {
+            case .studyHall: return "learn"
+            case .space(let sp, _, _): return sp.id
+            case .coreTools(let sp, _): return sp.id
+            }
+        }()
+        studyLaunch.lockCommit(
+            target: lockedTarget,
+            destinationSpaceID: lockedSpaceID,
+            archiveFocusIndex: SLStudyHallSnapshot.defaultFocusIndex
+        )
+        studyLaunch.armTapSuppression()
+
+        switch lockedTarget {
+        case .studyHall:
+            let origin = desk.data.current
+            studyOriginSpaceID = origin == "learn" ? nil : origin
+            studyHallFirstFrameReady = false
+            recordSpaceSwitch(from: origin, to: "learn")
+            withAnimation(reduce ? .easeInOut(duration: 0.16) : .spring(response: 0.42, dampingFraction: 0.90)) {
+                studyLaunch.isExpandedCommit = true
+            }
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                if desk.data.spaces.contains(where: { $0.id == "learn" }) {
+                    desk.data.current = "learn"
+                }
+                study = desk.data.tool("/") ?? Tool.study("/", "专升本", "globe.asia.australia")
+            }
+            awaitStudyHallFirstFrameAndCrossFade()
+
+        case .space(let targetSpace, _, _):
+            studyOriginSpaceID = nil
+            recordSpaceSwitch(from: desk.data.current, to: targetSpace.id)
+            withAnimation(reduce ? .easeInOut(duration: 0.16) : .spring(response: 0.40, dampingFraction: 0.90)) {
+                studyLaunch.isExpandedCommit = true
+                desk.data.current = targetSpace.id
+            }
+            fadeOutOverlayAfterCommit(delayMs: reduce ? 20 : 120)
+
+        case .coreTools:
+            openUniversalPanel()
+            fadeOutOverlayAfterCommit(delayMs: 10)
+        }
+    }
+
+    /// Waits for both the ~220ms 5-stage expansion beat and `SLStudyHall`'s first-frame layout callback (capped at 320ms)
+    /// before running a crisp ~200ms cross-fade (~420ms total) so full-screen cover handoff never flashes.
+    private func awaitStudyHallFirstFrameAndCrossFade() {
         studyOverlayResetTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(30))
+            let minExpandBeatMs = reduce ? 24 : 210
+            try? await Task.sleep(for: .milliseconds(minExpandBeatMs))
             guard !Task.isCancelled else { return }
-            withAnimation(reduce ? nil : .easeOut(duration: 0.24)) {
+            var waitedExtraMs = 0
+            while !studyHallFirstFrameReady && waitedExtraMs < 120 && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(16))
+                waitedExtraMs += 16
+            }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduce ? .easeInOut(duration: 0.16) : .easeOut(duration: 0.21)) {
                 studyLaunch.overlayOpacity = 0
             }
-            try? await Task.sleep(for: .milliseconds(reduce ? 10 : 260))
+            try? await Task.sleep(for: .milliseconds(reduce ? 170 : 220))
+            guard !Task.isCancelled else { return }
+            studyLaunch.reset()
+        }
+    }
+
+    private func openStudyRouteFromInlineLearnHall(_ route: String) {
+        studyOriginSpaceID = nil
+        if route == "/math" || route == "graph" {
+            // Open embedded study route inside StudyView so navigation & close-study return seamlessly to Home's learn Hall
+            study = Tool.study("/math", "函数实验室", "waveform.path.ecg")
+            return
+        }
+        if let existing = desk.data.tool(route), existing.kind == .study {
+            desk.data.touch(existing.id)
+            study = existing
+        } else {
+            let title: String = {
+                switch route {
+                case "/knowledge/map": return "知识图谱"
+                case "/index": return "全部学习工具"
+                default: return "专升本"
+                }
+            }()
+            study = Tool.study(route, title, "book")
+        }
+    }
+
+    private func fadeOutOverlayAfterCommit(delayMs: Int) {
+        studyOverlayResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduce ? .easeInOut(duration: 0.16) : .easeOut(duration: 0.22)) {
+                studyLaunch.overlayOpacity = 0
+            }
+            try? await Task.sleep(for: .milliseconds(reduce ? 170 : 240))
             guard !Task.isCancelled else { return }
             studyLaunch.reset()
         }
@@ -509,13 +857,19 @@ struct Home: View {
     private func reboundStudyLaunch() {
         studyOverlayResetTask?.cancel()
         studyLaunch.armTapSuppression()
-        withAnimation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
-            studyLaunch.pull = 0
+        if reduce {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                studyLaunch.overlayOpacity = 0
+            }
+        } else {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                studyLaunch.pull = 0
+            }
         }
         studyOverlayResetTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(reduce ? 10 : 360))
+            try? await Task.sleep(for: .milliseconds(reduce ? 170 : 360))
             guard !Task.isCancelled else { return }
-            if studyLaunch.phase == .locked && studyLaunch.pull <= 0.5 {
+            if studyLaunch.phase == .locked && (reduce || studyLaunch.pull <= 0.5) {
                 studyLaunch.reset()
             }
         }
@@ -565,6 +919,8 @@ struct Home: View {
                     SLCloudVerse()
                         .frame(width: verseFrame.width, height: verseFrame.height, alignment: .bottomLeading)
                         .padding(.bottom, size.height - verseFrame.maxY)
+                        .opacity(Double(1 - pullExitFade))
+                        .allowsHitTesting(pullExitFade < 0.05)
                         .transition(.opacity)
                 }
             }
@@ -573,6 +929,7 @@ struct Home: View {
                     SLHorizonBrandView(maxWidth: brandFrame.width)
                         .shadow(color: skyInk.halo, radius: 1.5, y: 1)
                         .padding(.bottom, 20)
+                        .opacity(Double(1 - pullExitFade))
                         .allowsHitTesting(false)
                 }
             }
@@ -632,7 +989,7 @@ struct Home: View {
                 .accessibilityLabel(item.name).accessibilityIdentifier("pin-" + item.id)
                     .contextMenu {
                         if item.kind != .space {
-                            Button("设为主按钮", systemImage: "capsule") { desk.data.active.primary = item.id }
+                            Button("设为主按钮", systemImage: "capsule") { desk.data.active.setExplicitPrimary(item.id) }
                         }
                         if desk.data.items.contains(where: { $0.id == item.id }) {
                             Button("编辑", systemImage: "pencil") { editor = item }
@@ -649,7 +1006,9 @@ struct Home: View {
     }
 
     private var footer: some View {
-        Group {
+        let resolved = resolvedMainAction
+        let f = pullExitFade
+        return Group {
             VStack(spacing: 10) {
                 if editing {
                     Text("拖动摆放，右下角切换大小")
@@ -661,29 +1020,80 @@ struct Home: View {
                 }
                 HStack(spacing: 12) {
                     Button {
-                        guard !studyLaunch.shouldSuppressTap else { return }
-                        if editing { page = .primary }
-                        else { launch(main) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: editing ? "slider.horizontal.3" : main.icon)
-                            Text(editing ? "更换主按钮" : main.name).lineLimit(1).minimumScaleFactor(0.7)
+                        guard !studyLaunch.shouldSuppressTap,
+                              !studyLaunch.gestureConsumed,
+                              !showUniversalPanel else { return }
+                        studyLaunch.armTapSuppression(0.18)
+                        SLStudyHaptics.triggerShortPress()
+                        if editing {
+                            page = .primary
+                        } else {
+                            launch(resolved.targetTool)
                         }
-                        .font(.headline).frame(maxWidth: .infinity).frame(height: 54)
-                        .modifier(SLMeadowAction(editing: editing))
-                        .contentShape(Capsule())
-                    }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("main-action")
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { mainActionFrame = $0 }
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: editing ? "slider.horizontal.3" : resolved.icon)
+                                .font(.system(size: 18, weight: .medium))
+                            Text(editing ? "更换主按钮" : resolved.title)
+                                .font(.system(size: 17, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .modifier(SLPureBlackMainActionSurface(systemScheme: scheme, mainActionFrame: $mainActionFrame))
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(
+                        SLPureBlackMainActionStyle(
+                            suppressed: studyLaunch.phase == .locked || studyLaunch.phase == .committing || showUniversalPanel
+                        )
+                    )
+                    .accessibilityIdentifier("main-action")
+                    .accessibilityAction(named: Text("切换空间")) {
+                        guard !editing else { return }
+                        cycleNextVisibleSpace()
+                    }
+                    .accessibilityAction(named: Text("全部动作")) {
+                        guard !editing else { return }
+                        openUniversalPanel()
+                    }
+
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
                             .slLightCatch("library", in: Circle())
-                    }.buttonStyle(SoftPress(fade: false, nativeGlass: true)).accessibilityLabel(editing ? "添加到桌面" : "资料库").accessibilityIdentifier("library")
+                    }
+                    .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+                    .opacity(Double(1 - f))
+                    .scaleEffect(1 - 0.045 * f)
+                    .allowsHitTesting(f < 0.05)
+                    .accessibilityLabel(editing ? "添加到桌面" : "资料库")
+                    .accessibilityIdentifier("library")
                     .contextMenu { Button("最近打开", systemImage: "clock.arrow.circlepath") { page = .recent } }
                 }
             }.frame(maxWidth: .infinity).padding(.top, 10)
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func recordSpaceSwitch(from oldID: String, to newID: String) {
+        guard oldID != newID else { return }
+        var updated = [newID, oldID] + spaceSwitchHistory.filter { $0 != newID && $0 != oldID }
+        if updated.count > 12 { updated = Array(updated.prefix(12)) }
+        spaceSwitchHistory = updated
+    }
+
+    private func cycleNextVisibleSpace() {
+        let list = visibleSpaces
+        guard list.count > 1 else {
+            openUniversalPanel()
+            return
+        }
+        let currentIndex = list.firstIndex(where: { $0.id == active.id }) ?? 0
+        let nextSpace = list[(currentIndex + 1) % list.count]
+        switchSpace(nextSpace.id)
     }
 
     private func ensureVisibleSpace() {
@@ -693,9 +1103,11 @@ struct Home: View {
     }
     private func switchSpace(_ id: String) {
         guard showStudyModules || id != "learn" else { return }
+        let previousID = desk.data.current
         if id == "learn" {
             studyOriginSpaceID = nil
         }
+        recordSpaceSwitch(from: previousID, to: id)
         withAnimation(motion) { desk.data.current = id }
     }
     private func beginEdit() {
@@ -746,6 +1158,7 @@ struct Home: View {
         remoteLinkNonce &+= 1
         if remote { return }
         page = nil
+        showUniversalPanel = false
         graph = false
         studio = false
         remote = true
@@ -781,6 +1194,172 @@ struct Home: View {
             desk.data.touch(item.id)
             editor = item
         }
+    }
+}
+
+/// Compact top bar for `learn` (`专升本`) space when hosted inline on Home:
+/// preserves space selector & top-right shortcuts while omitting the `"电脑离线"` (`home-status`) pill.
+private struct SLLearnSpaceTopBar: View {
+    @Environment(\.colorScheme) private var scheme
+    let spaceName: String
+    let stage: RemoteStage
+    let onSpaceTap: () -> Void
+    let onStudioTap: () -> Void
+    let onRemoteTap: () -> Void
+    let onSettingsTap: () -> Void
+    let onRecentTap: () -> Void
+    let onEditDesktopTap: () -> Void
+
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 19
+
+    private var ink: Color { SLStudyPalette.ink(for: scheme) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onSpaceTap) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("SkyLine")
+                        .font(.custom("Palatino-Italic", fixedSize: 22))
+                        .tracking(0.3)
+                        .foregroundStyle(ink)
+                    HStack(spacing: 5) {
+                        Circle().fill(SLStudyPalette.moduleColor(.practice, for: scheme)).frame(width: 5, height: 5)
+                        Text(spaceName)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                }
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
+                .frame(minHeight: 48, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress(fade: false))
+            .accessibilityIdentifier("spaces")
+            .accessibilityLabel("SkyLine · " + spaceName)
+            .accessibilityValue(stage.connectionLabel)
+            .accessibilityHint("切换或新建空间")
+            .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: 0)
+
+            SLGlassGroup(spacing: 6) {
+                HStack(spacing: 0) {
+                    shortcut("SL 工作室", "sparkles", "quick-studio", onStudioTap)
+                    shortcut("远程电脑", "desktopcomputer", "quick-remote", onRemoteTap)
+                        .accessibilityValue(stage.connectionLabel)
+                    Capsule()
+                        .fill(SLStudyPalette.dividerColor(for: scheme))
+                        .frame(width: 1, height: 17)
+                        .accessibilityHidden(true)
+                    shortcut("空间设置", "gearshape", "options", onSettingsTap)
+                        .contextMenu {
+                            Button("最近打开", systemImage: "clock", action: onRecentTap)
+                            Button("布置桌面", systemImage: "square.grid.2x2", action: onEditDesktopTap)
+                        }
+                }
+                .padding(.horizontal, 4)
+                .fixedSize()
+                .slGlass(in: Capsule(), style: .home)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink)
+    }
+
+    private func shortcut(_ title: String, _ symbol: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: min(22, iconSize), weight: .medium))
+                .frame(width: 44, height: 48)
+                .foregroundStyle(ink)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress(fade: false, nativeGlass: true))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
+    }
+}
+
+struct SLPureBlackMainActionSurface: ViewModifier {
+    @Environment(\.slTyndall) private var tyndall
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    let systemScheme: ColorScheme
+    @Binding var mainActionFrame: CGRect
+
+    private static let foregroundInk = Color(red: 248.0 / 255.0, green: 248.0 / 255.0, blue: 246.0 / 255.0) // #F8F8F6
+
+    private var innerStrokeColor: Color {
+        if colorSchemeContrast == .increased {
+            return Color.white.opacity(0.42)
+        }
+        return Color.white.opacity(systemScheme == .dark ? 0.16 : 0.08)
+    }
+
+    func body(content: Content) -> some View {
+        let hairline = 1.0 / max(1.0, displayScale)
+        let capsule = Capsule(style: .continuous)
+        content
+            .foregroundStyle(Self.foregroundInk)
+            .background {
+                capsule
+                    .fill(Color.black)
+                    .overlay {
+                        capsule.strokeBorder(innerStrokeColor, lineWidth: hairline)
+                    }
+                    .overlay {
+                        capsule
+                            .strokeBorder(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.12),
+                                        .init(color: Color.white.opacity(0.22), location: 0.34),
+                                        .init(color: Color.white.opacity(0.22), location: 0.66),
+                                        .init(color: .clear, location: 0.88)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                ),
+                                lineWidth: hairline
+                            )
+                            .mask(alignment: .top) {
+                                Rectangle().frame(height: 2)
+                            }
+                    }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { value in
+                mainActionFrame = value
+                tyndall?.field.register("main-action", frame: value)
+            }
+            .onDisappear {
+                tyndall?.field.register("main-action", frame: nil)
+            }
+    }
+}
+
+struct SLPureBlackMainActionStyle: ButtonStyle {
+    var suppressed: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed && !suppressed
+        configuration.label
+            .opacity(reduceMotion && pressed ? 0.78 : 1.0)
+            .scaleEffect(!reduceMotion && pressed ? 0.982 : 1.0)
+            .animation(
+                reduceMotion
+                    ? .easeOut(duration: 0.09)
+                    : (pressed
+                        ? .easeOut(duration: 0.09)
+                        : .spring(response: 0.28, dampingFraction: 0.86)),
+                value: pressed
+            )
     }
 }
 

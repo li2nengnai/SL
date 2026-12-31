@@ -71,11 +71,31 @@ struct Space: Codable, Identifiable, Equatable {
     var name: String
     var icon = "circle.grid.2x2"
     var primary = "new"
+    var customPrimary: Bool? = nil
     var pins = [Pin]()
     var recent = [String]()
     var resume = true
 
     var link: Tool { Tool(id: id, name: name, icon: icon, kind: .space, value: id) }
+
+    static func defaultPrimaryID(for spaceID: String) -> String {
+        spaceID == "learn" ? "/practice" : "new"
+    }
+
+    var hasExplicitPrimary: Bool {
+        if let customPrimary { return customPrimary }
+        return primary != Self.defaultPrimaryID(for: id)
+    }
+
+    mutating func setExplicitPrimary(_ toolID: String) {
+        primary = toolID
+        customPrimary = true
+    }
+
+    mutating func resetPrimaryToDefault() {
+        primary = Self.defaultPrimaryID(for: id)
+        customPrimary = nil
+    }
 }
 
 struct Library: Codable {
@@ -173,8 +193,305 @@ struct Library: Codable {
         for i in spaces.indices {
             spaces[i].pins.removeAll { $0.id == id }
             spaces[i].recent.removeAll { $0 == id }
-            if spaces[i].primary == id { spaces[i].primary = "new" }
+            if spaces[i].primary == id { spaces[i].resetPrimaryToDefault() }
         }
+    }
+}
+
+enum SLCoreActionTarget: Equatable, Identifiable {
+    case tool(Tool)
+    case studio
+
+    var id: String {
+        switch self {
+        case .tool(let item): return "tool:" + item.id
+        case .studio: return "studio"
+        }
+    }
+}
+
+struct SLCoreActionSpec: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let target: SLCoreActionTarget
+}
+
+struct SLResolvedMainAction: Equatable {
+    enum Source: Equatable {
+        case explicitPrimary
+        case unfinishedResume
+        case spaceDefault
+        case fallback
+    }
+
+    let title: String
+    let icon: String
+    let targetTool: Tool
+    let source: Source
+}
+
+@MainActor
+enum SLMainActionResolver {
+    static let fallbackCompose = Tool(id: "new", name: "随手记", icon: "square.and.pencil", kind: .compose)
+    static let makeDefaultCompose = Tool(id: "new", name: "新建草稿", icon: "square.and.pencil", kind: .compose)
+
+    static func resolve(
+        space: Space,
+        library: Library,
+        learning: Learning,
+        remoteStage: RemoteStage = .disconnected,
+        now: Date = .now,
+        showStudyModules: Bool = true,
+        showMathLab: Bool = true
+    ) -> SLResolvedMainAction {
+        func visibleNonSpace(_ tool: Tool?) -> Tool? {
+            guard let tool, tool.kind != .space,
+                  tool.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) else {
+                return nil
+            }
+            return tool
+        }
+
+        // ① 用户明确设置的有效 primary 工具
+        if space.hasExplicitPrimary, let explicit = visibleNonSpace(library.tool(space.primary)) {
+            return SLResolvedMainAction(
+                title: explicit.name,
+                icon: explicit.icon,
+                targetTool: explicit,
+                source: .explicitPrimary
+            )
+        }
+
+        // ② 开启 resume 且存在真实未完成上下文的可恢复任务（严禁把历史访问 lastTask 伪造为“继续”）
+        if space.resume,
+           let resumed = resolveUnfinishedResume(
+               space: space,
+               library: library,
+               learning: learning,
+               remoteStage: remoteStage,
+               now: now,
+               showStudyModules: showStudyModules,
+               showMathLab: showMathLab
+           ) {
+            return resumed
+        }
+
+        // ③ 当前空间默认动作
+        switch space.id {
+        case "personal":
+            let base = visibleNonSpace(library.tool("new")) ?? fallbackCompose
+            return SLResolvedMainAction(
+                title: "随手记",
+                icon: "square.and.pencil",
+                targetTool: base,
+                source: .spaceDefault
+            )
+        case "learn":
+            if let practice = visibleNonSpace(library.tool("/practice")) {
+                return SLResolvedMainAction(
+                    title: "刷题",
+                    icon: practice.icon,
+                    targetTool: practice,
+                    source: .spaceDefault
+                )
+            }
+        case "make":
+            return SLResolvedMainAction(
+                title: "新建草稿",
+                icon: "square.and.pencil",
+                targetTool: makeDefaultCompose,
+                source: .spaceDefault
+            )
+        default:
+            if let configured = visibleNonSpace(library.tool(space.primary)) {
+                return SLResolvedMainAction(
+                    title: configured.name,
+                    icon: configured.icon,
+                    targetTool: configured,
+                    source: .spaceDefault
+                )
+            }
+        }
+
+        // ④ 失效兜底回退至 随手记
+        let fallback = visibleNonSpace(library.tool("new")) ?? fallbackCompose
+        return SLResolvedMainAction(
+            title: "随手记",
+            icon: "square.and.pencil",
+            targetTool: fallback,
+            source: .fallback
+        )
+    }
+
+    private static func resolveUnfinishedResume(
+        space: Space,
+        library: Library,
+        learning: Learning,
+        remoteStage: RemoteStage,
+        now: Date,
+        showStudyModules: Bool,
+        showMathLab: Bool
+    ) -> SLResolvedMainAction? {
+        func visibleTool(_ id: String) -> Tool? {
+            guard let item = library.tool(id), item.kind != .space,
+                  item.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) else {
+                return nil
+            }
+            return item
+        }
+
+        let hasActiveExam: Bool = {
+            guard let paper = learning.progress.exam else { return false }
+            return paper.submitted == nil
+        }()
+
+        let hasActiveFocus: Bool = {
+            guard let end = learning.progress.focusEnd else { return false }
+            return end > now
+        }()
+
+        let hasActivePracticeDraft = hasUnfinishedPracticeDraft(learning)
+
+        if space.id == "learn" {
+            if hasActiveExam, let examTool = visibleTool("/mock-exam") {
+                return SLResolvedMainAction(title: "继续模考", icon: examTool.icon, targetTool: examTool, source: .unfinishedResume)
+            }
+            if hasActiveFocus, let planTool = visibleTool("/plan") {
+                return SLResolvedMainAction(title: "继续专注", icon: planTool.icon, targetTool: planTool, source: .unfinishedResume)
+            }
+            if hasActivePracticeDraft, let practiceTool = visibleTool("/practice") {
+                return SLResolvedMainAction(title: "继续刷题", icon: practiceTool.icon, targetTool: practiceTool, source: .unfinishedResume)
+            }
+            return nil
+        }
+
+        guard let latestID = space.recent.first else { return nil }
+        switch latestID {
+        case "/mock-exam" where hasActiveExam:
+            guard let examTool = visibleTool("/mock-exam") else { return nil }
+            return SLResolvedMainAction(title: "继续模考", icon: examTool.icon, targetTool: examTool, source: .unfinishedResume)
+        case "/plan" where hasActiveFocus:
+            guard let planTool = visibleTool("/plan") else { return nil }
+            return SLResolvedMainAction(title: "继续专注", icon: planTool.icon, targetTool: planTool, source: .unfinishedResume)
+        case "/practice" where hasActivePracticeDraft:
+            guard let practiceTool = visibleTool("/practice") else { return nil }
+            return SLResolvedMainAction(title: "继续刷题", icon: practiceTool.icon, targetTool: practiceTool, source: .unfinishedResume)
+        case "remote" where isLiveRemoteSession(remoteStage):
+            guard let remoteTool = visibleTool("remote") else { return nil }
+            return SLResolvedMainAction(title: "继续远程电脑", icon: remoteTool.icon, targetTool: remoteTool, source: .unfinishedResume)
+        default:
+            return nil
+        }
+    }
+
+    static func hasUnfinishedPracticeDraft(_ learning: Learning) -> Bool {
+        let subject = learning.progress.subject
+        let pool = learning.questions.filter { $0.subject == subject }
+        guard !pool.isEmpty else { return false }
+        let idx = min(pool.count - 1, max(0, learning.progress.positions[subject] ?? 0))
+        let currentQuestion = pool[idx]
+        guard let draft = learning.progress.drafts[currentQuestion.id], draft.answered else { return false }
+        return learning.progress.practice.first?.question != currentQuestion.id
+    }
+
+    private static func isLiveRemoteSession(_ stage: RemoteStage) -> Bool {
+        switch stage {
+        case .hostStatus, .viewOnly, .requestingControl, .controllable:
+            return true
+        default:
+            return false
+        }
+    }
+
+    static func coreActions(
+        for space: Space,
+        library: Library,
+        learning: Learning,
+        remoteStage: RemoteStage = .disconnected,
+        showStudyModules: Bool = true,
+        showMathLab: Bool = true
+    ) -> [SLCoreActionSpec] {
+        var actions: [SLCoreActionSpec] = []
+        var seen = Set<String>()
+
+        func appendTool(_ id: String, customTitle: String? = nil, customIcon: String? = nil, overrideTool: Tool? = nil) {
+            guard actions.count < 4 else { return }
+            let item = overrideTool ?? library.tool(id)
+            guard let item, item.kind != .space,
+                  item.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) else {
+                return
+            }
+            let key = "tool:" + item.id
+            guard seen.insert(key).inserted else { return }
+            actions.append(
+                SLCoreActionSpec(
+                    id: key,
+                    title: customTitle ?? item.name,
+                    icon: customIcon ?? item.icon,
+                    target: .tool(item)
+                )
+            )
+        }
+
+        func appendStudio() {
+            guard actions.count < 4, seen.insert("studio").inserted else { return }
+            actions.append(
+                SLCoreActionSpec(
+                    id: "studio",
+                    title: "SL 工作室",
+                    icon: "pawprint.fill",
+                    target: .studio
+                )
+            )
+        }
+
+        let resolved = resolve(
+            space: space,
+            library: library,
+            learning: learning,
+            remoteStage: remoteStage,
+            showStudyModules: showStudyModules,
+            showMathLab: showMathLab
+        )
+        appendTool(
+            resolved.targetTool.id,
+            customTitle: resolved.title,
+            customIcon: resolved.icon,
+            overrideTool: resolved.targetTool
+        )
+
+        if space.id == "learn" {
+            for route in ["/practice", "/flashcards", "/mock-exam", "/wrong-book", "/knowledge", "graph"] {
+                appendTool(route)
+            }
+        } else {
+            for pin in space.pins.prefix(3) {
+                appendTool(pin.id)
+            }
+            switch space.id {
+            case "personal":
+                appendTool("remote")
+                appendStudio()
+                appendTool("graph")
+                appendTool("/practice")
+            case "make":
+                appendTool("/ai-tools")
+                appendStudio()
+                appendTool("remote")
+                appendTool("graph")
+            default:
+                for recentID in space.recent.prefix(3) {
+                    appendTool(recentID)
+                }
+                appendTool("new")
+                appendTool("remote")
+                appendStudio()
+                appendTool("graph")
+            }
+        }
+
+        return actions
     }
 }
 
