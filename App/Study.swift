@@ -135,7 +135,7 @@ struct StudyPage: View {
                     externalFocusedIndex: hallFocusedIndex,
                     externalSubjectFilter: hallSubjectFilter,
                     zoomNamespace: zoomNamespace,
-                    onHallFirstFrameReady: onHallFirstFrameReady
+                    onFirstFrameReady: onHallFirstFrameReady
                 )
             case "/practice": Practice()
             case "/flashcards": ReviewCards()
@@ -158,7 +158,7 @@ struct StudyPage: View {
                     externalFocusedIndex: hallFocusedIndex,
                     externalSubjectFilter: hallSubjectFilter,
                     zoomNamespace: zoomNamespace,
-                    onHallFirstFrameReady: onHallFirstFrameReady
+                    onFirstFrameReady: onHallFirstFrameReady
                 )
             }
         }
