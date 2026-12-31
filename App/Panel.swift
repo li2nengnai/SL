@@ -24,8 +24,8 @@ struct Panel: View {
     @State private var allStudyTools = false
     @State private var copiedSummary = false
 
-    private let showStudyModules = false
-    private let showMathLab = false
+    private let showStudyModules = true
+    private let showMathLab = true
     @AppStorage("sl.preferDirect") private var preferDirect = false
     @AppStorage("sl.bgKeepAlive") private var bgKeepAlive = true
     @AppStorage("sl.videoQuality") private var videoQuality = "auto"
@@ -193,6 +193,7 @@ struct Panel: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("space-" + space.id)
                             if reorder {
                                 HStack(spacing: 4) {
                                     Button {

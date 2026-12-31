@@ -34,7 +34,7 @@ struct Tool: Identifiable, Codable, Equatable {
         .study("/settings", "学习偏好", "gearshape"),
     ]
 
-    func isVisible(showStudyModules: Bool, showMathLab: Bool) -> Bool {
+    func isVisible(showStudyModules: Bool = true, showMathLab: Bool = true) -> Bool {
         if kind == .study || (kind == .space && id == "learn") { return showStudyModules }
         if kind == .graph { return showMathLab }
         return true
@@ -79,11 +79,12 @@ struct Space: Codable, Identifiable, Equatable {
 }
 
 struct Library: Codable {
+    static let currentLayoutVersion = 2
     var spaces: [Space] = [
         Space(id: "personal", name: "日常", icon: "sun.horizon", pins: [
-            Pin(id: "learn", x: 0, y: 0), Pin(id: "make", x: 0.54, y: 0)
+            Pin(id: "make", x: 0.54, y: 0)
         ]),
-        Space(id: "learn", name: "学习", icon: "book", primary: "/practice", pins: [
+        Space(id: "learn", name: "专升本", icon: "book", primary: "/practice", pins: [
             Pin(id: "/flashcards", x: 0, y: 0), Pin(id: "/mock-exam", x: 0.54, y: 0),
             Pin(id: "/history", x: 0, y: 0.16), Pin(id: "/wrong-book", x: 0.54, y: 0.16)
         ]),
@@ -96,6 +97,7 @@ struct Library: Codable {
     var motion = true
     var speed = 1.0
     var appearance = 0
+    var layoutVersion: Int? = Library.currentLayoutVersion
     var spaceIndex: Int { spaces.firstIndex { $0.id == current } ?? 0 }
     var active: Space {
         get { spaces[spaceIndex] }
@@ -104,12 +106,28 @@ struct Library: Codable {
     private var allTools: [Tool] { items + Tool.builtins + spaces.map(\.link) }
     func tool(_ id: String) -> Tool? { allTools.first { $0.id == id } }
 
-    func catalog(showStudyModules: Bool, showMathLab: Bool) -> [Tool] {
+    func catalog(showStudyModules: Bool = true, showMathLab: Bool = true) -> [Tool] {
         allTools.filter { $0.isVisible(showStudyModules: showStudyModules, showMathLab: showMathLab) }
     }
 
-    func visibleSpaces(showStudyModules: Bool) -> [Space] {
+    func visibleSpaces(showStudyModules: Bool = true) -> [Space] {
         spaces.filter { showStudyModules || $0.id != "learn" }
+    }
+
+    @discardableResult
+    mutating func migrateLegacyDesktopIfNeeded() -> Bool {
+        guard (layoutVersion ?? 1) < Self.currentLayoutVersion else { return false }
+        if let personalIndex = spaces.firstIndex(where: { $0.id == "personal" }) {
+            spaces[personalIndex].pins.removeAll { pin in
+                pin.id == "learn" && pin.x == 0 && pin.y == 0 && pin.size == 1
+            }
+        }
+        if let learnIndex = spaces.firstIndex(where: { $0.id == "learn" }),
+           spaces[learnIndex].name == "学习" {
+            spaces[learnIndex].name = "专升本"
+        }
+        layoutVersion = Self.currentLayoutVersion
+        return true
     }
 
     mutating func touch(_ id: String) {
@@ -128,7 +146,9 @@ struct Library: Codable {
 
     func canPlace(_ pin: Pin, in canvas: CGSize) -> Bool {
         let rect = pin.frame(in: canvas)
-        return !active.pins.contains { $0.id != pin.id && rect.intersects($0.frame(in: canvas)) }
+        return !active.pins.contains {
+            $0.id != pin.id && tool($0.id) != nil && rect.intersects($0.frame(in: canvas))
+        }
     }
 
     mutating func addPin(_ item: Tool, in canvas: CGSize) -> Bool {
@@ -174,16 +194,20 @@ struct Library: Codable {
     static func photo(_ id: String) -> URL { directory.appending(path: id + ".jpg") }
 
     init() {
+        var migrated = false
         do {
             try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: Self.file.path) {
-                data = try JSONDecoder().decode(Library.self, from: Data(contentsOf: Self.file))
+                var loaded = try JSONDecoder().decode(Library.self, from: Data(contentsOf: Self.file))
+                migrated = loaded.migrateLegacyDesktopIfNeeded()
+                data = loaded
             } else { data = Library() }
         } catch {
             data = Library()
             problem = "无法读取空间。原文件将保留，新的布置暂时不能保存。"
             readOnly = true
         }
+        if migrated { persist() }
     }
     private var readOnly = false
     private func persist() {

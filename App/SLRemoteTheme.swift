@@ -74,7 +74,7 @@ enum SLRemoteLightStyle {
     case sessionSummary
 }
 
-private struct SLAlabasterGridCanvas: View {
+struct SLAlabasterGridCanvas: View {
     let style: SLRemoteLightStyle
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency

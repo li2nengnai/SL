@@ -210,55 +210,208 @@ struct ToolEditor: View {
     }
 }
 
+enum SLGraphCurve: Int, CaseIterable, Identifiable {
+    case halfSquare = 0
+    case square = 1
+    case sine = 2
+
+    var id: Int { rawValue }
+
+    var formulaLabel: String {
+        switch self {
+        case .halfSquare: return "y = x² / 2"
+        case .square: return "y = x²"
+        case .sine: return "y = sin x"
+        }
+    }
+
+    var derivativeLabel: String {
+        switch self {
+        case .halfSquare: return "y' = x"
+        case .square: return "y' = 2x"
+        case .sine: return "y' = cos x"
+        }
+    }
+
+    func value(_ x: Double) -> Double {
+        switch self {
+        case .halfSquare: return x * x / 2.0
+        case .square: return x * x
+        case .sine: return sin(x)
+        }
+    }
+
+    func derivative(_ x: Double) -> Double {
+        switch self {
+        case .halfSquare: return x
+        case .square: return 2.0 * x
+        case .sine: return cos(x)
+        }
+    }
+}
+
 struct GraphLab: View {
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @AppStorage("SL.slope") private var point = 0.7
     @AppStorage("SL.wave") private var wave = false
-    private func value(_ x: Double) -> Double { wave ? sin(x) : x*x/2 }
-    private var slope: Double { wave ? cos(point) : point }
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 24) {
-                Picker("函数", selection: $wave) {
-                    Text("y = x² / 2").tag(false)
-                    Text("y = sin x").tag(true)
-                }.pickerStyle(.segmented)
-                Canvas { context, size in
-                    let unit = size.width/6
-                    func p(_ x: Double, _ y: Double) -> CGPoint {
-                        CGPoint(x: size.width/2+x*unit, y: size.height*0.61-y*unit)
-                    }
-                    var lines = Path()
-                    for i in -5...5 {
-                        let n = Double(i)
-                        lines.move(to: p(n,-5)); lines.addLine(to:p(n,5))
-                        lines.move(to: p(-5,n)); lines.addLine(to:p(5,n))
-                    }
-                    context.stroke(lines, with:.color(.secondary.opacity(0.22)), lineWidth: 0.7)
-                    var path = Path()
-                    path.move(to:p(-3,value(-3)))
-                    for i in -299...300 {
-                        let x = Double(i)/100
-                        path.addLine(to:p(x,value(x)))
-                    }
-                    context.stroke(path, with:.color(.primary), lineWidth: 2.5)
-                    let y = value(point)
-                    var line = Path()
-                    line.move(to:p(-3,y + (-3-point)*slope))
-                    line.addLine(to:p(3,y + (3-point)*slope))
-                    context.stroke(line, with:.color(.teal), lineWidth: 2)
-                    let dot = p(point,y)
-                    context.fill(Path(ellipseIn:CGRect(x:dot.x-6,y:dot.y-6,width:12,height:12)), with:.color(.teal))
-                }.clipped()
-                HStack {
-                    Text("x = " + String(format:"%.2f", point))
-                    Spacer()
-                    Text("斜率 " + String(format:"%.2f", slope)).foregroundStyle(.teal)
-                }.font(.title3.monospacedDigit().bold())
-                Slider(value: $point, in: -2.2...2.2).tint(.teal).accessibilityLabel("移动切点")
-            }.padding(24).navigationTitle("函数实验室").toolbar {
-                Button("完成") { dismiss() }
+    @AppStorage("SL.graphCurve") private var storedCurve = -1
+
+    private var activeCurve: SLGraphCurve {
+        if storedCurve >= 0, let parsed = SLGraphCurve(rawValue: storedCurve) {
+            return parsed
+        }
+        return wave ? .sine : .halfSquare
+    }
+
+    private var curveBinding: Binding<SLGraphCurve> {
+        Binding(
+            get: { activeCurve },
+            set: { next in
+                storedCurve = next.rawValue
+                wave = (next == .sine)
             }
+        )
+    }
+
+    private var yValue: Double { activeCurve.value(point) }
+    private var slope: Double { activeCurve.derivative(point) }
+    private var accent: Color { SLStudyPalette.math1 }
+
+    private var content: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    SLMathGlyph(size: 38, tint: accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activeCurve.formulaLabel)
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                        Text("导函数 \(activeCurve.derivativeLabel)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                    }
+                    Spacer()
+                }
+
+                Picker("函数", selection: curveBinding) {
+                    ForEach(SLGraphCurve.allCases) { curve in
+                        Text(curve.formulaLabel).tag(curve)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                SLStudyCard(cornerRadius: 24, padding: 14) {
+                    Canvas { context, size in
+                        let unit = min(size.width / 6.0, size.height / 5.4)
+                        func p(_ x: Double, _ y: Double) -> CGPoint {
+                            CGPoint(x: size.width * 0.5 + x * unit, y: size.height * 0.64 - y * unit)
+                        }
+                        var grid = Path()
+                        for i in -5...5 {
+                            let n = Double(i)
+                            grid.move(to: p(n, -5)); grid.addLine(to: p(n, 5))
+                            grid.move(to: p(-5, n)); grid.addLine(to: p(5, n))
+                        }
+                        context.stroke(
+                            grid,
+                            with: .color(SLStudyPalette.secondaryInk(for: scheme).opacity(0.18)),
+                            lineWidth: 0.65
+                        )
+
+                        var axes = Path()
+                        axes.move(to: p(-5, 0)); axes.addLine(to: p(5, 0))
+                        axes.move(to: p(0, -5)); axes.addLine(to: p(0, 5))
+                        context.stroke(
+                            axes,
+                            with: .color(SLStudyPalette.secondaryInk(for: scheme).opacity(0.45)),
+                            lineWidth: 1.0
+                        )
+
+                        var curvePath = Path()
+                        curvePath.move(to: p(-3, activeCurve.value(-3)))
+                        for i in -299...300 {
+                            let x = Double(i) / 100.0
+                            curvePath.addLine(to: p(x, activeCurve.value(x)))
+                        }
+                        context.stroke(
+                            curvePath,
+                            with: .color(SLStudyPalette.ink(for: scheme)),
+                            lineWidth: 2.3
+                        )
+
+                        let y = yValue
+                        var tangent = Path()
+                        tangent.move(to: p(-3, y + (-3 - point) * slope))
+                        tangent.addLine(to: p(3, y + (3 - point) * slope))
+                        context.stroke(tangent, with: .color(accent), lineWidth: 2.0)
+
+                        let dot = p(point, y)
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)),
+                            with: .color(accent)
+                        )
+                        context.stroke(
+                            Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)),
+                            with: .color(SLStudyPalette.primaryText(for: scheme)),
+                            lineWidth: 1.5
+                        )
+                    }
+                    .frame(height: 270)
+                    .clipped()
+                    .accessibilityIdentifier("graph-canvas")
+                }
+
+                SLStudyCard(cornerRadius: 22, padding: 16) {
+                    VStack(spacing: 12) {
+                        SLStudyInset(cornerRadius: 16, padding: 12) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("切点 (x, y)")
+                                        .font(.caption)
+                                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                                    Text(String(format: "(%.2f, %.2f)", point, yValue))
+                                        .font(.headline.monospacedDigit())
+                                        .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("切线斜率 k = \(activeCurve.derivativeLabel)")
+                                        .font(.caption)
+                                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                                    Text(String(format: "%.2f", slope))
+                                        .font(.title3.monospacedDigit().bold())
+                                        .foregroundStyle(accent)
+                                }
+                            }
+                        }
+
+                        Slider(value: $point, in: -2.2...2.2)
+                            .tint(accent)
+                            .accessibilityLabel("移动切点")
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .slStudyBackdrop(.studioPaper)
+        .navigationTitle("函数实验室")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    var body: some View {
+        if embedded {
+            content
+                .accessibilityIdentifier("graph-lab")
+        } else {
+            NavigationStack {
+                content
+                    .toolbar {
+                        Button("完成") { dismiss() }
+                    }
+            }
+            .accessibilityIdentifier("graph-lab")
         }
     }
 }

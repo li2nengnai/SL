@@ -125,8 +125,12 @@ struct Home: View {
     @State private var pendingRemoteAfterStudio = false
     @State private var headerHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
-    private let showStudyModules = false
-    private let showMathLab = false
+    @State private var mainActionFrame: CGRect = .zero
+    @State private var studyLaunch = SLStudyLaunchSession()
+    @State private var studyOriginSpaceID: String?
+    @State private var studyOverlayResetTask: Task<Void, Never>?
+    private let showStudyModules = true
+    private let showMathLab = true
 
     private var active: Space { desk.data.active }
     private var visibleSpaces: [Space] {
@@ -146,6 +150,12 @@ struct Home: View {
             return tool
         }
         return Tool.builtins[0]
+    }
+    private var canLaunchStudyByPull: Bool {
+        !editing && homeActive && scenePhase == .active && active.id != "learn" && !mainActionFrame.isEmpty
+    }
+    private func isMainActionLaunchStart(_ point: CGPoint) -> Bool {
+        canLaunchStudyByPull && SLStudyLaunchGeometry.capsuleContains(point, in: mainActionFrame)
     }
     private var homeForegroundHidden: Bool { page != nil || editor != nil }
     private var homeActive: Bool { page == nil && editor == nil && study == nil && !graph && !remote && !studio }
@@ -213,6 +223,11 @@ struct Home: View {
                 .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 .zIndex(20)
             }
+
+            if studyLaunch.isOverlayVisible {
+                SLStudyLaunchOverlay(originFrame: mainActionFrame, session: studyLaunch)
+                    .zIndex(30)
+            }
         }
         .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: homeForegroundHidden)
         .animation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: page)
@@ -231,6 +246,13 @@ struct Home: View {
             tyndall.registerVerse(frames)
         }
         .simultaneousGesture(lightGesture, including: beamRunning && !editing ? .all : .subviews)
+        .simultaneousGesture(studyPullGesture, including: canLaunchStudyByPull ? .all : .none)
+        .onChange(of: canLaunchStudyByPull) { _, allowed in
+            if !allowed && studyLaunch.phase != .committing && studyLaunch.phase != .idle {
+                studyOverlayResetTask?.cancel()
+                studyLaunch.reset()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -276,7 +298,18 @@ struct Home: View {
         }) {
             RemoteView(client: remoteClient, initialSlot: remoteTargetSlot, autoPullClipboard: remotePullClipboard, deepLinkNonce: remoteLinkNonce)
         }
-        .fullScreenCover(item: $study, onDismiss: consumeDeferredRemoteLinkIfIdle) { tool in
+        .fullScreenCover(item: $study, onDismiss: {
+            studyOverlayResetTask?.cancel()
+            studyOverlayResetTask = nil
+            studyLaunch.reset()
+            if let origin = studyOriginSpaceID {
+                studyOriginSpaceID = nil
+                if desk.data.spaces.contains(where: { $0.id == origin }) {
+                    desk.data.current = origin
+                }
+            }
+            consumeDeferredRemoteLinkIfIdle()
+        }) { tool in
             StudyView(start: tool.value)
         }
         .onChange(of: panelEditingTool) { _, isEditing in
@@ -387,11 +420,105 @@ struct Home: View {
 
     private var lightGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
-            .updating($steeringLight) { _, active, _ in active = true }
+            .updating($steeringLight) { value, active, _ in
+                active = !isMainActionLaunchStart(value.startLocation)
+            }
             .onChanged { value in
+                guard !isMainActionLaunchStart(value.startLocation) else { return }
                 tyndall.steer(to: value.location, at: Date.timeIntervalSinceReferenceDate)
             }
-            .onEnded { _ in tyndall.hold(at: Date.timeIntervalSinceReferenceDate) }
+            .onEnded { value in
+                guard !isMainActionLaunchStart(value.startLocation) else { return }
+                tyndall.hold(at: Date.timeIntervalSinceReferenceDate)
+            }
+    }
+
+    private var studyPullGesture: some Gesture {
+        DragGesture(minimumDistance: SLStudyLaunchSpec.dragMinimumDistance, coordinateSpace: .global)
+            .onChanged { value in
+                guard canLaunchStudyByPull else { return }
+                if studyLaunch.phase == .idle {
+                    studyOverlayResetTask?.cancel()
+                    if SLStudyLaunchGeometry.capsuleContains(value.startLocation, in: mainActionFrame) {
+                        studyLaunch.phase = .tracking
+                        studyLaunch.overlayOpacity = 1
+                    } else {
+                        studyLaunch.phase = .rejected
+                        return
+                    }
+                }
+                guard studyLaunch.phase == .tracking || studyLaunch.phase == .locked else { return }
+                switch SLStudyLaunchGeometry.evaluate(
+                    dx: value.translation.width,
+                    dy: value.translation.height,
+                    alreadyLocked: studyLaunch.phase == .locked
+                ) {
+                case .pending:
+                    break
+                case .locked(let pull):
+                    studyLaunch.phase = .locked
+                    studyLaunch.pull = pull
+                    studyLaunch.armTapSuppression()
+                    if studyLaunch.reachedThreshold && !studyLaunch.didTriggerHaptic {
+                        studyLaunch.didTriggerHaptic = true
+                        SLStudyHaptics.triggerThreshold()
+                    }
+                case .rejected:
+                    studyLaunch.phase = .rejected
+                }
+            }
+            .onEnded { _ in
+                if studyLaunch.phase == .locked {
+                    if studyLaunch.reachedThreshold {
+                        commitStudyLaunchFromPull()
+                    } else {
+                        reboundStudyLaunch()
+                    }
+                } else if studyLaunch.phase != .committing {
+                    studyLaunch.reset()
+                }
+            }
+    }
+
+    private func commitStudyLaunchFromPull() {
+        studyOverlayResetTask?.cancel()
+        studyOriginSpaceID = desk.data.current
+        studyLaunch.phase = .committing
+        studyLaunch.overlayOpacity = 1
+        studyLaunch.armTapSuppression()
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            if desk.data.spaces.contains(where: { $0.id == "learn" }) {
+                desk.data.current = "learn"
+            }
+            study = desk.data.tool("/") ?? Tool.study("/", "专升本", "globe.asia.australia")
+        }
+        studyOverlayResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduce ? nil : .easeOut(duration: 0.24)) {
+                studyLaunch.overlayOpacity = 0
+            }
+            try? await Task.sleep(for: .milliseconds(reduce ? 10 : 260))
+            guard !Task.isCancelled else { return }
+            studyLaunch.reset()
+        }
+    }
+
+    private func reboundStudyLaunch() {
+        studyOverlayResetTask?.cancel()
+        studyLaunch.armTapSuppression()
+        withAnimation(reduce ? nil : .spring(response: 0.34, dampingFraction: 0.82)) {
+            studyLaunch.pull = 0
+        }
+        studyOverlayResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(reduce ? 10 : 360))
+            guard !Task.isCancelled else { return }
+            if studyLaunch.phase == .locked && studyLaunch.pull <= 0.5 {
+                studyLaunch.reset()
+            }
+        }
     }
 
     private var canvas: some View {
@@ -534,6 +661,7 @@ struct Home: View {
                 }
                 HStack(spacing: 12) {
                     Button {
+                        guard !studyLaunch.shouldSuppressTap else { return }
                         if editing { page = .primary }
                         else { launch(main) }
                     } label: {
@@ -545,6 +673,7 @@ struct Home: View {
                         .modifier(SLMeadowAction(editing: editing))
                         .contentShape(Capsule())
                     }.buttonStyle(SoftPress(fade: false)).accessibilityIdentifier("main-action")
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { mainActionFrame = $0 }
                     Button { page = editing ? .add : .library } label: {
                         Image(systemName: editing ? "plus" : "square.grid.2x2")
                             .font(.system(size: 19, weight: .medium)).frame(width: 54, height: 54)
@@ -564,6 +693,9 @@ struct Home: View {
     }
     private func switchSpace(_ id: String) {
         guard showStudyModules || id != "learn" else { return }
+        if id == "learn" {
+            studyOriginSpaceID = nil
+        }
         withAnimation(motion) { desk.data.current = id }
     }
     private func beginEdit() {

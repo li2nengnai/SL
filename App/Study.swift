@@ -5,23 +5,46 @@ struct StudyView: View {
     @EnvironmentObject private var learning: Learning
     @Environment(\.dismiss) private var dismiss
     let start: String
+    @State private var path: [String] = []
+
     var body: some View {
-        NavigationStack {
-            StudyPage(route: start)
-                .toolbar {
-                    ToolbarItem(placement:.topBarLeading) {
-                        Button { dismiss() } label: { Label("返回空间",systemImage:"chevron.down") }
-                            .accessibilityIdentifier("close-study")
-                    }
-                    ToolbarItem(placement:.topBarTrailing) {
-                        Menu {
-                            ForEach(Tool.builtins.filter { $0.kind == .study && $0.id != start }) { item in
-                                NavigationLink(value:item.id) { Label(item.name,systemImage:item.icon) }
-                            }
-                        } label: { Image(systemName:"square.grid.2x2") }.accessibilityLabel("学习工具")
-                    }
+        NavigationStack(path: $path) {
+            StudyPage(route: start, onNavigate: { route in
+                path.append(route)
+            })
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Label("返回空间", systemImage: "chevron.down") }
+                        .accessibilityIdentifier("close-study")
                 }
-                .navigationDestination(for: String.self) { route in StudyPage(route:route) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        if start == "/" {
+                            ForEach(SLStudyHall.overflowRoutes) { entry in
+                                NavigationLink(value: entry.route) {
+                                    Label(entry.name, systemImage: entry.icon)
+                                }
+                            }
+                        } else {
+                            ForEach(Tool.builtins.filter { $0.kind == .study && $0.id != start }) { item in
+                                NavigationLink(value: item.id) { Label(item.name, systemImage: item.icon) }
+                            }
+                            NavigationLink(value: "/math") {
+                                Label("函数实验室", systemImage: "waveform.path.ecg")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: start == "/" ? "ellipsis.circle" : "square.grid.2x2")
+                    }
+                    .accessibilityLabel(start == "/" ? "更多学习工具" : "学习工具")
+                    .accessibilityIdentifier("study-more")
+                }
+            }
+            .navigationDestination(for: String.self) { route in
+                StudyPage(route: route, onNavigate: { next in
+                    path.append(next)
+                })
+            }
         }
         .alert("学习记录", isPresented: Binding(get: { learning.storageError != nil }, set: { if !$0 { learning.storageError = nil } })) {
             Button("好") {}
@@ -31,11 +54,23 @@ struct StudyView: View {
 
 struct StudyPage: View {
     let route: String
+    var onNavigate: (String) -> Void = { _ in }
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
+
+    private var title: String {
+        switch route {
+        case "/": return "专升本"
+        case "/math", "graph": return "函数实验室"
+        case "/index": return "全部学习工具"
+        default: return desk.data.tool(route)?.name ?? "学习"
+        }
+    }
+
     var body: some View {
         Group {
             switch route {
+            case "/": SLStudyHall(onNavigate: onNavigate)
             case "/practice": Practice()
             case "/flashcards": ReviewCards()
             case "/mock-exam": Exams()
@@ -48,42 +83,48 @@ struct StudyPage: View {
             case "/ai-tools": PromptLab()
             case "/import-export": Backup()
             case "/settings": StudySettings()
-            default: StudyIndex()
+            case "/math", "graph": GraphLab(embedded: true)
+            case "/index": StudyIndex()
+            default: SLStudyHall(onNavigate: onNavigate)
             }
         }
-        .navigationTitle(desk.data.tool(route)?.name ?? "学习")
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .background(Color.paper.ignoresSafeArea())
+        .slStudyBackdrop(.studioPaper)
         .onAppear {
-            desk.data.touch(route)
-            if ["/practice","/flashcards","/mock-exam","/knowledge"].contains(route) && learning.progress.lastTask != route {
+            let targetID = route == "/math" ? "graph" : route
+            if desk.data.tool(targetID) != nil {
+                desk.data.touch(targetID)
+            }
+            if ["/practice", "/flashcards", "/mock-exam", "/knowledge"].contains(route) && learning.progress.lastTask != route {
                 learning.progress.lastTask = route
             }
         }
     }
 }
 
-extension Color {
-    static let paper = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(white:0.085,alpha:1) : UIColor(red:0.98,green:0.977,blue:0.965,alpha:1)
-    })
-    static let sea = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red:0.45,green:0.85,blue:0.74,alpha:1) : UIColor(red:0.08,green:0.37,blue:0.32,alpha:1)
-    })
-}
 struct MainButton: View {
     var title: String
     var icon: String
     var action: () -> Void
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        Button(action:action) {
-            Label(title, systemImage:icon).font(.headline)
-                .foregroundStyle(Color(uiColor:.systemBackground))
-                .frame(maxWidth:.infinity,minHeight:54)
-                .background(Color.primary,in:Capsule())
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.headline)
+                .foregroundStyle(SLStudyPalette.primaryText(for: scheme))
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(
+                    Capsule()
+                        .fill(SLStudyPalette.primaryFill(for: scheme))
+                        .shadow(color: SLMistPalette.obsidian.opacity(scheme == .dark ? 0.35 : 0.16), radius: 12, y: 6)
+                )
                 .opacity(enabled ? 1 : 0.38)
-        }.buttonStyle(SoftPress())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(SLObsidianPressStyle())
     }
 }
 
@@ -92,43 +133,63 @@ struct SubjectMenu: View {
     @Binding var value: Int
     var all = false
     var own = false
+
     var body: some View {
         Menu {
-            Picker("科目", selection:$value) {
+            Picker("科目", selection: $value) {
                 if all { Text("全部科目").tag(0) }
                 if own { Text("自建").tag(-1) }
                 ForEach(study.seed.subjects) { s in Text(s.name).tag(s.id) }
             }
         } label: {
-            HStack(spacing:6) {
-                Text(value == 0 ? "全部科目" : study.seed.subject(value))
-                Image(systemName:"chevron.down").font(.caption.bold())
-            }.font(.subheadline.bold()).padding(.horizontal,14).frame(minHeight:44)
-                .background(.primary.opacity(0.06),in:Capsule())
-        }.accessibilityIdentifier("subject")
+            SLStudyPill {
+                HStack(spacing: 6) {
+                    if value > 0 {
+                        Circle()
+                            .fill(SLStudyPalette.subjectColor(id: value))
+                            .frame(width: 7, height: 7)
+                    }
+                    Text(value == 0 ? "全部科目" : study.seed.subject(value))
+                        .font(.subheadline.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.caption.weight(.bold))
+                }
+            }
+        }
+        .accessibilityIdentifier("subject")
     }
 }
 
 struct StudyIndex: View {
     @EnvironmentObject private var study: Learning
     @EnvironmentObject private var desk: Desk
+
     var body: some View {
         List {
             if let item = desk.data.tool(study.progress.lastTask) {
                 Section {
-                    NavigationLink(value:item.id) {
-                        Label("继续" + item.name,systemImage:item.icon).font(.title3.bold()).padding(.vertical,8)
+                    NavigationLink(value: item.id) {
+                        Label("继续" + item.name, systemImage: item.icon)
+                            .font(.title3.bold())
+                            .padding(.vertical, 8)
                     }
+                    .slStudyRowSurface()
                 } header: { Text("上一次") }
             }
             Section("学习") {
                 ForEach(Tool.builtins.filter { $0.kind == .study && $0.id != "/" }) { item in
-                    NavigationLink(value:item.id) {
-                        Label(item.name,systemImage:item.icon).padding(.vertical,5)
+                    NavigationLink(value: item.id) {
+                        Label(item.name, systemImage: item.icon).padding(.vertical, 5)
                     }
+                    .slStudyRowSurface()
                 }
+                NavigationLink(value: "/math") {
+                    Label("函数实验室", systemImage: "waveform.path.ecg").padding(.vertical, 5)
+                }
+                .slStudyRowSurface()
             }
-        }.scrollContentBackground(.hidden)
+        }
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -139,12 +200,12 @@ struct StudyText: View {
     @State private var height: CGFloat = 30
     var body: some View {
         if text.contains("$") || text.contains("\\(") || text.contains("\\[") {
-            Formula(text:text, heading:heading, height:$height)
-                .frame(minHeight:height,maxHeight:height)
+            Formula(text: text, heading: heading, height: $height)
+                .frame(minHeight: height, maxHeight: height)
         } else {
-            Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
+            Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
                 .font(heading ? .title3.weight(.medium) : .body).lineSpacing(5)
-                .frame(maxWidth:.infinity,alignment:.leading).fixedSize(horizontal:false,vertical:true)
+                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         }
     }
@@ -156,7 +217,7 @@ private struct Formula: UIViewRepresentable {
     let heading: Bool
     @Binding var height: CGFloat
 
-    func makeCoordinator() -> Measure { Measure(height:$height) }
+    func makeCoordinator() -> Measure { Measure(height: $height) }
     final class Measure: NSObject, WKScriptMessageHandler {
         @Binding var height: CGFloat
         var previous = ""
@@ -167,8 +228,8 @@ private struct Formula: UIViewRepresentable {
     }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.userContentController.add(context.coordinator,name:"height")
-        let view = WKWebView(frame:.zero,configuration:config)
+        config.userContentController.add(context.coordinator, name: "height")
+        let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
@@ -179,8 +240,8 @@ private struct Formula: UIViewRepresentable {
         let cacheKey = "\(size):" + text
         if context.coordinator.previous == cacheKey { return }
         context.coordinator.previous = cacheKey
-        let safe = text.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;")
-        let folder = Bundle.main.resourceURL!.appendingPathComponent("Math",isDirectory:true)
+        let safe = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+        let folder = Bundle.main.resourceURL!.appendingPathComponent("Math", isDirectory: true)
         view.loadHTMLString("""
         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <link rel="stylesheet" href="katex.min.css"><style>
@@ -192,6 +253,6 @@ private struct Formula: UIViewRepresentable {
         {left:"$$",right:"$$",display:true},{left:"$",right:"$",display:false},
         {left:"\\\\(",right:"\\\\)",display:false},{left:"\\\\[",right:"\\\\]",display:true}]})
         </script></body>
-        """,baseURL:folder)
+        """, baseURL: folder)
     }
 }

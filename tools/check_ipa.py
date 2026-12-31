@@ -43,6 +43,7 @@ with ZipFile(ipa) as bundle:
     assert b"evaluateAnswer" in data("Grading.js")
     db = json.loads(data("Study.json"))
     counts = [len(db[key]) for key in ["subjects","questions","flashcards","notes"]]
-    assert counts == [4,350,216,87]
+    assert counts == [4,992,300,136]
+    assert len(db["knowledge_nodes"]) == 88 and len(db["knowledge_edges"]) == 153
     print("Native iPhoneOS arm64, unsigned",info["CFBundleShortVersionString"],info["CFBundleVersion"],counts)
 print("Verified",ipa,ipa.stat().st_size,"bytes",digest)

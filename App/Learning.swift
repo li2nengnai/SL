@@ -31,8 +31,16 @@ struct Article: Codable, Identifiable {
 struct Topic: Codable, Identifiable {
     let id, subject_id: Int
     let uid: String
+    let subject_code: String?
     let parent_id: Int?
     let title, summary_md: String
+    let level: Int?
+    let weight: Int?
+    let sort_order: Int?
+}
+struct KnowledgeEdge: Codable, Identifiable, Equatable {
+    let id, subject_id, source_node_id, target_node_id: Int
+    let relation_type, label: String
 }
 struct School: Codable, Identifiable {
     let id: Int
@@ -52,9 +60,11 @@ struct Seed: Decodable {
     let flashcards: [Card]
     let notes: [Article]
     let knowledge_nodes: [Topic]
+    let knowledge_edges: [KnowledgeEdge]
     let schools: [School]
     let score_lines: [ScoreLine]
     func subject(_ id: Int) -> String { subjects.first { $0.id == id }?.name ?? "自建" }
+    func subjectCode(_ id: Int) -> String { subjects.first { $0.id == id }?.code ?? "" }
 }
 
 struct Response: Codable {
@@ -163,9 +173,11 @@ struct ProgressData: Codable {
     var focusLog = [Date]()
     var targets = Set<Int>()
     var lastTask = "/practice"
+    var migratedSeedCount: Int? = nil
 }
 
 @MainActor final class Learning: ObservableObject {
+    static let legacySeedQuestionCount = 350
     let seed: Seed
     let byID: [Int:Question]
     private let js = JSContext()!
@@ -173,10 +185,26 @@ struct ProgressData: Codable {
     @Published var progress: ProgressData { didSet { save() } }
     private var canSave = true
     static var file: URL { Desk.directory.appending(path: "StudyProgress.json") }
-    var questions: [Question] { seed.questions + progress.additional.values.sorted { $0.id > $1.id } }
-    func question(_ id: Int) -> Question? { byID[id] ?? progress.additional[id] }
-    var cards: [Card] { progress.cards + seed.flashcards }
-    var articles: [Article] { progress.notes + seed.notes }
+    var questions: [Question] {
+        let importedUIDs = Set(progress.additional.values.map(\.uid))
+        return seed.questions.filter { !importedUIDs.contains($0.uid) }
+            + progress.additional.values.sorted { $0.id > $1.id }
+    }
+    func question(_ id: Int) -> Question? { progress.additional[id] ?? byID[id] }
+    var cards: [Card] {
+        let importedUIDs = Set(progress.cards.compactMap(\.uid))
+        return progress.cards + seed.flashcards.filter { card in
+            guard let uid = card.uid else { return true }
+            return !importedUIDs.contains(uid)
+        }
+    }
+    var articles: [Article] {
+        let importedUIDs = Set(progress.notes.compactMap(\.uid))
+        return progress.notes + seed.notes.filter { note in
+            guard let uid = note.uid else { return true }
+            return !importedUIDs.contains(uid)
+        }
+    }
     var errors: [Question] {
         let all = progress.practice + progress.exams.flatMap(\.results)
         let latest = Dictionary(grouping: all, by: \.question).compactMapValues { group in group.max { $0.date < $1.date } }
@@ -190,17 +218,56 @@ struct ProgressData: Codable {
     init() {
         // These two files are produced and verified together before packaging.
         let source = Bundle.main.url(forResource: "Study", withExtension: "json")!
-        seed = try! JSONDecoder().decode(Seed.self,from:Data(contentsOf:source))
-        byID = Dictionary(uniqueKeysWithValues: seed.questions.map { ($0.id,$0) })
+        let loadedSeed = try! JSONDecoder().decode(Seed.self,from:Data(contentsOf:source))
+        seed = loadedSeed
+        byID = Dictionary(uniqueKeysWithValues: loadedSeed.questions.map { ($0.id,$0) })
         js.evaluateScript(try! String(contentsOf: Bundle.main.url(forResource:"Grading",withExtension:"js")!,encoding:.utf8))
+        var migrated = false
         if FileManager.default.fileExists(atPath: Self.file.path) {
-            do { progress = try JSONDecoder().decode(ProgressData.self,from:Data(contentsOf:Self.file)) }
-            catch {
-                progress = ProgressData()
+            do {
+                var loaded = try JSONDecoder().decode(ProgressData.self,from:Data(contentsOf:Self.file))
+                migrated = Self.migrateIfNeeded(&loaded, seed: loadedSeed)
+                progress = loaded
+            } catch {
+                progress = ProgressData(migratedSeedCount: loadedSeed.questions.count)
                 canSave = false
                 storageError = "进度文件无法读取。已保留原文件，请恢复备份。"
             }
-        } else { progress = ProgressData() }
+        } else {
+            progress = ProgressData(migratedSeedCount: loadedSeed.questions.count)
+        }
+        if migrated { save() }
+    }
+
+    @discardableResult
+    private static func migrateIfNeeded(_ data: inout ProgressData, seed: Seed) -> Bool {
+        let currentCount = seed.questions.count
+        if data.migratedSeedCount == currentCount { return false }
+        let previousCount = min(data.migratedSeedCount ?? legacySeedQuestionCount, currentCount)
+        let importedUIDs = Set(data.additional.values.map(\.uid))
+        var remapped = data.positions
+        for (subject, oldIndex) in data.positions {
+            let importedForSubject = data.additional.values
+                .filter { $0.subject == subject }
+                .sorted { $0.id > $1.id }
+            let oldBuiltins = seed.questions.filter {
+                $0.id <= previousCount && $0.subject == subject && !importedUIDs.contains($0.uid)
+            }
+            let oldOrder = oldBuiltins + importedForSubject
+            guard !oldOrder.isEmpty else { continue }
+            let clamped = min(max(0, oldIndex), oldOrder.count - 1)
+            let targetID = oldOrder[clamped].id
+            let newBuiltins = seed.questions.filter {
+                $0.subject == subject && !importedUIDs.contains($0.uid)
+            }
+            let newOrder = newBuiltins + importedForSubject
+            if let mapped = newOrder.firstIndex(where: { $0.id == targetID }) {
+                remapped[subject] = mapped
+            }
+        }
+        data.positions = remapped
+        data.migratedSeedCount = currentCount
+        return true
     }
 
     private func save() {
@@ -300,7 +367,7 @@ struct ProgressData: Codable {
     }
 
     func restore(_ data: Data) throws {
-        let p = try JSONDecoder().decode(ProgressData.self, from:data)
+        var p = try JSONDecoder().decode(ProgressData.self, from:data)
         let ids = Set(p.cards.map(\.id))
         let noteIDs = Set(p.notes.map(\.id))
         guard p.version == 1, (1...500).contains(p.goal), p.additional.allSatisfy({ $0.key < 0 && $0.key == $0.value.id }), ids.count == p.cards.count, noteIDs.count == p.notes.count,
@@ -310,7 +377,9 @@ struct ProgressData: Codable {
               (p.exams + [p.exam].compactMap { $0 }).allSatisfy({ paper in
                   paper.validLayout && paper.ids.allSatisfy { byID[$0] != nil || p.additional[$0] != nil }
               }) else { throw CocoaError(.fileReadCorruptFile) }
-        try data.write(to:Self.file,options:.atomic)
+        Self.migrateIfNeeded(&p, seed: seed)
+        let encoded = try JSONEncoder().encode(p)
+        try encoded.write(to:Self.file,options:.atomic)
         canSave = true
         progress = p
     }
@@ -333,12 +402,12 @@ extension Learning {
               let value = js.objectForKeyedSubscript("zsbPackage")?.call(withArguments:[text, subjects, nodes]),
               value.isString, let converted = value.toString() else { throw CocoaError(.fileReadCorruptFile) }
         var incoming = try JSONDecoder().decode(ContentImport.self,from:Data(converted.utf8))
-        var q = Set(questions.map(\.uid))
-        var c = Set(cards.compactMap(\.uid))
-        var n = Set(articles.compactMap(\.uid))
+        var q = Set(questions.map(\.uid) + seed.questions.map(\.uid))
+        var c = Set(cards.compactMap(\.uid) + seed.flashcards.compactMap(\.uid))
+        var n = Set(articles.compactMap(\.uid) + seed.notes.compactMap(\.uid))
         incoming.questions = incoming.questions.filter { q.insert($0.uid).inserted }
-        incoming.cards = incoming.cards.filter { c.insert($0.uid!).inserted }
-        incoming.notes = incoming.notes.filter { n.insert($0.uid!).inserted }
+        incoming.cards = incoming.cards.filter { guard let uid = $0.uid else { return false }; return c.insert(uid).inserted }
+        incoming.notes = incoming.notes.filter { guard let uid = $0.uid else { return false }; return n.insert(uid).inserted }
         return incoming
     }
 
