@@ -7,7 +7,6 @@ struct StudyView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let start: String
     var initialSubjectFilter: Int = 0
-    var onHallFirstFrameReady: (() -> Void)? = nil
 
     @Namespace private var archiveZoomNamespace
     @State private var path: [String] = []
@@ -24,8 +23,7 @@ struct StudyView: View {
                 },
                 hallFocusedIndex: $hallFocusedIndex,
                 hallSubjectFilter: $hallSubjectFilter,
-                zoomNamespace: archiveZoomNamespace,
-                onHallFirstFrameReady: onHallFirstFrameReady
+                zoomNamespace: archiveZoomNamespace
             )
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -88,7 +86,7 @@ struct StudyView: View {
     }
 }
 
-private struct SLStudyZoomDestinationModifier: ViewModifier {
+struct SLStudyZoomDestinationModifier: ViewModifier {
     let route: String
     let namespace: Namespace.ID
     let enabled: Bool
@@ -108,7 +106,6 @@ struct StudyPage: View {
     var hallFocusedIndex: Binding<Int>? = nil
     var hallSubjectFilter: Binding<Int>? = nil
     var zoomNamespace: Namespace.ID? = nil
-    var onHallFirstFrameReady: (() -> Void)? = nil
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
 
@@ -134,8 +131,8 @@ struct StudyPage: View {
                     onNavigate: onNavigate,
                     externalFocusedIndex: hallFocusedIndex,
                     externalSubjectFilter: hallSubjectFilter,
-                    zoomNamespace: zoomNamespace,
-                    onFirstFrameReady: onHallFirstFrameReady
+                    hostMode: .standalone,
+                    zoomNamespace: zoomNamespace
                 )
             case "/practice": Practice()
             case "/flashcards": ReviewCards()
@@ -157,8 +154,8 @@ struct StudyPage: View {
                     onNavigate: onNavigate,
                     externalFocusedIndex: hallFocusedIndex,
                     externalSubjectFilter: hallSubjectFilter,
-                    zoomNamespace: zoomNamespace,
-                    onFirstFrameReady: onHallFirstFrameReady
+                    hostMode: .standalone,
+                    zoomNamespace: zoomNamespace
                 )
             }
         }

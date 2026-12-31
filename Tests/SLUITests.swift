@@ -2,6 +2,46 @@ import XCTest
 
 final class SLUITests: XCTestCase {
     @MainActor
+    private func waitForCondition(
+        _ predicate: NSPredicate,
+        object: Any,
+        timeout: TimeInterval = 6,
+        description: String
+    ) {
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: object)
+        let result = XCTWaiter.wait(for: [expectation], timeout: timeout)
+        XCTAssertEqual(result, .completed, "Timed out waiting for: \(description)")
+    }
+
+    @MainActor
+    private func focusArchiveSlice(
+        _ sliceID: String,
+        expectedTitle: String,
+        in app: XCUIApplication,
+        actionButtonID: String = "archive-open-focused"
+    ) {
+        let slice = app.buttons[sliceID].firstMatch
+        XCTAssertTrue(slice.waitForExistence(timeout: 6), "Missing slice: \(sliceID)")
+        slice.tap()
+        let focusLabel = app.descendants(matching: .any)["archive-focus-label"].firstMatch
+        XCTAssertTrue(focusLabel.waitForExistence(timeout: 6), "Missing archive-focus-label")
+        waitForCondition(
+            NSPredicate(format: "label CONTAINS %@", expectedTitle),
+            object: focusLabel,
+            timeout: 6,
+            description: "archive-focus-label contains \(expectedTitle)"
+        )
+        let actionButton = app.buttons[actionButtonID].firstMatch
+        XCTAssertTrue(actionButton.waitForExistence(timeout: 6), "Missing \(actionButtonID)")
+        waitForCondition(
+            NSPredicate(format: "isEnabled == true"),
+            object: actionButton,
+            timeout: 6,
+            description: "\(actionButtonID) becomes enabled after settle"
+        )
+    }
+
+    @MainActor
     func testDirectSend() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -134,15 +174,14 @@ final class SLUITests: XCTestCase {
             XCTAssertTrue(app.buttons[archiveID].firstMatch.exists, archiveID)
         }
 
-        // Focus 07 函数实验室 (/math) -> open embedded GraphLab -> pop back preserves focus index
-        app.buttons["archive-math"].firstMatch.tap()
-        let openFocused = app.buttons["archive-open-focused"].firstMatch
-        XCTAssertTrue(openFocused.waitForExistence(timeout: 6))
-        openFocused.tap()
+        // Focus 07 函数实验室 (/math) -> wait until settled -> open embedded GraphLab -> pop back preserves focus index
+        focusArchiveSlice("archive-math", expectedTitle: "函数实验室", in: app)
+        app.buttons["archive-open-focused"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["graph-canvas"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.label.contains("函数实验室"))
+        let focusLabel = app.descendants(matching: .any)["archive-focus-label"].firstMatch
+        XCTAssertTrue(focusLabel.waitForExistence(timeout: 6))
+        XCTAssertTrue(focusLabel.label.contains("函数实验室"))
 
         // Overflow menu ("study-more") exposes the remaining 7 tools
         let more = app.buttons["study-more"].firstMatch
@@ -182,8 +221,8 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["knowledge-map"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // 3. Slice 08 信息演练 (/it-lab) -> BinaryLab -128 two's complement boundary verification
-        app.buttons["archive-it"].firstMatch.tap()
+        // 3. Slice 08 信息演练 (/it-lab) -> wait until settled -> BinaryLab -128 two's complement boundary verification
+        focusArchiveSlice("archive-it", expectedTitle: "信息演练", in: app)
         app.buttons["archive-open-focused"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["binary-lab"].firstMatch.waitForExistence(timeout: 8))
         let minPreset = app.buttons["binary-preset--128"].firstMatch
@@ -205,8 +244,9 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(learnSpace.waitForExistence(timeout: 8))
         learnSpace.tap()
 
-        // Learn space hosts SLStudyHall & 3D Glass Archive directly on Home and hides the "电脑离线" status pill
+        // Learn space hosts the single SLStudyHall directly on Home and hides the "电脑离线" status pill
         XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "study-hall").count, 1)
         XCTAssertTrue(app.descendants(matching: .any)["glass-archive"].firstMatch.exists)
         XCTAssertFalse(app.buttons["home-status"].exists)
         XCTAssertFalse(app.staticTexts["电脑离线"].exists)
@@ -214,6 +254,98 @@ final class SLUITests: XCTestCase {
         let mainAction = app.buttons["main-action"].firstMatch
         XCTAssertTrue(mainAction.waitForExistence(timeout: 8))
         XCTAssertTrue(mainAction.label.contains("刷题"))
+
+        // Focused on 04 刷题 (same route as bottom main-action): detail shows secondary "查看明细" cleanly above bottom bar
+        let showDetail = app.buttons["archive-show-detail"].firstMatch
+        XCTAssertTrue(showDetail.waitForExistence(timeout: 6))
+        XCTAssertTrue(showDetail.isHittable)
+        XCTAssertLessThanOrEqual(showDetail.frame.maxY, mainAction.frame.minY - 12)
+
+        // Switching to 01 笔记 (different route from bottom main-action): detail keeps independent "archive-open-focused" cleanly above bottom bar
+        focusArchiveSlice("archive-notes", expectedTitle: "笔记", in: app, actionButtonID: "archive-open-focused")
+        let openNotes = app.buttons["archive-open-focused"].firstMatch
+        XCTAssertTrue(openNotes.isHittable)
+        XCTAssertLessThanOrEqual(openNotes.frame.maxY, mainAction.frame.minY - 12)
+    }
+
+    @MainActor
+    func testNoHorizontalSpaceSwipeAndFixedPullToStudyHall() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+
+        let spacesButton = app.buttons["spaces"].firstMatch
+        XCTAssertTrue(spacesButton.waitForExistence(timeout: 10))
+        XCTAssertTrue(spacesButton.label.contains("日常"))
+
+        // R1: Horizontal drag on blank sky canvas must never switch space
+        let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        center.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.45)))
+        center.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.45)))
+        XCTAssertTrue(spacesButton.label.contains("日常"))
+        XCTAssertFalse(app.descendants(matching: .any)["study-hall"].firstMatch.exists)
+
+        // Switch to "创作" then pull up on main-action -> still enters single "专升本" Study Hall and returns to "创作"
+        spacesButton.tap()
+        let makeSpace = app.buttons["space-make"].firstMatch
+        XCTAssertTrue(makeSpace.waitForExistence(timeout: 6))
+        makeSpace.tap()
+        XCTAssertTrue(spacesButton.label.contains("创作"))
+
+        let mainAction = app.buttons["main-action"].firstMatch
+        XCTAssertTrue(mainAction.waitForExistence(timeout: 8))
+        let pullStart = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pullStart.press(forDuration: 0.05, thenDragTo: pullStart.withOffset(CGVector(dx: 0, dy: -140)))
+        XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "study-hall").count, 1)
+
+        app.buttons["close-study"].firstMatch.tap()
+        XCTAssertTrue(spacesButton.waitForExistence(timeout: 8))
+        XCTAssertTrue(spacesButton.label.contains("创作"))
+    }
+
+    @MainActor
+    func testFastArchiveSwitchesKeepSingleFocusConsistent() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+
+        let mainAction = app.buttons["main-action"].firstMatch
+        XCTAssertTrue(mainAction.waitForExistence(timeout: 10))
+        let pullStart = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pullStart.press(forDuration: 0.05, thenDragTo: pullStart.withOffset(CGVector(dx: 0, dy: -140)))
+        XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
+
+        // Rapidly jump across >= 5 modules then reverse to 07 函数实验室 and verify settled label + route match
+        for sliceID in ["archive-notes", "archive-it", "archive-map", "archive-exam", "archive-cards"] {
+            app.buttons[sliceID].firstMatch.tap()
+        }
+        focusArchiveSlice("archive-math", expectedTitle: "函数实验室", in: app)
+        app.buttons["archive-open-focused"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["graph-canvas"].firstMatch.waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let focusLabel = app.descendants(matching: .any)["archive-focus-label"].firstMatch
+        XCTAssertTrue(focusLabel.waitForExistence(timeout: 6))
+        XCTAssertTrue(focusLabel.label.contains("函数实验室"))
+
+        // R4: Close-up inspect does not squeeze detail card out of bounds; close button returns to browse cleanly
+        let stageBefore = app.descendants(matching: .any)["glass-archive"].firstMatch.frame
+        app.buttons["archive-math"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["archive-inspect"].firstMatch.waitForExistence(timeout: 5))
+        let stageDuringInspect = app.descendants(matching: .any)["glass-archive"].firstMatch.frame
+        XCTAssertEqual(stageBefore.height, stageDuringInspect.height, accuracy: 2.0)
+        app.buttons["archive-inspect-close"].firstMatch.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["archive-inspect"].firstMatch.waitForExistence(timeout: 1.5))
+
+        // R3: Closing from a non-default slice (07 函数实验室) returns cleanly to origin and same-session re-entry preserves focus
+        app.buttons["close-study"].firstMatch.tap()
+        XCTAssertTrue(mainAction.waitForExistence(timeout: 8))
+        let rePull = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        rePull.press(forDuration: 0.05, thenDragTo: rePull.withOffset(CGVector(dx: 0, dy: -140)))
+        XCTAssertTrue(focusLabel.waitForExistence(timeout: 8))
+        XCTAssertTrue(focusLabel.label.contains("函数实验室"))
     }
 
     @MainActor
@@ -230,7 +362,7 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
 
         // 1. Empty Mistakes book: full-width container (no 36pt collapse) + "还没有错题"
-        app.buttons["archive-mistakes"].firstMatch.tap()
+        focusArchiveSlice("archive-mistakes", expectedTitle: "错题本", in: app)
         app.buttons["archive-open-focused"].firstMatch.tap()
         let mistakesView = app.descendants(matching: .any)["mistakes-view"].firstMatch
         XCTAssertTrue(mistakesView.waitForExistence(timeout: 8))
@@ -239,7 +371,7 @@ final class SLUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // 2. Bookmark 1 question in Practice so Mistakes has 1 item
-        app.buttons["archive-practice"].firstMatch.tap()
+        focusArchiveSlice("archive-practice", expectedTitle: "刷题", in: app)
         app.buttons["archive-open-focused"].firstMatch.tap()
         let bookmarkButton = app.buttons["标记到错题本"].firstMatch
         XCTAssertTrue(bookmarkButton.waitForExistence(timeout: 8))
@@ -247,7 +379,7 @@ final class SLUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // 3. Re-open Mistakes -> search unmatched keyword -> "没有匹配的错题" -> clear search -> restores item
-        app.buttons["archive-mistakes"].firstMatch.tap()
+        focusArchiveSlice("archive-mistakes", expectedTitle: "错题本", in: app)
         app.buttons["archive-open-focused"].firstMatch.tap()
         let retryAllButton = app.buttons["重新练习这 1 道错题"].firstMatch
         XCTAssertTrue(retryAllButton.waitForExistence(timeout: 8))
@@ -298,5 +430,58 @@ final class SLUITests: XCTestCase {
         makeChip.tap()
         XCTAssertTrue(app.buttons["spaces"].firstMatch.label.contains("创作"))
         XCTAssertTrue(mainAction.label.contains("新建草稿"))
+    }
+
+    @MainActor
+    func testNotePocketExpandLiftOpenAndFilterReset() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+
+        let mainAction = app.buttons["main-action"].firstMatch
+        XCTAssertTrue(mainAction.waitForExistence(timeout: 10))
+        let pullStart = mainAction.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        pullStart.press(forDuration: 0.05, thenDragTo: pullStart.withOffset(CGVector(dx: 0, dy: -140)))
+        XCTAssertTrue(app.descendants(matching: .any)["study-hall"].firstMatch.waitForExistence(timeout: 8))
+
+        // Open 01 笔记 -> Knowledge tab 0 hosts Reference B frosted pockets
+        focusArchiveSlice("archive-notes", expectedTitle: "笔记", in: app)
+        app.buttons["archive-open-focused"].firstMatch.tap()
+
+        let shelf = app.descendants(matching: .any)["note-pocket-shelf"].firstMatch
+        XCTAssertTrue(shelf.waitForExistence(timeout: 8))
+        let pocket1 = app.descendants(matching: .any)["note-pocket-1"].firstMatch
+        XCTAssertTrue(pocket1.waitForExistence(timeout: 6))
+
+        // Expand pocket 1 -> tap topmost exposed card -> open CTA appears -> enter real article detail -> return cleanly
+        pocket1.tap()
+        let noteButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pocket-note-'"))
+        XCTAssertTrue(noteButtons.firstMatch.waitForExistence(timeout: 6))
+        let topIdx = max(0, noteButtons.count - 1)
+        noteButtons.element(boundBy: topIdx).tap()
+
+        let openCard = app.buttons["pocket-open-card"].firstMatch
+        XCTAssertTrue(openCard.waitForExistence(timeout: 6))
+        openCard.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["article-detail-view"].firstMatch.waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(shelf.waitForExistence(timeout: 6))
+
+        // Search hides pocket shelf cleanly and resets expansion; clearing search restores pocket shelf
+        let searchField = app.searchFields.firstMatch
+        if !searchField.exists {
+            app.swipeDown()
+        }
+        XCTAssertTrue(searchField.waitForExistence(timeout: 6))
+        searchField.tap()
+        searchField.typeText("ZZZ_NO_MATCH_999")
+        XCTAssertFalse(shelf.waitForExistence(timeout: 1.5))
+
+        let clearButton = searchField.buttons.firstMatch
+        if clearButton.exists {
+            clearButton.tap()
+        }
+        XCTAssertTrue(shelf.waitForExistence(timeout: 6))
     }
 }

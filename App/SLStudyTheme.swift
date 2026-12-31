@@ -202,6 +202,102 @@ enum SLStudyPalette {
     }
 }
 
+/// Hall-scoped dark optical palette for Reference A curved glass archive (Spec 5.1).
+/// Strictly isolated from general `SLStudyPalette` so practice, notes, and library screens keep their warm paper theme.
+enum SLArchiveOpticalPalette {
+    // Deep optical void backdrop: #09080C -> #100F14 -> #08080B
+    static let voidTop    = Color(red: 9.0 / 255.0, green: 8.0 / 255.0, blue: 12.0 / 255.0)
+    static let voidMid    = Color(red: 16.0 / 255.0, green: 15.0 / 255.0, blue: 20.0 / 255.0)
+    static let voidBottom = Color(red: 8.0 / 255.0, green: 8.0 / 255.0, blue: 11.0 / 255.0)
+
+    static let neutralHighlight = Color(red: 217.0 / 255.0, green: 218.0 / 255.0, blue: 226.0 / 255.0) // #D9DAE2
+    static let rimSpecular      = Color(red: 248.0 / 255.0, green: 251.0 / 255.0, blue: 255.0 / 255.0) // #F8FBFF
+    static let backlitEdge      = Color(red: 37.0 / 255.0, green: 38.0 / 255.0, blue: 45.0 / 255.0)    // #25262D
+    static let labelInk         = Color(red: 16.0 / 255.0, green: 19.0 / 255.0, blue: 23.0 / 255.0)    // #101317
+
+    /// Exact sRGB (0...1) light source color for each of the 8 modules (Spec 5.1).
+    static func lightSRGB(_ module: SLStudyModuleKind) -> (Double, Double, Double) {
+        switch module {
+        case .notes:        return (255.0 / 255.0, 180.0 / 255.0, 83.0 / 255.0)  // #FFB453
+        case .knowledgeMap: return (57.0 / 255.0, 233.0 / 255.0, 223.0 / 255.0)  // #39E9DF
+        case .flashcards:   return (101.0 / 255.0, 188.0 / 255.0, 255.0 / 255.0) // #65BCFF
+        case .practice:     return (37.0 / 255.0, 234.0 / 255.0, 128.0 / 255.0)  // #25EA80
+        case .mistakes:     return (255.0 / 255.0, 105.0 / 255.0, 86.0 / 255.0)  // #FF6956
+        case .mockExam:     return (184.0 / 255.0, 145.0 / 255.0, 255.0 / 255.0) // #B891FF
+        case .mathLab:      return (132.0 / 255.0, 149.0 / 255.0, 255.0 / 255.0) // #8495FF
+        case .itLab:        return (49.0 / 255.0, 213.0 / 255.0, 252.0 / 255.0)  // #31D5FC
+        }
+    }
+
+    /// Exact sRGB (0...1) transmitted dark tint for each of the 8 modules (Spec 5.1).
+    static func darkSRGB(_ module: SLStudyModuleKind) -> (Double, Double, Double) {
+        switch module {
+        case .notes:        return (139.0 / 255.0, 67.0 / 255.0, 18.0 / 255.0)   // #8B4312
+        case .knowledgeMap: return (8.0 / 255.0, 99.0 / 255.0, 95.0 / 255.0)     // #08635F
+        case .flashcards:   return (24.0 / 255.0, 76.0 / 255.0, 156.0 / 255.0)   // #184C9C
+        case .practice:     return (3.0 / 255.0, 80.0 / 255.0, 44.0 / 255.0)     // #03502C
+        case .mistakes:     return (134.0 / 255.0, 38.0 / 255.0, 56.0 / 255.0)   // #862638
+        case .mockExam:     return (76.0 / 255.0, 38.0 / 255.0, 139.0 / 255.0)   // #4C268B
+        case .mathLab:      return (40.0 / 255.0, 45.0 / 255.0, 148.0 / 255.0)   // #282D94
+        case .itLab:        return (7.0 / 255.0, 83.0 / 255.0, 116.0 / 255.0)    // #075374
+        }
+    }
+
+    static func sRGBToLinear(_ c: Double) -> Double {
+        c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
+    }
+
+    static func lightColor(_ module: SLStudyModuleKind) -> Color {
+        let rgb = lightSRGB(module)
+        return Color(red: rgb.0, green: rgb.1, blue: rgb.2)
+    }
+
+    static func darkColor(_ module: SLStudyModuleKind) -> Color {
+        let rgb = darkSRGB(module)
+        return Color(red: rgb.0, green: rgb.1, blue: rgb.2)
+    }
+
+    static func interpolatedLightColor(from a: SLStudyModuleKind, to b: SLStudyModuleKind, fraction: Double) -> Color {
+        let t = min(1.0, max(0.0, fraction))
+        let ca = lightSRGB(a)
+        let cb = lightSRGB(b)
+        return Color(
+            red: ca.0 + (cb.0 - ca.0) * t,
+            green: ca.1 + (cb.1 - ca.1) * t,
+            blue: ca.2 + (cb.2 - ca.2) * t
+        )
+    }
+
+    static func linearLightRGB(_ module: SLStudyModuleKind) -> SIMD3<Float> {
+        let c = lightSRGB(module)
+        return SIMD3<Float>(
+            Float(sRGBToLinear(c.0)),
+            Float(sRGBToLinear(c.1)),
+            Float(sRGBToLinear(c.2))
+        )
+    }
+
+    static func linearDarkRGB(_ module: SLStudyModuleKind) -> SIMD3<Float> {
+        let c = darkSRGB(module)
+        return SIMD3<Float>(
+            Float(sRGBToLinear(c.0)),
+            Float(sRGBToLinear(c.1)),
+            Float(sRGBToLinear(c.2))
+        )
+    }
+
+    /// Spec 5.3 absorption coefficient `sigmaA (/pt)` interpolated between neutral and theme-lit glass.
+    static func absorptionSigmaA(for module: SLStudyModuleKind, focusWeight: Float) -> SIMD3<Float> {
+        let neutral = SIMD3<Float>(0.030, 0.026, 0.022)
+        let lin = linearLightRGB(module)
+        let maxComp = max(1e-4, max(lin.x, max(lin.y, lin.z)))
+        let normA = lin / maxComp
+        let focal = SIMD3<Float>(0.055, 0.055, 0.055) + 0.72 * (SIMD3<Float>(1.0, 1.0, 1.0) - normA)
+        let w = min(1.0, max(0.0, focusWeight))
+        return neutral + (focal - neutral) * w
+    }
+}
+
 /// V3.0 Dual-State Atmospheric Backdrop for all Study pages — zero 12pt mechanical grid.
 private struct SLStudyAtmosphereBackdrop: View {
     @Environment(\.colorScheme) private var scheme

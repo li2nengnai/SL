@@ -179,7 +179,7 @@ struct Panel: View {
         let list = visibleSpaces
         return ScrollView {
             VStack(spacing: 18) {
-                SLSheetCard(footer: "也可以在云海上左右轻扫切换空间。") {
+                SLSheetCard {
                     ForEach(Array(list.enumerated()), id: \.element.id) { idx, space in
                         if idx > 0 { rowDivider }
                         HStack(spacing: 10) {

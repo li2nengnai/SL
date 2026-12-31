@@ -1,34 +1,240 @@
+import QuartzCore
 import SwiftUI
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
+import simd
 
-// MARK: - 1. Canonical Pocket Geometry (Continuous Closed Path + Lip Profile)
+// MARK: - 1. Reference B Pocket Tones & Exact Analytical Right-Ear Geometry (Spec 7.1, 7.2, 7.4)
 
-/// Continuous archival pocket contour:
-/// - Left ear: `0.00W...0.32W`, raised by `16pt`, corner radius `14pt`
-/// - Smooth S-transition: `0.32W...0.44W` down to main lip (`y = 16pt`)
-/// - Right thumb notch: `0.72W...0.89W`, extra dip `7pt` (`y = 23pt`)
-/// - Bottom corners: `26pt`
-struct SLPocketShape: InsettableShape {
-    static let earWidthRatio: CGFloat = 0.32
-    static let transitionEndRatio: CGFloat = 0.44
-    static let notchStartRatio: CGFloat = 0.72
-    static let notchEndRatio: CGFloat = 0.89
-    static let earRaise: CGFloat = 16
-    static let earCornerRadius: CGFloat = 14
-    static let notchExtraDepth: CGFloat = 7
-    static let bottomCornerRadius: CGFloat = 26
+enum SLNotePocketTone: String, Equatable, CaseIterable {
+    case peach    // #F4C5C4 (light bag)
+    case pearl    // #F2F0FA (light bag)
+    case wineDark // #321521 (dark bag)
 
-    var earRaise: CGFloat = SLPocketShape.earRaise
-    var notchDepth: CGFloat = SLPocketShape.notchExtraDepth
-    var bottomCornerRadius: CGFloat = SLPocketShape.bottomCornerRadius
-    var insetAmount: CGFloat = 0
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(earRaise, notchDepth) }
-        set {
-            earRaise = newValue.first
-            notchDepth = newValue.second
+    static func tone(forSubjectID subjectID: Int) -> SLNotePocketTone {
+        switch subjectID {
+        case 1: return .peach
+        case 2: return .pearl
+        case 3: return .pearl
+        case 4: return .wineDark
+        default: return .peach
         }
     }
+
+    var isDark: Bool { self == .wineDark }
+
+    var sRGB: (Double, Double, Double) {
+        switch self {
+        case .peach:    return (244.0 / 255.0, 197.0 / 255.0, 196.0 / 255.0)
+        case .pearl:    return (242.0 / 255.0, 240.0 / 255.0, 250.0 / 255.0)
+        case .wineDark: return (50.0 / 255.0, 21.0 / 255.0, 33.0 / 255.0)
+        }
+    }
+
+    var linearRGB: SIMD3<Float> {
+        let c = sRGB
+        return SIMD3<Float>(
+            Float(SLArchiveOpticalPalette.sRGBToLinear(c.0)),
+            Float(SLArchiveOpticalPalette.sRGBToLinear(c.1)),
+            Float(SLArchiveOpticalPalette.sRGBToLinear(c.2))
+        )
+    }
+
+    var color: Color {
+        let c = sRGB
+        return Color(red: c.0, green: c.1, blue: c.2)
+    }
+
+    var primaryInk: Color {
+        isDark
+            ? Color(red: 247.0 / 255.0, green: 242.0 / 255.0, blue: 244.0 / 255.0)
+            : Color(red: 28.0 / 255.0, green: 26.0 / 255.0, blue: 32.0 / 255.0)
+    }
+
+    var secondaryInk: Color {
+        isDark
+            ? Color(red: 235.0 / 255.0, green: 215.0 / 255.0, blue: 222.0 / 255.0).opacity(0.80)
+            : Color(red: 72.0 / 255.0, green: 68.0 / 255.0, blue: 78.0 / 255.0).opacity(0.82)
+    }
+}
+
+enum SLNotePocketGeometry {
+    static let referenceCanvasWidth: CGFloat = 357.0
+    static let referenceExpandedHeight: CGFloat = 342.0
+    static let referenceCollapsedHeight: CGFloat = 152.0
+    static let referencePocketWidth: CGFloat = 276.0
+
+    static let earRaiseRatio: CGFloat = 0.065
+    static let lipTransitionStart: CGFloat = 0.39
+    static let lipTransitionEnd: CGFloat = 0.55
+    static let lipCornerRatio: CGFloat = 0.065
+    static let wallHeightRatio: CGFloat = 0.46
+    static let bottomCornerRatio: CGFloat = 0.075
+    static let backWallExtraRatio: CGFloat = 0.11
+
+    static let cardWidthAt276: CGFloat = 194.0
+    static let cardHeightAt276: CGFloat = 139.0
+    static let cardCornerAt276: CGFloat = 10.0
+
+    static let expandOmega: Double = 19.0
+    static let expandZeta: Double = 0.76
+    static let collapseOmega: Double = 23.0
+    static let collapseZeta: Double = 0.88
+    static let pullLiftOmega: Double = 25.0
+    static let pullLiftZeta: Double = 0.86
+    static let reboundOmega: Double = 22.0
+    static let reboundZeta: Double = 0.80
+    static let expandStaggerSec: Double = 0.024
+    static let collapseStaggerSec: Double = 0.018
+    static let maxReboundOvershootPt: CGFloat = 3.0
+
+    static let tapLiftPt: CGFloat = 42.0
+    static let tapCenterXRetainRatio: CGFloat = 0.55 // Recovers 45% toward center
+    static let tapAngleRetainRatio: Double = 0.32
+    static let tapLiftScale: CGFloat = 1.045
+    static let pullLinearThresholdPt: CGFloat = 68.0
+    static let pullRubberGainPt: CGFloat = 14.0
+    static let pullVelocityMinPullPt: CGFloat = 42.0
+    static let pullVelocityThresholdPtPerSec: CGFloat = 650.0
+    static let maxPullBendPt: CGFloat = 3.0
+
+    /// Analytical right-ear lip curve shared verbatim with `App/SLArchive.metal` (`evalRightEarLip`).
+    /// Returns `(lipY, dLipDx)` in pocket-local y-down coordinates where `y = 0` is the raised right ear.
+    static func lipY(at localX: CGFloat, pocketWidth: CGFloat) -> (y: CGFloat, slope: CGFloat) {
+        let w = max(1.0, pocketWidth)
+        let earRaise = earRaiseRatio * w
+        let t = min(1.0, max(0.0, localX / w))
+        if t <= lipTransitionStart {
+            return (earRaise, 0.0)
+        }
+        if t >= lipTransitionEnd {
+            return (0.0, 0.0)
+        }
+        let span = lipTransitionEnd - lipTransitionStart
+        let u = (t - lipTransitionStart) / span
+        let s = u * u * (3.0 - 2.0 * u)
+        let dsdu = 6.0 * u * (1.0 - u)
+        return (earRaise * (1.0 - s), -(earRaise * dsdu) / (span * w))
+    }
+
+    /// Signed distance to front lip: `< 0` exposed above lip, `>= 0` inside frosted front wall (Spec 7.2).
+    static func signedDistanceToLip(
+        point: CGPoint,
+        pocketOriginLT: CGPoint,
+        pocketWidth: CGFloat
+    ) -> CGFloat {
+        let localX = point.x - pocketOriginLT.x
+        let localY = point.y - pocketOriginLT.y
+        let (ly, slope) = lipY(at: localX, pocketWidth: pocketWidth)
+        return (localY - ly) / sqrt(1.0 + slope * slope)
+    }
+
+    struct CardPoseTarget: Equatable {
+        let restExposePt: CGFloat
+        let restOffsetXPt: CGFloat
+        let restAngleDeg: Double
+        let fanLiftPt: CGFloat
+        let fanOffsetXPt: CGFloat
+        let fanAngleDeg: Double
+    }
+
+    /// Exact Spec 7.4 rest and fan-out pose for card `i` in `0..<count` (up to 5 cards, each strictly distinct).
+    static func cardPoseTarget(index: Int, count: Int, scale: CGFloat) -> CardPoseTarget {
+        let n = max(1, count)
+        let i = min(max(0, index), n - 1)
+        let t: Double = (n == 1) ? 0.0 : (2.0 * Double(i) / Double(n - 1) - 1.0)
+        let frac: Double = (n == 1) ? 0.5 : (Double(i) / Double(n - 1))
+
+        // Rest: exposed 18–27pt, horizontal <= ±5pt, angle <= ±2°
+        let restExpose = CGFloat(18.0 + 9.0 * frac) * scale
+        let restX = CGFloat(5.0 * t) * scale
+        let restAngle = 2.0 * t
+
+        // Fan-out (Spec 7.4): θ = 13°·t, x = 46·sin(θ)/sin(13°), lift = 78 - 19·t²
+        let thetaDeg = 13.0 * t
+        let thetaRad = thetaDeg * .pi / 180.0
+        let sin13 = sin(13.0 * .pi / 180.0)
+        let fanX = CGFloat(46.0 * sin(thetaRad) / max(1e-5, sin13)) * scale
+        let fanLift = CGFloat(78.0 - 19.0 * t * t) * scale
+
+        return CardPoseTarget(
+            restExposePt: restExpose,
+            restOffsetXPt: restX,
+            restAngleDeg: restAngle,
+            fanLiftPt: fanLift,
+            fanOffsetXPt: fanX,
+            fanAngleDeg: thetaDeg
+        )
+    }
+
+    /// Pull-out displacement: 1:1 up to `68pt`, then rubber-band `68 + 14 * (1 - exp(-(u - 68) / 14))` (Spec 7.4).
+    static func pullDisplacement(rawUpward u: CGFloat) -> CGFloat {
+        let clamped = max(0.0, u)
+        if clamped <= pullLinearThresholdPt {
+            return clamped
+        }
+        let excess = clamped - pullLinearThresholdPt
+        return pullLinearThresholdPt + pullRubberGainPt * (1.0 - exp(-excess / pullRubberGainPt))
+    }
+
+    /// Release decision (Spec 7.4): open selected article once if `u >= 68` or (`u >= 42 && v >= 650 pt/s`).
+    static func shouldOpenOnPullRelease(upwardPull u: CGFloat, upwardVelocity v: CGFloat) -> Bool {
+        u >= pullLinearThresholdPt || (u >= pullVelocityMinPullPt && v >= pullVelocityThresholdPtPerSec)
+    }
+
+    /// Returns a guaranteed tap point inside the exposed upper region of `card` using the exact render matrix.
+    static func exposedTapPoint(
+        for card: SLPocketRenderCardInput,
+        pocketBottomCenter: CGPoint
+    ) -> CGPoint {
+        let lyFromFoot = card.heightPt * 0.80 * card.scale
+        let ca = CGFloat(cos(card.angleRadians))
+        let sa = CGFloat(sin(card.angleRadians))
+        let rotX = sa * lyFromFoot
+        let rotYUp = ca * lyFromFoot
+        return CGPoint(
+            x: pocketBottomCenter.x + card.xOffsetPt + rotX,
+            y: pocketBottomCenter.y - card.liftAboveBottomPt - rotYUp
+        )
+    }
+
+    /// Reverse-zOrder hit test on exposed card regions above the lip (`d < 0`), using the exact card render matrix (Spec 7.4).
+    static func hitTestExposedCard(
+        point: CGPoint,
+        cards: [SLPocketRenderCardInput],
+        pocketOriginLT: CGPoint,
+        pocketWidth: CGFloat,
+        pocketBottomCenter: CGPoint
+    ) -> Int? {
+        // Occluded region inside/below the front pocket lip NEVER passes through to cards
+        let inPocketHorizontal = point.x >= pocketOriginLT.x && point.x <= (pocketOriginLT.x + pocketWidth)
+        if inPocketHorizontal {
+            let d = signedDistanceToLip(point: point, pocketOriginLT: pocketOriginLT, pocketWidth: pocketWidth)
+            if d >= 0 { return nil }
+        }
+
+        let frontToBack = cards.sorted { $0.zOrder > $1.zOrder }
+        for card in frontToBack {
+            let dx = point.x - (pocketBottomCenter.x + card.xOffsetPt)
+            let dyUp = (pocketBottomCenter.y - card.liftAboveBottomPt) - point.y
+            let ca = CGFloat(cos(card.angleRadians))
+            let sa = CGFloat(sin(card.angleRadians))
+            // Inverse of `(rotX = ca*lx + sa*ly, rotYUp = -sa*lx + ca*ly)`
+            let lx = ca * dx - sa * dyUp
+            let lyFromFoot = sa * dx + ca * dyUp
+            let halfW = card.widthPt * 0.5 * card.scale + 4.0
+            let fullH = card.heightPt * card.scale + 4.0
+            if abs(lx) <= halfW && lyFromFoot >= -4.0 && lyFromFoot <= fullH {
+                return card.articleID
+            }
+        }
+        return nil
+    }
+}
+
+/// Sculpted right-ear pocket contour sharing `SLNotePocketGeometry.lipY` verbatim (Spec 7.2).
+struct SLPocketShape: InsettableShape {
+    var insetAmount: CGFloat = 0
 
     func inset(by amount: CGFloat) -> SLPocketShape {
         var copy = self
@@ -36,848 +242,1269 @@ struct SLPocketShape: InsettableShape {
         return copy
     }
 
-    /// Analytical Y coordinate of the pocket's top lip at horizontal position `x` in `[0, width]`.
-    /// Used both for lip highlight and for the `clipToLayer` dual-blur gradient mask to prevent horizontal hard cuts.
-    static func lipY(
-        at x: CGFloat,
-        width: CGFloat,
-        earRaise: CGFloat = SLPocketShape.earRaise,
-        notchDepth: CGFloat = SLPocketShape.notchExtraDepth
-    ) -> CGFloat {
-        guard width > 0 else { return earRaise }
-        let u = min(1, max(0, x / width))
-        if u <= earWidthRatio {
-            return 0
-        }
-        if u < transitionEndRatio {
-            let t = (u - earWidthRatio) / (transitionEndRatio - earWidthRatio)
-            let smooth = t * t * (3 - 2 * t)
-            return earRaise * smooth
-        }
-        if u <= notchStartRatio || u >= notchEndRatio {
-            return earRaise
-        }
-        let t = (u - notchStartRatio) / (notchEndRatio - notchStartRatio)
-        let dip = sin(t * .pi)
-        return earRaise + notchDepth * dip * dip
-    }
-
-    /// Open curve tracing only the sculpted top lip (for `1 / displayScale` specular rim highlight).
     func lipPath(in rect: CGRect) -> Path {
         let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        let w = max(r.width, 0)
-        let h = max(r.height, 0)
-        let raise = min(earRaise, h * 0.30)
-        let dip = min(notchDepth, h * 0.16)
-        let earR = min(Self.earCornerRadius, w * 0.14, max(4, h * 0.25))
-        let rightTopR = min(14, w * 0.09, max(4, (h - raise) * 0.35))
-
-        let earEndX = r.minX + w * Self.earWidthRatio
-        let transEndX = r.minX + w * Self.transitionEndRatio
-        let notchStartX = r.minX + w * Self.notchStartRatio
-        let notchEndX = r.minX + w * Self.notchEndRatio
-        let notchMidX = (notchStartX + notchEndX) * 0.5
-        let lipBaseY = r.minY + raise
+        let w = max(1.0, r.width)
+        let h = max(1.0, r.height)
+        let earRaise = min(w * SLNotePocketGeometry.earRaiseRatio, h * 0.25)
+        let lipR = min(w * SLNotePocketGeometry.lipCornerRatio, w * 0.14, max(4, (h - earRaise) * 0.35))
+        let tStartX = r.minX + w * SLNotePocketGeometry.lipTransitionStart
+        let tEndX = r.minX + w * SLNotePocketGeometry.lipTransitionEnd
 
         var path = Path()
-        path.move(to: CGPoint(x: r.minX, y: r.minY + earR))
+        path.move(to: CGPoint(x: r.minX, y: r.minY + earRaise + lipR))
         path.addQuadCurve(
-            to: CGPoint(x: r.minX + earR, y: r.minY),
-            control: CGPoint(x: r.minX, y: r.minY)
+            to: CGPoint(x: r.minX + lipR, y: r.minY + earRaise),
+            control: CGPoint(x: r.minX, y: r.minY + earRaise)
         )
-        path.addLine(to: CGPoint(x: max(r.minX + earR, earEndX - earR * 0.65), y: r.minY))
-        // Left ear crown curving smoothly into 0.32W..0.44W descent
-        path.addCurve(
-            to: CGPoint(x: transEndX, y: lipBaseY),
-            control1: CGPoint(x: earEndX + w * 0.045, y: r.minY),
-            control2: CGPoint(x: transEndX - w * 0.055, y: lipBaseY)
-        )
-        path.addLine(to: CGPoint(x: notchStartX, y: lipBaseY))
-        // Right recessed thumb notch (0.72W..0.89W, +7pt)
-        let notchHalf = (notchEndX - notchStartX) * 0.5
-        path.addCurve(
-            to: CGPoint(x: notchMidX, y: lipBaseY + dip),
-            control1: CGPoint(x: notchStartX + notchHalf * 0.45, y: lipBaseY),
-            control2: CGPoint(x: notchMidX - notchHalf * 0.45, y: lipBaseY + dip)
-        )
-        path.addCurve(
-            to: CGPoint(x: notchEndX, y: lipBaseY),
-            control1: CGPoint(x: notchMidX + notchHalf * 0.45, y: lipBaseY + dip),
-            control2: CGPoint(x: notchEndX - notchHalf * 0.45, y: lipBaseY)
-        )
-        path.addLine(to: CGPoint(x: max(notchEndX, r.maxX - rightTopR), y: lipBaseY))
+        path.addLine(to: CGPoint(x: max(r.minX + lipR, tStartX), y: r.minY + earRaise))
+        // Smooth S-curve lifting from left shoulder (t=0.39) to raised right ear (t=0.55)
+        let steps = 16
+        for step in 1...steps {
+            let frac = CGFloat(step) / CGFloat(steps)
+            let localX = (tStartX - r.minX) + (tEndX - tStartX) * frac
+            let (ly, _) = SLNotePocketGeometry.lipY(at: localX, pocketWidth: w)
+            path.addLine(to: CGPoint(x: r.minX + localX, y: r.minY + ly))
+        }
+        path.addLine(to: CGPoint(x: max(tEndX, r.maxX - lipR), y: r.minY))
         path.addQuadCurve(
-            to: CGPoint(x: r.maxX, y: lipBaseY + rightTopR),
-            control: CGPoint(x: r.maxX, y: lipBaseY)
+            to: CGPoint(x: r.maxX, y: r.minY + lipR),
+            control: CGPoint(x: r.maxX, y: r.minY)
         )
         return path
     }
 
     func path(in rect: CGRect) -> Path {
         let r = rect.insetBy(dx: insetAmount, dy: insetAmount)
-        let w = max(r.width, 0)
-        let h = max(r.height, 0)
-        let botR = min(max(0, bottomCornerRadius - insetAmount), w * 0.45, h * 0.45)
+        let w = max(1.0, r.width)
+        let h = max(1.0, r.height)
+        let botR = min(max(0, w * SLNotePocketGeometry.bottomCornerRatio - insetAmount), w * 0.40, h * 0.40)
 
         var path = lipPath(in: rect)
         path.addLine(to: CGPoint(x: r.maxX, y: r.maxY - botR))
-        path.addQuadCurve(
-            to: CGPoint(x: r.maxX - botR, y: r.maxY),
-            control: CGPoint(x: r.maxX, y: r.maxY)
-        )
+        path.addQuadCurve(to: CGPoint(x: r.maxX - botR, y: r.maxY), control: CGPoint(x: r.maxX, y: r.maxY))
         path.addLine(to: CGPoint(x: r.minX + botR, y: r.maxY))
-        path.addQuadCurve(
-            to: CGPoint(x: r.minX, y: r.maxY - botR),
-            control: CGPoint(x: r.minX, y: r.maxY)
-        )
+        path.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - botR), control: CGPoint(x: r.minX, y: r.maxY))
         path.closeSubpath()
         return path
     }
 }
 
-// MARK: - 2. Pocket Models & Materials
+// MARK: - 2. Procedural 3-Layer Editorial Note Cover Renderer (Spec 7.1 — Zero Fake Bars)
 
-enum SLStudyPocketID: String, CaseIterable, Identifiable {
-    case practice
-    case memory
-    case lab
+enum SLNoteCoverRenderer {
+    /// Generates a rich 3-layer cover (`large color field + structural motif + local bright highlight + crisp title`)
+    /// uniquely seeded per `(articleID, subjectID, title)` or renders a diagnostic left/right split cover for Spec 7.3 checks.
+    static func renderUIImage(
+        articleID: Int,
+        subjectID: Int,
+        title: String,
+        indexBadge: String,
+        sizePt: CGSize,
+        scale: CGFloat,
+        diagnosticSplitColors: (UIColor, UIColor)? = nil
+    ) -> UIImage {
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = max(1.0, scale)
+        fmt.opaque = true
+        fmt.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: sizePt, format: fmt)
 
-    var id: String { rawValue }
+        return renderer.image { context in
+            let cg = context.cgContext
+            let rect = CGRect(origin: .zero, size: sizePt)
 
-    var accessibilityID: String {
-        switch self {
-        case .practice: return "pocket-practice"
-        case .memory: return "pocket-memory"
-        case .lab: return "pocket-lab"
-        }
-    }
-
-    var quickAccessibilityID: String {
-        switch self {
-        case .practice: return "pocket-quick-practice"
-        case .memory: return "pocket-quick-cards"
-        case .lab: return "pocket-quick-graph"
-        }
-    }
-
-    var quickRoute: String {
-        switch self {
-        case .practice: return "/practice"
-        case .memory: return "/flashcards"
-        case .lab: return "/math"
-        }
-    }
-
-    var quickSymbol: String {
-        switch self {
-        case .practice: return "pencil.line"
-        case .memory: return "rectangle.stack"
-        case .lab: return "waveform.path.ecg"
-        }
-    }
-
-    var quickLabel: String {
-        switch self {
-        case .practice: return "快速刷题"
-        case .memory: return "快速背卡"
-        case .lab: return "快速函数实验室"
-        }
-    }
-}
-
-enum SLStudyPocketMaterial {
-    case smokedObsidian // 01: #181817 -> #0F0F10 @ 0.72, top white 0.24
-    case warmPorcelain  // 02: #F5F4F0 @ 0.65
-    case paleCeramic    // 03: #F0EBE8 @ 0.68
-
-    var isDarkSurface: Bool {
-        self == .smokedObsidian
-    }
-
-    func fillGradient(scheme: ColorScheme, reduceTransparency: Bool) -> Gradient {
-        switch self {
-        case .smokedObsidian:
-            let alpha: Double = reduceTransparency ? 0.98 : 0.72
-            return Gradient(colors: [
-                SLStudyPalette.obsidianTop.opacity(alpha),
-                SLStudyPalette.obsidianBottom.opacity(min(1, alpha + 0.04))
-            ])
-        case .warmPorcelain:
-            if scheme == .dark {
-                let alpha: Double = reduceTransparency ? 0.96 : 0.76
-                return Gradient(colors: [
-                    Color(red: 40/255, green: 39/255, blue: 37/255).opacity(alpha),
-                    Color(red: 30/255, green: 29/255, blue: 28/255).opacity(alpha)
-                ])
+            if let (leftCol, rightCol) = diagnosticSplitColors {
+                cg.setFillColor(leftCol.cgColor)
+                cg.fill(CGRect(x: 0, y: 0, width: sizePt.width * 0.5, height: sizePt.height))
+                cg.setFillColor(rightCol.cgColor)
+                cg.fill(CGRect(x: sizePt.width * 0.5, y: 0, width: sizePt.width * 0.5, height: sizePt.height))
+                return
             }
-            let alpha: Double = reduceTransparency ? 0.97 : 0.65
-            return Gradient(colors: [
-                SLStudyPalette.porcelainFill.opacity(alpha),
-                SLStudyPalette.porcelainFill.opacity(min(1, alpha + 0.06))
-            ])
-        case .paleCeramic:
-            if scheme == .dark {
-                let alpha: Double = reduceTransparency ? 0.96 : 0.78
-                return Gradient(colors: [
-                    Color(red: 43/255, green: 39/255, blue: 37/255).opacity(alpha),
-                    Color(red: 32/255, green: 29/255, blue: 28/255).opacity(alpha)
-                ])
+
+            let seed = abs(articleID &* 2654435761 ^ (subjectID &* 97))
+            let phase = CGFloat(seed % 100) / 100.0
+            let variant = seed % 5
+
+            switch subjectID {
+            case 1:
+                drawPoliticsCover(in: cg, rect: rect, phase: phase, variant: variant)
+            case 2:
+                drawEnglishCover(in: cg, rect: rect, phase: phase, variant: variant)
+            case 3:
+                drawMathCover(in: cg, rect: rect, phase: phase, variant: variant)
+            case 4:
+                drawITCover(in: cg, rect: rect, phase: phase, variant: variant)
+            default:
+                drawCustomCover(in: cg, rect: rect, phase: phase, variant: variant)
             }
-            let alpha: Double = reduceTransparency ? 0.97 : 0.68
-            return Gradient(colors: [
-                SLStudyPalette.ceramicFill.opacity(alpha),
-                SLStudyPalette.ceramicFill.opacity(min(1, alpha + 0.05))
-            ])
-        }
-    }
 
-    func lipHighlightColor(scheme: ColorScheme) -> Color {
-        switch self {
-        case .smokedObsidian:
-            return Color.white.opacity(0.24)
-        case .warmPorcelain, .paleCeramic:
-            return scheme == .dark ? Color.white.opacity(0.20) : Color.white.opacity(0.86)
-        }
-    }
-
-    func outerStrokeColor(scheme: ColorScheme) -> Color {
-        switch self {
-        case .smokedObsidian:
-            return Color.white.opacity(0.14)
-        case .warmPorcelain, .paleCeramic:
-            return scheme == .dark ? Color.white.opacity(0.11) : SLMistPalette.panelOuterStroke
-        }
-    }
-
-    func primaryInk(scheme: ColorScheme) -> Color {
-        if isDarkSurface { return SLMistPalette.obsidianText }
-        return SLStudyPalette.ink(for: scheme)
-    }
-
-    func secondaryInk(scheme: ColorScheme) -> Color {
-        if isDarkSurface { return Color.white.opacity(0.64) }
-        return SLStudyPalette.secondaryInk(for: scheme)
-    }
-}
-
-struct SLStudyPocketCardSpec: Identifiable {
-    let route: String
-    let title: String
-    let detail: String
-    let icon: String
-    let subjectCode: String
-    let pigment: Color
-    var id: String { route }
-}
-
-/// Abstract color-block descriptor fed to the Canvas dual-blur translucency layer (no text relayout).
-struct SLStudyPocketColorSource {
-    let xOffset: CGFloat
-    let yLift: CGFloat
-    let angleDegrees: Double
-    let width: CGFloat
-    let height: CGFloat
-    let pigment: Color
-    let paperColor: Color
-}
-
-// MARK: - 3. Dual-Radius Frosted Pocket Surface (Canvas + drawLayer + clipToLayer)
-
-struct SLFrostedPocketCanvas: View {
-    let material: SLStudyPocketMaterial
-    let colorSources: [SLStudyPocketColorSource]
-    let earRaise: CGFloat
-    let notchDepth: CGFloat
-    let bottomCornerRadius: CGFloat
-    let lowPower: Bool
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size)
-            let shape = SLPocketShape(
-                earRaise: earRaise,
-                notchDepth: notchDepth,
-                bottomCornerRadius: bottomCornerRadius
+            drawCoverTypography(
+                in: cg,
+                rect: rect,
+                subjectID: subjectID,
+                title: title,
+                indexBadge: indexBadge
             )
-            let pocketPath = shape.path(in: rect)
+        }
+    }
 
-            // 1. Dual-radius frosted translucency through the pocket wall (5pt lip 25% + 26pt body 75%)
-            if !reduceTransparency {
-                context.drawLayer { clipped in
-                    clipped.clip(to: pocketPath)
+    // 政治: 珊瑚与朱红构成图 (Large color fields + geometric rules + warm luminous spot)
+    private static func drawPoliticsCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
+        let palette: [(UIColor, UIColor, UIColor)] = [
+            (UIColor(red: 0.92, green: 0.42, blue: 0.34, alpha: 1), UIColor(red: 0.74, green: 0.19, blue: 0.16, alpha: 1), UIColor(red: 0.98, green: 0.78, blue: 0.64, alpha: 1)),
+            (UIColor(red: 0.85, green: 0.28, blue: 0.24, alpha: 1), UIColor(red: 0.58, green: 0.14, blue: 0.16, alpha: 1), UIColor(red: 0.99, green: 0.66, blue: 0.50, alpha: 1)),
+            (UIColor(red: 0.95, green: 0.52, blue: 0.40, alpha: 1), UIColor(red: 0.78, green: 0.24, blue: 0.20, alpha: 1), UIColor(red: 0.99, green: 0.87, blue: 0.74, alpha: 1)),
+            (UIColor(red: 0.79, green: 0.25, blue: 0.22, alpha: 1), UIColor(red: 0.94, green: 0.48, blue: 0.38, alpha: 1), UIColor(red: 1.00, green: 0.74, blue: 0.58, alpha: 1)),
+            (UIColor(red: 0.89, green: 0.36, blue: 0.30, alpha: 1), UIColor(red: 0.64, green: 0.17, blue: 0.18, alpha: 1), UIColor(red: 0.98, green: 0.82, blue: 0.68, alpha: 1)),
+        ]
+        let (c1, c2, glow) = palette[variant % palette.count]
+        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
 
-                    if lowPower {
-                        // Low-power degradation: single light pass without dual blur layers
-                        clipped.drawLayer { layer in
-                            layer.addFilter(.blur(radius: 10))
-                            drawColorSources(in: &layer, size: size)
-                        }
-                    } else {
-                        // Heavy blur body (26pt, bottom ~75%)
-                        clipped.drawLayer { heavy in
-                            heavy.addFilter(.blur(radius: 26))
-                            drawColorSources(in: &heavy, size: size)
-                        }
+        // Structural geometric blocks
+        cg.setFillColor(UIColor(red: 0.99, green: 0.93, blue: 0.86, alpha: 0.22).cgColor)
+        let splitX = rect.width * (0.42 + 0.24 * phase)
+        cg.fill(CGRect(x: splitX, y: 0, width: rect.width - splitX, height: rect.height * 0.58))
+        cg.setFillColor(c2.withAlphaComponent(0.55).cgColor)
+        cg.fillEllipse(in: CGRect(x: rect.width * (0.10 + 0.35 * phase), y: rect.height * 0.22, width: rect.width * 0.56, height: rect.width * 0.56))
 
-                        // Light blur lip band (5pt, top ~25%) following analytical lipY(x) with smooth alpha ramp
-                        clipped.drawLayer { lipLayer in
-                            lipLayer.clipToLayer { maskContext in
-                                drawLipBandMask(in: &maskContext, size: size)
-                            }
-                            lipLayer.addFilter(.blur(radius: 5))
-                            drawColorSources(in: &lipLayer, size: size)
-                        }
-                    }
-                }
+        // Fine editorial grid detail
+        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.18).cgColor)
+        cg.setLineWidth(0.75)
+        for i in 1...5 {
+            let y = rect.height * CGFloat(i) / 6.0
+            cg.move(to: CGPoint(x: 10, y: y))
+            cg.addLine(to: CGPoint(x: rect.width - 10, y: y))
+        }
+        cg.strokePath()
+
+        // Local bright specular spot
+        drawRadialSpot(cg, center: CGPoint(x: rect.width * (0.24 + 0.52 * phase), y: rect.height * 0.26), radius: rect.width * 0.44, color: glow, alpha: 0.72)
+    }
+
+    // 英语: 紫蓝花瓣与活字 (Botanical layered petals + typographic watermark + lilac spot)
+    private static func drawEnglishCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
+        let palette: [(UIColor, UIColor, UIColor)] = [
+            (UIColor(red: 0.37, green: 0.32, blue: 0.82, alpha: 1), UIColor(red: 0.24, green: 0.16, blue: 0.52, alpha: 1), UIColor(red: 0.74, green: 0.82, blue: 1.00, alpha: 1)),
+            (UIColor(red: 0.54, green: 0.28, blue: 0.68, alpha: 1), UIColor(red: 0.25, green: 0.22, blue: 0.58, alpha: 1), UIColor(red: 0.90, green: 0.70, blue: 0.98, alpha: 1)),
+            (UIColor(red: 0.30, green: 0.44, blue: 0.86, alpha: 1), UIColor(red: 0.34, green: 0.18, blue: 0.54, alpha: 1), UIColor(red: 0.76, green: 0.88, blue: 1.00, alpha: 1)),
+            (UIColor(red: 0.46, green: 0.26, blue: 0.74, alpha: 1), UIColor(red: 0.19, green: 0.24, blue: 0.56, alpha: 1), UIColor(red: 0.84, green: 0.76, blue: 1.00, alpha: 1)),
+            (UIColor(red: 0.41, green: 0.38, blue: 0.88, alpha: 1), UIColor(red: 0.46, green: 0.18, blue: 0.46, alpha: 1), UIColor(red: 0.95, green: 0.78, blue: 0.95, alpha: 1)),
+        ]
+        let (c1, c2, glow) = palette[variant % palette.count]
+        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
+
+        // Layered botanical petals
+        let cx = rect.width * (0.62 - 0.24 * phase)
+        let cy = rect.height * 0.46
+        for k in 0..<5 {
+            cg.saveGState()
+            cg.translateBy(x: cx, y: cy)
+            cg.rotate(by: CGFloat(k) * 0.62 + phase * 1.4)
+            let petalColor = (k % 2 == 0)
+                ? UIColor(red: 0.76, green: 0.70, blue: 1.0, alpha: 0.32)
+                : UIColor(red: 0.92, green: 0.58, blue: 0.86, alpha: 0.28)
+            cg.setFillColor(petalColor.cgColor)
+            cg.fillEllipse(in: CGRect(x: -rect.width * 0.12, y: -rect.height * 0.44, width: rect.width * 0.28, height: rect.height * 0.58))
+            cg.restoreGState()
+        }
+
+        // Large serif typographic detail watermark
+        let letters = ["Aa", "En", "Syntax", "Lex", "Prose"]
+        let glyph = letters[variant % letters.count] as NSString
+        let font = UIFont(name: "Georgia-Italic", size: 54) ?? UIFont.italicSystemFont(ofSize: 54)
+        glyph.draw(
+            at: CGPoint(x: rect.width * 0.44, y: rect.height * 0.14),
+            withAttributes: [.font: font, .foregroundColor: UIColor.white.withAlphaComponent(0.16)]
+        )
+
+        drawRadialSpot(cg, center: CGPoint(x: rect.width * (0.72 - 0.40 * phase), y: rect.height * 0.24), radius: rect.width * 0.42, color: glow, alpha: 0.65)
+    }
+
+    // 高数一: 靛蓝等高线和细密曲面 (Indigo topographic rings + parametric ruled mesh + sky-cyan highlight)
+    private static func drawMathCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
+        let palette: [(UIColor, UIColor, UIColor)] = [
+            (UIColor(red: 0.14, green: 0.24, blue: 0.56, alpha: 1), UIColor(red: 0.08, green: 0.12, blue: 0.34, alpha: 1), UIColor(red: 0.48, green: 0.78, blue: 1.00, alpha: 1)),
+            (UIColor(red: 0.20, green: 0.36, blue: 0.72, alpha: 1), UIColor(red: 0.10, green: 0.16, blue: 0.42, alpha: 1), UIColor(red: 0.58, green: 0.86, blue: 0.99, alpha: 1)),
+            (UIColor(red: 0.16, green: 0.30, blue: 0.66, alpha: 1), UIColor(red: 0.16, green: 0.14, blue: 0.44, alpha: 1), UIColor(red: 0.62, green: 0.76, blue: 1.00, alpha: 1)),
+            (UIColor(red: 0.12, green: 0.34, blue: 0.60, alpha: 1), UIColor(red: 0.07, green: 0.15, blue: 0.36, alpha: 1), UIColor(red: 0.44, green: 0.88, blue: 0.96, alpha: 1)),
+            (UIColor(red: 0.24, green: 0.28, blue: 0.68, alpha: 1), UIColor(red: 0.10, green: 0.13, blue: 0.36, alpha: 1), UIColor(red: 0.64, green: 0.82, blue: 1.00, alpha: 1)),
+        ]
+        let (c1, c2, glow) = palette[variant % palette.count]
+        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
+
+        // Concentric topographic contour rings
+        let origin = CGPoint(x: rect.width * (0.28 + 0.44 * phase), y: rect.height * 0.42)
+        cg.setStrokeColor(glow.withAlphaComponent(0.32).cgColor)
+        cg.setLineWidth(1.0)
+        for ring in 1...7 {
+            let rx = CGFloat(ring) * 16.0
+            let ry = CGFloat(ring) * 10.5
+            cg.strokeEllipse(in: CGRect(x: origin.x - rx, y: origin.y - ry, width: rx * 2, height: ry * 2))
+        }
+
+        // Parametric surface wave curves
+        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.24).cgColor)
+        cg.setLineWidth(0.9)
+        for row in 0..<5 {
+            let baseY = rect.height * (0.22 + CGFloat(row) * 0.14)
+            cg.beginPath()
+            for step in 0...28 {
+                let u = CGFloat(step) / 28.0
+                let x = rect.width * u
+                let y = baseY + sin(u * .pi * 2.4 + phase * 5.0 + CGFloat(row) * 0.5) * 9.0
+                if step == 0 { cg.move(to: CGPoint(x: x, y: y)) }
+                else { cg.addLine(to: CGPoint(x: x, y: y)) }
             }
+            cg.strokePath()
+        }
 
-            // 2. Material tint coat preserving translucent bleed
-            context.fill(
-                pocketPath,
-                with: .linearGradient(
-                    material.fillGradient(scheme: scheme, reduceTransparency: reduceTransparency),
-                    startPoint: CGPoint(x: size.width * 0.5, y: 0),
-                    endPoint: CGPoint(x: size.width * 0.5, y: size.height)
+        drawRadialSpot(cg, center: origin, radius: rect.width * 0.38, color: glow, alpha: 0.58)
+    }
+
+    // 信息: 深靛底与琥珀信号 (Midnight-indigo field + amber/vermilion waveform signals + warm beacon)
+    private static func drawITCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
+        let palette: [(UIColor, UIColor, UIColor)] = [
+            (UIColor(red: 0.08, green: 0.11, blue: 0.23, alpha: 1), UIColor(red: 0.05, green: 0.07, blue: 0.14, alpha: 1), UIColor(red: 0.98, green: 0.62, blue: 0.18, alpha: 1)),
+            (UIColor(red: 0.10, green: 0.16, blue: 0.28, alpha: 1), UIColor(red: 0.06, green: 0.08, blue: 0.16, alpha: 1), UIColor(red: 0.96, green: 0.44, blue: 0.22, alpha: 1)),
+            (UIColor(red: 0.07, green: 0.14, blue: 0.24, alpha: 1), UIColor(red: 0.04, green: 0.07, blue: 0.14, alpha: 1), UIColor(red: 1.00, green: 0.72, blue: 0.24, alpha: 1)),
+            (UIColor(red: 0.12, green: 0.13, blue: 0.26, alpha: 1), UIColor(red: 0.06, green: 0.06, blue: 0.15, alpha: 1), UIColor(red: 0.95, green: 0.50, blue: 0.18, alpha: 1)),
+            (UIColor(red: 0.09, green: 0.15, blue: 0.26, alpha: 1), UIColor(red: 0.05, green: 0.08, blue: 0.15, alpha: 1), UIColor(red: 0.99, green: 0.66, blue: 0.22, alpha: 1)),
+        ]
+        let (c1, c2, amber) = palette[variant % palette.count]
+        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
+
+        // Glowing amber signal bands & register bits
+        let beacon = CGPoint(x: rect.width * (0.25 + 0.50 * phase), y: rect.height * 0.34)
+        drawRadialSpot(cg, center: beacon, radius: rect.width * 0.48, color: amber, alpha: 0.80)
+
+        cg.setStrokeColor(amber.withAlphaComponent(0.75).cgColor)
+        cg.setLineWidth(1.6)
+        cg.beginPath()
+        let midY = rect.height * 0.46
+        for step in 0...16 {
+            let x = 10 + (rect.width - 20) * CGFloat(step) / 16.0
+            let high = ((step + variant) % 3 == 0)
+            let y = high ? (midY - 14) : (midY + 8)
+            if step == 0 {
+                cg.move(to: CGPoint(x: x, y: y))
+            } else {
+                let prevX = 10 + (rect.width - 20) * CGFloat(step - 1) / 16.0
+                cg.addLine(to: CGPoint(x: prevX, y: y))
+                cg.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        cg.strokePath()
+
+        // Fine cyan signal grid
+        cg.setStrokeColor(UIColor(red: 0.30, green: 0.82, blue: 0.98, alpha: 0.22).cgColor)
+        cg.setLineWidth(0.75)
+        for col in 1...6 {
+            let x = rect.width * CGFloat(col) / 7.0
+            cg.move(to: CGPoint(x: x, y: 8))
+            cg.addLine(to: CGPoint(x: x, y: rect.height - 8))
+        }
+        cg.strokePath()
+    }
+
+    // 自建笔记封面
+    private static func drawCustomCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
+        let c1 = UIColor(red: 0.34, green: 0.56, blue: 0.48, alpha: 1)
+        let c2 = UIColor(red: 0.18, green: 0.34, blue: 0.32, alpha: 1)
+        let glow = UIColor(red: 0.95, green: 0.84, blue: 0.58, alpha: 1)
+        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
+        drawRadialSpot(cg, center: CGPoint(x: rect.width * (0.3 + 0.4 * phase), y: rect.height * 0.28), radius: rect.width * 0.45, color: glow, alpha: 0.65)
+        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.20).cgColor)
+        cg.setLineWidth(1.0)
+        cg.stroke(rect.insetBy(dx: 10, dy: 10))
+    }
+
+    private static func drawLinearFill(_ cg: CGContext, rect: CGRect, top: UIColor, bottom: UIColor) {
+        let colors = [top.cgColor, bottom.cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: rect.width, y: rect.height), options: [])
+        }
+    }
+
+    private static func drawRadialSpot(_ cg: CGContext, center: CGPoint, radius: CGFloat, color: UIColor, alpha: CGFloat) {
+        let colors = [color.withAlphaComponent(alpha).cgColor, color.withAlphaComponent(0).cgColor] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            cg.drawRadialGradient(grad, startCenter: center, startRadius: 2, endCenter: center, endRadius: radius, options: [])
+        }
+    }
+
+    private static func drawCoverTypography(
+        in cg: CGContext,
+        rect: CGRect,
+        subjectID: Int,
+        title: String,
+        indexBadge: String
+    ) {
+        // Subtle top legibility scrim so white cover title stays readable over bright spots
+        let scrimColors = [UIColor.black.withAlphaComponent(0.32).cgColor, UIColor.black.withAlphaComponent(0.0).cgColor] as CFArray
+        if let scrim = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: scrimColors, locations: [0, 1]) {
+            cg.drawLinearGradient(scrim, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: rect.height * 0.56), options: [])
+        }
+
+        let subjectTag: String = {
+            switch subjectID {
+            case 1: return "政治"
+            case 2: return "英语"
+            case 3: return "高数一"
+            case 4: return "信息"
+            default: return "自建"
+            }
+        }()
+
+        let badgeAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold),
+            .foregroundColor: UIColor.white.withAlphaComponent(0.92)
+        ]
+        ("\(indexBadge) · \(subjectTag)" as NSString).draw(at: CGPoint(x: 11, y: 9), withAttributes: badgeAttrs)
+
+        let titleParagraph = NSMutableParagraphStyle()
+        titleParagraph.lineBreakMode = .byTruncatingTail
+        titleParagraph.lineSpacing = 1.5
+        let titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: 13.5, weight: .semibold),
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: titleParagraph
+        ]
+        let titleRect = CGRect(x: 11, y: 26, width: rect.width - 22, height: 38)
+        (title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
+    }
+}
+
+// MARK: - 3. Exposed-Card Vertical Pull Gesture Recognizer (7pt / 1.25x Upward Lock, Spec 7.4)
+
+final class SLVerticalCardPullGestureRecognizer: UIPanGestureRecognizer {
+    var canStartAt: ((CGPoint) -> Bool)?
+    private(set) var initialTouchLocation: CGPoint = .zero
+    private var axisLocked = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        axisLocked = false
+        if let touch = touches.first {
+            initialTouchLocation = touch.location(in: view)
+            if let canStartAt, !canStartAt(initialTouchLocation) {
+                state = .failed
+                return
+            }
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard !axisLocked, state == .possible, let touch = touches.first else { return }
+        let current = touch.location(in: view)
+        let dx = current.x - initialTouchLocation.x
+        let dy = current.y - initialTouchLocation.y
+        let distance = hypot(dx, dy)
+        guard distance >= 7.0 else { return }
+        let upward = -dy
+        if upward >= 1.25 * abs(dx) {
+            axisLocked = true
+            state = .began
+        } else {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        axisLocked = false
+        initialTouchLocation = .zero
+        super.reset()
+    }
+}
+
+// MARK: - 4. Single-Clock Analytic Spring Pocket Controller (Zero Stacked Task.sleep, Spec 6.1 & 7.4)
+
+@MainActor
+private final class SLPocketDisplayLinkProxy: NSObject {
+    weak var owner: SLNotePocketController?
+
+    init(owner: SLNotePocketController) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        owner?.advanceClock(to: link.targetTimestamp)
+    }
+}
+
+@MainActor
+final class SLNotePocketController: ObservableObject {
+    struct CardAnimState: Equatable {
+        var expand: Double = 0.0         // 0 collapsed -> 1 fanned
+        var expandVel: Double = 0.0
+        var lift: Double = 0.0           // 0 in fan -> 1 tap-lifted (+42pt, centered 45%, 1.045x)
+        var liftVel: Double = 0.0
+        var pullPt: Double = 0.0         // interactive upward pull displacement (pt)
+        var pullVel: Double = 0.0
+        var zPromoted: Bool = false
+    }
+
+    @Published private(set) var isExpanded: Bool = false
+    @Published private(set) var liftedArticleID: Int? = nil
+    @Published private(set) var pullingArticleID: Int? = nil
+    @Published private(set) var cardStates: [Int: CardAnimState] = [:] // keyed strictly by Article.id
+    @Published private(set) var isAnimating: Bool = false
+
+    private var orderedArticleIDs: [Int] = []
+    private var expandSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
+    private var liftSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
+    private var pullSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
+    private let displayLinkHandle = SLArchiveDisplayLinkHandle()
+
+    func syncArticles(_ articles: [Article]) {
+        let ids = articles.prefix(5).map(\.id)
+        if ids == orderedArticleIDs { return }
+        orderedArticleIDs = ids
+        var next: [Int: CardAnimState] = [:]
+        for id in ids {
+            next[id] = cardStates[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+        }
+        cardStates = next
+        if let lifted = liftedArticleID, !ids.contains(lifted) {
+            liftedArticleID = nil
+        }
+        if let pulling = pullingArticleID, !ids.contains(pulling) {
+            pullingArticleID = nil
+        }
+    }
+
+    func setExpanded(
+        _ expanded: Bool,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        if !expanded {
+            liftedArticleID = nil
+            pullingArticleID = nil
+            pullSprings.removeAll()
+        }
+        isExpanded = expanded
+        let target: Double = expanded ? 1.0 : 0.0
+        let count = orderedArticleIDs.count
+
+        if reduceMotion {
+            stopClock()
+            expandSprings.removeAll()
+            liftSprings.removeAll()
+            pullSprings.removeAll()
+            for id in orderedArticleIDs {
+                var st = cardStates[id] ?? CardAnimState()
+                st.expand = target
+                st.expandVel = 0
+                st.lift = 0
+                st.liftVel = 0
+                st.pullPt = 0
+                st.pullVel = 0
+                st.zPromoted = false
+                cardStates[id] = st
+            }
+            return
+        }
+
+        let omega = expanded ? SLNotePocketGeometry.expandOmega : SLNotePocketGeometry.collapseOmega
+        let zeta = expanded ? SLNotePocketGeometry.expandZeta : SLNotePocketGeometry.collapseZeta
+        let stepDelay = expanded ? SLNotePocketGeometry.expandStaggerSec : SLNotePocketGeometry.collapseStaggerSec
+
+        for (idx, id) in orderedArticleIDs.enumerated() {
+            let st = cardStates[id] ?? CardAnimState()
+            let orderIdx = expanded ? idx : max(0, count - 1 - idx)
+            let delay = Double(orderIdx) * stepDelay
+            expandSprings[id] = (
+                SLArchiveSpring(omega: omega, zeta: zeta, initialPosition: st.expand, initialVelocity: st.expandVel, target: target),
+                now + delay
+            )
+            if !expanded && (st.lift > 0.001 || st.pullPt > 0.001) {
+                liftSprings[id] = (
+                    SLArchiveSpring(omega: SLNotePocketGeometry.reboundOmega, zeta: SLNotePocketGeometry.reboundZeta, initialPosition: st.lift, initialVelocity: st.liftVel, target: 0.0),
+                    now
                 )
-            )
+                pullSprings[id] = (
+                    SLArchiveSpring(omega: SLNotePocketGeometry.reboundOmega, zeta: SLNotePocketGeometry.reboundZeta, initialPosition: st.pullPt, initialVelocity: st.pullVel, target: 0.0),
+                    now
+                )
+            }
+        }
+        startClock()
+    }
 
-            // 3. Outer subtle border + 1/displayScale pt lip specular highlight
-            let hairline = 1.0 / max(1.0, displayScale)
-            context.stroke(
-                pocketPath,
-                with: .color(material.outerStrokeColor(scheme: scheme)),
-                lineWidth: hairline
-            )
+    /// Tap a card while expanded: first tap lifts it (+42pt); tapping already-lifted card returns `true` to open article (Spec 7.4).
+    @discardableResult
+    func tapCard(
+        articleID: Int,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) -> Bool {
+        guard isExpanded, orderedArticleIDs.contains(articleID) else { return false }
+        if liftedArticleID == articleID {
+            return true
+        }
+        let previous = liftedArticleID
+        liftedArticleID = articleID
 
-            let lipCurve = shape.lipPath(in: rect.insetBy(dx: hairline * 0.5, dy: hairline * 0.5))
-            context.stroke(
-                lipCurve,
-                with: .color(material.lipHighlightColor(scheme: scheme)),
-                lineWidth: hairline
+        if reduceMotion {
+            if let prev = previous, var prevSt = cardStates[prev] {
+                prevSt.lift = 0; prevSt.liftVel = 0; prevSt.zPromoted = false
+                cardStates[prev] = prevSt
+            }
+            var st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
+            st.lift = 1.0; st.liftVel = 0; st.zPromoted = true
+            cardStates[articleID] = st
+            return false
+        }
+
+        if let prev = previous {
+            let prevSt = cardStates[prev] ?? CardAnimState(expand: 1.0)
+            liftSprings[prev] = (
+                SLArchiveSpring(omega: SLNotePocketGeometry.reboundOmega, zeta: SLNotePocketGeometry.reboundZeta, initialPosition: prevSt.lift, initialVelocity: prevSt.liftVel, target: 0.0),
+                now
             )
         }
-        .shadow(
-            color: lowPower
-                ? .clear
-                : (material.isDarkSurface || scheme == .dark ? Color.black.opacity(0.28) : SLMistPalette.panelAmbientShadow),
-            radius: lowPower ? 0 : 14,
-            y: lowPower ? 0 : 7
+        let st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
+        liftSprings[articleID] = (
+            SLArchiveSpring(omega: SLNotePocketGeometry.pullLiftOmega, zeta: SLNotePocketGeometry.pullLiftZeta, initialPosition: st.lift, initialVelocity: st.liftVel, target: 1.0),
+            now
         )
+        startClock()
+        return false
     }
 
-    private func drawColorSources(in context: inout GraphicsContext, size: CGSize) {
-        let baseCenterX = size.width * 0.5
-        for src in colorSources {
-            var local = context
-            let cardCenterY = size.height * 0.56 - src.yLift * 0.52
-            local.translateBy(x: baseCenterX + src.xOffset, y: cardCenterY)
-            local.rotate(by: .degrees(src.angleDegrees))
+    func dropLiftedCard(reduceMotion: Bool, now: CFTimeInterval = CACurrentMediaTime()) {
+        guard let lifted = liftedArticleID else { return }
+        liftedArticleID = nil
+        if reduceMotion {
+            if var st = cardStates[lifted] {
+                st.lift = 0; st.liftVel = 0; st.zPromoted = false
+                cardStates[lifted] = st
+            }
+            return
+        }
+        let st = cardStates[lifted] ?? CardAnimState(expand: 1.0)
+        liftSprings[lifted] = (
+            SLArchiveSpring(omega: SLNotePocketGeometry.reboundOmega, zeta: SLNotePocketGeometry.reboundZeta, initialPosition: st.lift, initialVelocity: st.liftVel, target: 0.0),
+            now
+        )
+        startClock()
+    }
 
-            let cardRect = CGRect(x: -src.width * 0.5, y: -src.height * 0.5, width: src.width, height: src.height)
-            let cardPath = Path(roundedRect: cardRect, cornerRadius: 16)
-            local.fill(cardPath, with: .color(src.paperColor.opacity(0.88)))
+    func beginPull(articleID: Int) {
+        guard isExpanded, orderedArticleIDs.contains(articleID) else { return }
+        pullSprings.removeValue(forKey: articleID)
+        pullingArticleID = articleID
+        var st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
+        st.pullVel = 0
+        cardStates[articleID] = st
+    }
 
-            // Subject pigment top bar + subtle body wash (drives real-time color bleed without text relayout)
-            let barRect = CGRect(x: cardRect.minX + 10, y: cardRect.minY + 10, width: cardRect.width - 20, height: 18)
-            local.fill(Path(roundedRect: barRect, cornerRadius: 9), with: .color(src.pigment.opacity(0.95)))
+    func updatePull(articleID: Int, rawUpwardPt: CGFloat, upwardVelocity: CGFloat) {
+        guard pullingArticleID == articleID else { return }
+        let disp = Double(SLNotePocketGeometry.pullDisplacement(rawUpward: rawUpwardPt))
+        var st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
+        st.pullPt = disp
+        st.pullVel = Double(upwardVelocity)
+        // Promote Z-order only after clearing neighbors (~18pt lift) (Spec 7.4)
+        if disp >= 18.0 {
+            st.zPromoted = true
+        }
+        cardStates[articleID] = st
+    }
 
-            let washRect = CGRect(x: cardRect.minX + 10, y: cardRect.minY + 34, width: cardRect.width - 20, height: cardRect.height * 0.45)
-            local.fill(Path(roundedRect: washRect, cornerRadius: 12), with: .color(src.pigment.opacity(0.45)))
+    /// Returns `true` if release meets threshold (`u >= 68` or `u >= 42 && v >= 650`) and should open `articleID` ONCE.
+    @discardableResult
+    func endPull(
+        articleID: Int,
+        rawUpwardPt: CGFloat,
+        upwardVelocity: CGFloat,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) -> Bool {
+        guard pullingArticleID == articleID else { return false }
+        pullingArticleID = nil
+        let shouldOpen = SLNotePocketGeometry.shouldOpenOnPullRelease(upwardPull: rawUpwardPt, upwardVelocity: upwardVelocity)
+        let st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
+        if reduceMotion {
+            var next = st
+            next.pullPt = 0; next.pullVel = 0
+            if liftedArticleID != articleID { next.zPromoted = false }
+            cardStates[articleID] = next
+        } else {
+            pullSprings[articleID] = (
+                SLArchiveSpring(
+                    omega: SLNotePocketGeometry.reboundOmega,
+                    zeta: SLNotePocketGeometry.reboundZeta,
+                    initialPosition: st.pullPt,
+                    initialVelocity: shouldOpen ? 0.0 : min(420.0, Double(upwardVelocity)),
+                    target: 0.0
+                ),
+                now
+            )
+            startClock()
+        }
+        return shouldOpen
+    }
+
+    func pause() {
+        stopClock()
+        expandSprings.removeAll()
+        liftSprings.removeAll()
+        pullSprings.removeAll()
+        pullingArticleID = nil
+        for id in orderedArticleIDs {
+            var st = cardStates[id] ?? CardAnimState()
+            st.expand = isExpanded ? 1.0 : 0.0
+            st.expandVel = 0
+            st.lift = (liftedArticleID == id) ? 1.0 : 0.0
+            st.liftVel = 0
+            st.pullPt = 0
+            st.pullVel = 0
+            st.zPromoted = (liftedArticleID == id)
+            cardStates[id] = st
         }
     }
 
-    private func drawLipBandMask(in context: inout GraphicsContext, size: CGSize) {
-        let bandDepth = size.height * 0.28
-        let feather = size.height * 0.14
-        let steps = 28
+    /// Deterministic clock advancement driven by `CADisplayLink` and directly testable in `Check.swift`.
+    func advanceClock(to timestamp: CFTimeInterval) {
+        var keepRunning = false
+        var updated = cardStates
 
-        // Build top-to-bottom contoured band that strictly follows lipY(x) across left ear & right notch
-        var solidTop = Path()
-        for i in 0...steps {
-            let x = size.width * CGFloat(i) / CGFloat(steps)
-            let y = SLPocketShape.lipY(at: x, width: size.width, earRaise: earRaise, notchDepth: notchDepth)
-            if i == 0 { solidTop.move(to: CGPoint(x: x, y: max(0, y - 2))) }
-            else { solidTop.addLine(to: CGPoint(x: x, y: max(0, y - 2))) }
+        for (id, entry) in Array(expandSprings) {
+            let elapsed = timestamp - entry.start
+            if elapsed < 0 {
+                keepRunning = true
+                continue
+            }
+            let sample = entry.spring.sample(at: elapsed)
+            var st = updated[id] ?? CardAnimState()
+            st.expand = max(0.0, min(1.12, sample.position))
+            st.expandVel = sample.velocity
+            if abs(sample.position - entry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                st.expand = entry.spring.target
+                st.expandVel = 0
+                expandSprings.removeValue(forKey: id)
+            } else {
+                keepRunning = true
+            }
+            updated[id] = st
         }
-        for i in stride(from: steps, through: 0, by: -1) {
-            let x = size.width * CGFloat(i) / CGFloat(steps)
-            let y = SLPocketShape.lipY(at: x, width: size.width, earRaise: earRaise, notchDepth: notchDepth) + bandDepth
-            solidTop.addLine(to: CGPoint(x: x, y: y))
-        }
-        solidTop.closeSubpath()
-        context.fill(solidTop, with: .color(.white))
 
-        // Feathered transition strip below bandDepth (multi-step opacity decay along lip contour)
-        let strips = 6
-        for s in 0..<strips {
-            let f0 = CGFloat(s) / CGFloat(strips)
-            let f1 = CGFloat(s + 1) / CGFloat(strips)
-            let alpha = Double(1.0 - f1) * 0.85
-            var strip = Path()
-            for i in 0...steps {
-                let x = size.width * CGFloat(i) / CGFloat(steps)
-                let y = SLPocketShape.lipY(at: x, width: size.width, earRaise: earRaise, notchDepth: notchDepth) + bandDepth + feather * f0
-                if i == 0 { strip.move(to: CGPoint(x: x, y: y)) }
-                else { strip.addLine(to: CGPoint(x: x, y: y)) }
+        for (id, entry) in Array(liftSprings) {
+            let elapsed = max(0.0, timestamp - entry.start)
+            let sample = entry.spring.sample(at: elapsed)
+            var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+            st.lift = max(0.0, min(1.07, sample.position))
+            st.liftVel = sample.velocity
+            // Promote Z-order cleanly after clearing neighbors on rise; demote near rest
+            if entry.spring.target > 0.5 && st.lift >= 0.42 {
+                st.zPromoted = true
+            } else if entry.spring.target < 0.5 && st.lift <= 0.12 {
+                st.zPromoted = false
             }
-            for i in stride(from: steps, through: 0, by: -1) {
-                let x = size.width * CGFloat(i) / CGFloat(steps)
-                let y = SLPocketShape.lipY(at: x, width: size.width, earRaise: earRaise, notchDepth: notchDepth) + bandDepth + feather * f1
-                strip.addLine(to: CGPoint(x: x, y: y))
+            if abs(sample.position - entry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                st.lift = entry.spring.target
+                st.liftVel = 0
+                st.zPromoted = (entry.spring.target > 0.5)
+                liftSprings.removeValue(forKey: id)
+            } else {
+                keepRunning = true
             }
-            strip.closeSubpath()
-            context.fill(strip, with: .color(.white.opacity(alpha)))
+            updated[id] = st
         }
+
+        for (id, entry) in Array(pullSprings) {
+            let elapsed = max(0.0, timestamp - entry.start)
+            let sample = entry.spring.sample(at: elapsed)
+            var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+            // Spec 6.1: rebound max overshoot <= 3pt
+            st.pullPt = max(-Double(SLNotePocketGeometry.maxReboundOvershootPt), sample.position)
+            st.pullVel = sample.velocity
+            if abs(sample.position - entry.spring.target) < 0.12 && abs(sample.velocity) < 0.8 {
+                st.pullPt = 0
+                st.pullVel = 0
+                if liftedArticleID != id {
+                    st.zPromoted = false
+                }
+                pullSprings.removeValue(forKey: id)
+            } else {
+                keepRunning = true
+            }
+            updated[id] = st
+        }
+
+        cardStates = updated
+        if !keepRunning && expandSprings.isEmpty && liftSprings.isEmpty && pullSprings.isEmpty {
+            stopClock()
+        }
+    }
+
+    /// Builds exact render card descriptors shared by Metal GPU passes, hit-testing, and SwiftUI fallback.
+    func buildRenderCards(
+        articles: [Article],
+        pocketWidthPt: CGFloat,
+        diagnosticSplitColors: (UIColor, UIColor)? = nil
+    ) -> [SLPocketRenderCardInput] {
+        let visible = Array(articles.prefix(5))
+        let scale = pocketWidthPt / SLNotePocketGeometry.referencePocketWidth
+        let wallH = pocketWidthPt * SLNotePocketGeometry.wallHeightRatio
+        let cardW = SLNotePocketGeometry.cardWidthAt276 * scale
+        let cardH = SLNotePocketGeometry.cardHeightAt276 * scale
+        let lipMidY = pocketWidthPt * SLNotePocketGeometry.earRaiseRatio * 0.5
+
+        return visible.enumerated().map { idx, article in
+            let pose = SLNotePocketGeometry.cardPoseTarget(index: idx, count: visible.count, scale: scale)
+            let st = cardStates[article.id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+            let expT = CGFloat(st.expand)
+            let liftT = CGFloat(st.lift)
+            let pullPt = CGFloat(st.pullPt)
+
+            // Base foot elevation so card top peeks `restExposePt` above front lip at rest, rising smoothly by `fanLiftPt`
+            let restFootAboveBottom = (wallH - lipMidY + pose.restExposePt) - cardH
+            let fanFootAboveBottom = restFootAboveBottom + pose.fanLiftPt * expT
+            let tapLiftAdd = SLNotePocketGeometry.tapLiftPt * scale * liftT
+
+            let rawX = pose.restOffsetXPt + (pose.fanOffsetXPt - pose.restOffsetXPt) * expT
+            let finalX = rawX * (1.0 - (1.0 - SLNotePocketGeometry.tapCenterXRetainRatio) * liftT)
+
+            let rawAngleDeg = pose.restAngleDeg + (pose.fanAngleDeg - pose.restAngleDeg) * Double(expT)
+            let finalAngleDeg = rawAngleDeg * (1.0 - (1.0 - SLNotePocketGeometry.tapAngleRetainRatio) * Double(liftT))
+
+            let finalScale = 1.0 + (SLNotePocketGeometry.tapLiftScale - 1.0) * liftT
+            let bendPt = min(SLNotePocketGeometry.maxPullBendPt * scale, max(0, pullPt / SLNotePocketGeometry.pullLinearThresholdPt) * SLNotePocketGeometry.maxPullBendPt * scale)
+            let zOrder = st.zPromoted ? (20.0 + Double(idx)) : Double(idx)
+
+            return SLPocketRenderCardInput(
+                articleID: article.id,
+                subjectID: article.subject_id,
+                title: article.title,
+                indexBadge: String(format: "%02d", idx + 1),
+                xOffsetPt: finalX,
+                liftAboveBottomPt: fanFootAboveBottom + tapLiftAdd + pullPt,
+                angleRadians: finalAngleDeg * .pi / 180.0,
+                scale: finalScale,
+                widthPt: cardW,
+                heightPt: cardH,
+                topBendPt: bendPt,
+                isLifted: st.lift > 0.5 || pullingArticleID == article.id,
+                zOrder: zOrder,
+                diagnosticSplitColors: diagnosticSplitColors
+            )
+        }
+    }
+
+    private func startClock() {
+        guard displayLinkHandle.link == nil else { return }
+        let proxy = SLPocketDisplayLinkProxy(owner: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(SLPocketDisplayLinkProxy.step(_:)))
+        let maxFPS = Float(max(60, UIScreen.main.maximumFramesPerSecond))
+        if ProcessInfo.processInfo.isLowPowerModeEnabled || maxFPS <= 60 {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        } else {
+            let cap = min(120, maxFPS)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, cap), maximum: cap, preferred: cap)
+        }
+        link.add(to: .main, forMode: .common)
+        displayLinkHandle.link = link
+        isAnimating = true
+    }
+
+    private func stopClock() {
+        displayLinkHandle.invalidate()
+        isAnimating = false
     }
 }
 
-// MARK: - 4. Elastic Bent Paper Shape (Bottom anchored <= 3pt, staggered dual upper corners)
+// MARK: - 5. Subject Note Pocket Shelf & Single-Active-MTKView Card Host (Spec 7.1–7.4)
 
-struct SLBentPaperShape: InsettableShape {
-    var leftCornerLift: CGFloat
-    var rightCornerLift: CGFloat
-    var cornerRadius: CGFloat = 18
-    var insetAmount: CGFloat = 0
-
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(leftCornerLift, rightCornerLift) }
-        set {
-            leftCornerLift = newValue.first
-            rightCornerLift = newValue.second
-        }
-    }
-
-    func inset(by amount: CGFloat) -> SLBentPaperShape {
-        var copy = self
-        copy.insetAmount += amount
-        return copy
-    }
-
-    func path(in rawRect: CGRect) -> Path {
-        let rect = rawRect.insetBy(dx: insetAmount, dy: insetAmount)
-        let r = min(max(0, cornerRadius - insetAmount), rect.width * 0.28, rect.height * 0.28)
-        let maxLift = max(leftCornerLift, rightCornerLift)
-        let leftTopY = rect.minY + (maxLift - leftCornerLift)
-        let rightTopY = rect.minY + (maxLift - rightCornerLift)
-        let bendBow = (leftCornerLift - rightCornerLift) * 0.14
-        let midTopY = (leftTopY + rightTopY) * 0.5 - abs(leftCornerLift - rightCornerLift) * 0.18
-
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: leftTopY + r))
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX + r, y: leftTopY),
-            control: CGPoint(x: rect.minX, y: leftTopY)
-        )
-        // Elastic curved top edge between staggered left & right corners
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX - r, y: rightTopY),
-            control: CGPoint(x: rect.midX + bendBow, y: midTopY)
-        )
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX, y: rightTopY + r),
-            control: CGPoint(x: rect.maxX, y: rightTopY)
-        )
-        // Slight inward elastic flex along side edges, bottom stays anchored inside pocket
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX, y: rect.maxY - r),
-            control: CGPoint(x: rect.maxX - bendBow * 0.18, y: rect.midY)
-        )
-        path.addQuadCurve(
-            to: CGPoint(x: rect.maxX - r, y: rect.maxY),
-            control: CGPoint(x: rect.maxX, y: rect.maxY)
-        )
-        path.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX, y: rect.maxY - r),
-            control: CGPoint(x: rect.minX, y: rect.maxY)
-        )
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX, y: leftTopY + r),
-            control: CGPoint(x: rect.minX - bendBow * 0.18, y: rect.midY)
-        )
-        path.closeSubpath()
-        return path
-    }
-}
-
-// MARK: - 5. Interactive Archive Pocket Stack Component
-
-struct SLArchivePocketView: View {
-    static let bodyHeight: CGFloat = 124
-    static let collapsedSlotHeight: CGFloat = 166
-    static let expandedExtraHeight: CGFloat = 108 // within 96–124pt spec
-    static let pullOutThreshold: CGFloat = 36
-
-    let pocketID: SLStudyPocketID
-    let indexLabel: String
+struct SLNotePocketGroup: Identifiable, Equatable {
+    let subjectID: Int
     let title: String
-    let subtitle: String
-    let material: SLStudyPocketMaterial
-    let cards: [SLStudyPocketCardSpec]
-    let isExpanded: Bool
-    let lowPower: Bool
-    let onToggle: () -> Void
-    let onOpenRoute: (String) -> Void
+    let tone: SLNotePocketTone
+    let totalCount: Int
+    let previewArticles: [Article]
+
+    var id: Int { subjectID }
+
+    static func == (lhs: SLNotePocketGroup, rhs: SLNotePocketGroup) -> Bool {
+        lhs.subjectID == rhs.subjectID &&
+            lhs.title == rhs.title &&
+            lhs.tone == rhs.tone &&
+            lhs.totalCount == rhs.totalCount &&
+            lhs.previewArticles.map(\.id) == rhs.previewArticles.map(\.id) &&
+            lhs.previewArticles.map(\.title) == rhs.previewArticles.map(\.title)
+    }
+}
+
+struct SLNotePocketShelfView: View {
+    let groups: [SLNotePocketGroup]
+    @Binding var expandedSubjectID: Int?
+    let onOpenArticle: (Article) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(groups) { group in
+                SLNotePocketUnitView(
+                    group: group,
+                    isExpanded: expandedSubjectID == group.subjectID,
+                    lowPower: lowPower,
+                    onToggleExpand: {
+                        withAnimation(reduceMotion ? .easeInOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.88)) {
+                            if expandedSubjectID == group.subjectID {
+                                expandedSubjectID = nil
+                            } else {
+                                expandedSubjectID = group.subjectID
+                            }
+                        }
+                    },
+                    onOpenArticle: onOpenArticle
+                )
+            }
+        }
+        .padding(.vertical, 6)
+        .background {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(
+                    scheme == .dark
+                        ? Color(red: 18.0 / 255.0, green: 17.0 / 255.0, blue: 22.0 / 255.0) // #121116
+                        : Color(red: 247.0 / 255.0, green: 244.0 / 255.0, blue: 240.0 / 255.0) // #F7F4F0
+                )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("note-pocket-shelf")
+    }
+}
+
+private struct SLNotePocketUnitView: View {
+    let group: SLNotePocketGroup
+    let isExpanded: Bool
+    let lowPower: Bool
+    let onToggleExpand: () -> Void
+    let onOpenArticle: (Article) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
 
-    @State private var cardLeftProgress: [CGFloat] = [0, 0, 0]
-    @State private var cardRightProgress: [CGFloat] = [0, 0, 0]
-    @State private var staggerTasks: [Task<Void, Never>] = []
-    @State private var dragCardRoute: String?
-    @State private var dragPullUp: CGFloat = 0
+    @StateObject private var controller = SLNotePocketController()
+    @State private var measuredWidth: CGFloat = SLNotePocketGeometry.referenceCanvasWidth
+    @State private var liveMetalMounted = false
 
-    private var springMotion: Animation? {
-        reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.80)
-    }
-
-    private func targetPose(for idx: Int, total: Int) -> (angle: Double, xOffset: CGFloat, lift: CGFloat, cornerDiff: CGFloat, cardDelayMs: UInt64, cornerDelayMs: UInt64) {
-        if total >= 3 {
-            switch idx {
-            case 0: return (-11, -58, 76, 9, 0, 40)
-            case 1: return (0, 0, 98, 6, 35, 30)
-            default: return (11, 58, 82, 9, 70, 40)
-            }
-        } else if total == 2 {
-            switch idx {
-            case 0: return (-8, -42, 82, 7, 0, 35)
-            default: return (8, 42, 86, 7, 40, 35)
-            }
-        } else {
-            return (0, 0, 88, 6, 0, 30)
-        }
-    }
-
-    private var colorSources: [SLStudyPocketColorSource] {
-        let paperBg = scheme == .dark ? Color(red: 46/255, green: 45/255, blue: 43/255) : Color.white
-        return cards.enumerated().map { idx, card in
-            let pose = targetPose(for: idx, total: cards.count)
-            let p = idx < cardLeftProgress.count ? max(cardLeftProgress[idx], cardRightProgress[idx]) : (isExpanded ? 1 : 0)
-            let extraPull = (dragCardRoute == card.route) ? dragPullUp : 0
-            return SLStudyPocketColorSource(
-                xOffset: pose.xOffset * p,
-                yLift: 24 + pose.lift * p + extraPull,
-                angleDegrees: pose.angle * Double(p),
-                width: cards.count >= 3 ? 116 : 138,
-                height: 112,
-                pigment: card.pigment,
-                paperColor: paperBg
-            )
-        }
+    private var usesMetalPocket: Bool {
+        SLArchiveMetalContext.shared.isPocketAvailable && !reduceTransparency
     }
 
     var body: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                accessibilityVerticalLayout
+                accessibilityPocketBody
             } else {
-                standardPocketLayout
+                interactivePocketBody
             }
         }
         .onAppear {
-            syncProgressArrays(immediate: true)
+            controller.syncArticles(group.previewArticles)
+            if isExpanded {
+                liveMetalMounted = true
+                controller.setExpanded(true, reduceMotion: true)
+            }
         }
-        .onChange(of: isExpanded) { _, _ in
-            syncProgressArrays(immediate: reduceMotion)
+        .onChange(of: group.previewArticles.map(\.id)) { _, _ in
+            controller.syncArticles(group.previewArticles)
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if expanded {
+                liveMetalMounted = true
+            }
+            controller.setExpanded(expanded, reduceMotion: reduceMotion)
+            if !expanded && reduceMotion {
+                liveMetalMounted = false
+            }
+        }
+        .onChange(of: controller.isAnimating) { _, animating in
+            if !animating && !isExpanded {
+                liveMetalMounted = false
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                controller.pause()
+            }
         }
         .onDisappear {
-            cancelStaggerTasks()
+            controller.pause()
+            if !isExpanded {
+                liveMetalMounted = false
+            }
         }
     }
 
-    private var standardPocketLayout: some View {
-        let totalHeight = Self.collapsedSlotHeight + (isExpanded ? Self.expandedExtraHeight : 0)
+    private var interactivePocketBody: some View {
+        let canvasW = max(240.0, measuredWidth)
+        let scale = min(1.0, canvasW / SLNotePocketGeometry.referenceCanvasWidth)
+        let pocketW = SLNotePocketGeometry.referencePocketWidth * scale
+        let wallH = pocketW * SLNotePocketGeometry.wallHeightRatio
+        let targetH = (isExpanded ? SLNotePocketGeometry.referenceExpandedHeight : SLNotePocketGeometry.referenceCollapsedHeight) * scale
+        let bottomPad: CGFloat = 10.0 * scale
+        let pocketBottomCenter = CGPoint(x: canvasW * 0.5, y: targetH - bottomPad)
+        let pocketOriginLT = CGPoint(x: pocketBottomCenter.x - pocketW * 0.5, y: pocketBottomCenter.y - wallH)
+        let renderCards = controller.buildRenderCards(articles: group.previewArticles, pocketWidthPt: pocketW)
+        let activePullLift: CGFloat = {
+            if let pid = controller.pullingArticleID, let st = controller.cardStates[pid] {
+                return CGFloat(max(0, st.pullPt))
+            }
+            return 0
+        }()
+        let renderFrame = SLPocketRenderFrame(
+            canvasSizePt: CGSize(width: canvasW, height: targetH),
+            pocketWidthPt: pocketW,
+            pocketBottomCenterPt: pocketBottomCenter,
+            tone: group.tone,
+            cards: renderCards,
+            activePullLiftPt: activePullLift,
+            scale: displayScale,
+            lowPower: lowPower
+        )
+        let liftedArticle = group.previewArticles.first { $0.id == controller.liftedArticleID }
 
         return ZStack(alignment: .bottom) {
-            // Layer A: Fan-out elastic paper cards emerging from behind the frosted pocket wall
-            ZStack(alignment: .bottom) {
-                ForEach(Array(cards.enumerated()), id: \.element.id) { idx, card in
-                    paperCardView(card: card, index: idx)
-                        .zIndex(dragCardRoute == card.route ? 10 : Double(idx == 1 ? 3 : idx))
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-
-            // Layer B: Dual-radius frosted Canvas pocket shell (fixed 124pt height)
-            ZStack(alignment: .topLeading) {
-                SLFrostedPocketCanvas(
-                    material: material,
-                    colorSources: colorSources,
-                    earRaise: SLPocketShape.earRaise,
-                    notchDepth: SLPocketShape.notchExtraDepth,
-                    bottomCornerRadius: SLPocketShape.bottomCornerRadius,
-                    lowPower: lowPower
-                )
-
-                // Ear index badge & title copy inside pocket front
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(indexLabel)
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(material.primaryInk(scheme: scheme).opacity(0.82))
-                        .padding(.leading, 18)
-                        .padding(.top, 5)
-
-                    Spacer(minLength: 6)
-
-                    HStack(alignment: .bottom, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(title)
-                                .font(.headline.weight(.semibold))
-                                .foregroundStyle(material.primaryInk(scheme: scheme))
-                            Text(isExpanded ? "向上抽卡或轻点进入" : subtitle)
-                                .font(.caption)
-                                .foregroundStyle(material.secondaryInk(scheme: scheme))
-                                .lineLimit(1)
+            if usesMetalPocket {
+                if liveMetalMounted || isExpanded {
+                    // Single active pocket mounts the live explicit-draw MTKView (zero continuous views on collapsed pockets!)
+                    SLPocketMetalView(
+                        frame: renderFrame,
+                        isExpanded: isExpanded,
+                        isRenderingActive: scenePhase == .active,
+                        hitTestExposedCard: { pt in
+                            SLNotePocketGeometry.hitTestExposedCard(
+                                point: pt,
+                                cards: renderCards,
+                                pocketOriginLT: pocketOriginLT,
+                                pocketWidth: pocketW,
+                                pocketBottomCenter: pocketBottomCenter
+                            )
+                        },
+                        onTap: { pt in
+                            handleCanvasTap(
+                                at: pt,
+                                renderCards: renderCards,
+                                pocketOriginLT: pocketOriginLT,
+                                pocketWidth: pocketW,
+                                pocketBottomCenter: pocketBottomCenter
+                            )
+                        },
+                        onPullBegan: { articleID in
+                            controller.beginPull(articleID: articleID)
+                        },
+                        onPullChanged: { articleID, rawUp, vel in
+                            controller.updatePull(articleID: articleID, rawUpwardPt: rawUp, upwardVelocity: vel)
+                        },
+                        onPullEnded: { articleID, rawUp, vel in
+                            if controller.endPull(articleID: articleID, rawUpwardPt: rawUp, upwardVelocity: vel, reduceMotion: reduceMotion),
+                               let art = group.previewArticles.first(where: { $0.id == articleID }) {
+                                SLStudyHaptics.triggerShortPress()
+                                onOpenArticle(art)
+                            }
                         }
-                        Spacer(minLength: 8)
-                        quickActionButton
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 16)
+                    )
+                } else {
+                    // Collapsed static snapshot rendered once from the exact same Metal shader (0 live MTKViews!)
+                    collapsedStaticPocketView(frame: renderFrame, pocketOriginLT: pocketOriginLT, pocketWidth: pocketW, wallHeight: wallH)
                 }
+            } else {
+                // Safe non-Metal / Reduce Transparency SwiftUI fallback
+                fallbackPocketCanvas(
+                    canvasSize: CGSize(width: canvasW, height: targetH),
+                    pocketWidth: pocketW,
+                    wallHeight: wallH,
+                    pocketBottomCenter: pocketBottomCenter,
+                    pocketOriginLT: pocketOriginLT,
+                    renderCards: renderCards
+                )
             }
-            .frame(height: Self.bodyHeight)
-            .contentShape(SLPocketShape())
-            .onTapGesture {
-                onToggle()
+
+            // Pocket label & full note count rendered crisp above frosted wall (never enters blur input, Spec 7.2)
+            pocketFrontLabelOverlay(pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad)
+                .allowsHitTesting(false)
+
+            // Explicit "打开" action pill when a single card is tapped & lifted (Spec 7.4)
+            if isExpanded, let liftedArticle {
+                Button {
+                    SLStudyHaptics.triggerShortPress()
+                    onOpenArticle(liftedArticle)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(liftedArticle.title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Text("打开")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.22), in: Capsule(style: .continuous))
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 8)
+                    .frame(minHeight: 36)
+                    .background(Color.black.opacity(0.78), in: Capsule(style: .continuous))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, wallH + bottomPad + 6)
+                .accessibilityIdentifier("pocket-open-card")
+                .accessibilityLabel("打开笔记：\(liftedArticle.title)")
+                .transition(.opacity)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(pocketID.accessibilityID)
-            .accessibilityLabel("\(indexLabel) \(title)，\(isExpanded ? "已展开" : "已收起")")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityHint(isExpanded ? "轻点收起档案袋" : "轻点展开档案袋查看功能卡片")
+
+            // Accessible card mirrors aligned to each card's exposed upper center above the lip (VoiceOver & UI tests)
+            if isExpanded {
+                ZStack {
+                    ForEach(renderCards, id: \.articleID) { card in
+                        let tapPt = SLNotePocketGeometry.exposedTapPoint(for: card, pocketBottomCenter: pocketBottomCenter)
+                        Button {
+                            SLStudyHaptics.triggerShortPress()
+                            if controller.tapCard(articleID: card.articleID, reduceMotion: reduceMotion),
+                               let art = group.previewArticles.first(where: { $0.id == card.articleID }) {
+                                onOpenArticle(art)
+                            }
+                        } label: {
+                            Color.clear.frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .position(x: min(max(22, tapPt.x), canvasW - 22), y: min(max(22, tapPt.y), targetH - 22))
+                        .accessibilityLabel("\(group.title)笔记：\(card.title)")
+                        .accessibilityIdentifier("pocket-note-\(card.articleID)")
+                    }
+                }
+                .frame(width: canvasW, height: targetH)
+                .opacity(0.01)
+                .allowsHitTesting(false)
+            }
         }
-        .frame(height: totalHeight, alignment: .bottom)
-        .animation(springMotion, value: isExpanded)
+        .frame(maxWidth: .infinity)
+        .frame(height: targetH)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            if w > 120 { measuredWidth = w }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("note-pocket-\(group.subjectID)")
+        .accessibilityLabel("\(group.title)磨砂笔记袋，共 \(group.totalCount) 篇笔记，\(isExpanded ? "已展开" : "已收起")")
     }
 
-    private func paperCardView(card: SLStudyPocketCardSpec, index idx: Int) -> some View {
-        let pose = targetPose(for: idx, total: cards.count)
-        let leftP = idx < cardLeftProgress.count ? cardLeftProgress[idx] : 0
-        let rightP = idx < cardRightProgress.count ? cardRightProgress[idx] : 0
-        let avgP = (leftP + rightP) * 0.5
-        let isDragging = dragCardRoute == card.route
-        let pullOffset = isDragging ? dragPullUp : 0
-
-        let cardWidth: CGFloat = cards.count >= 3 ? 116 : 148
-        let baseCardHeight: CGFloat = 104
-        // Bottom edge stays anchored inside the pocket (drift <= 3pt); upper edge lifts elastically
-        let bottomAnchorDrift: CGFloat = min(3.0, avgP * 2.5)
-        let restPeek: CGFloat = CGFloat(idx) * 3.5 + 22
-        let extraTopLift = pose.lift * avgP + pullOffset
-        let dynamicHeight = baseCardHeight + restPeek + extraTopLift
-
-        // Staggered dual-corner height difference peaks during transition and settles smoothly
-        let cornerWave = reduceMotion || lowPower ? 0 : abs(leftP - rightP) * pose.cornerDiff * 1.8
-        let leftLift = leftP >= rightP ? cornerWave : 0
-        let rightLift = rightP > leftP ? cornerWave : 0
-
-        let cardShape = SLBentPaperShape(leftCornerLift: leftLift, rightCornerLift: rightLift, cornerRadius: 18)
-        let paperSurface = scheme == .dark
-            ? Color(red: 36/255, green: 35/255, blue: 34/255)
-            : Color(red: 252/255, green: 251/255, blue: 248/255)
-
-        return Button {
-            if isExpanded {
-                onOpenRoute(card.route)
+    @ViewBuilder
+    private func collapsedStaticPocketView(
+        frame: SLPocketRenderFrame,
+        pocketOriginLT: CGPoint,
+        pocketWidth: CGFloat,
+        wallHeight: CGFloat
+    ) -> some View {
+        let key = "s\(group.subjectID)|\(group.tone.rawValue)|\(group.previewArticles.map { "\($0.id):\($0.title.hashValue)" }.joined(separator: ","))|\(Int(frame.canvasSizePt.width))x\(Int(frame.canvasSizePt.height))@\(Int(frame.scale))"
+        Group {
+            if let snapshot = SLPocketStaticSnapshotCache.shared.snapshot(for: frame, key: key) {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .frame(width: frame.canvasSizePt.width, height: frame.canvasSizePt.height)
             } else {
-                onToggle()
+                fallbackPocketCanvas(
+                    canvasSize: frame.canvasSizePt,
+                    pocketWidth: pocketWidth,
+                    wallHeight: wallHeight,
+                    pocketBottomCenter: frame.pocketBottomCenterPt,
+                    pocketOriginLT: pocketOriginLT,
+                    renderCards: frame.cards
+                )
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(card.pigment)
-                        .frame(width: 18, height: 4)
-                    Spacer(minLength: 0)
-                    SLSubjectGlyph(subjectCode: card.subjectCode, size: 18, tint: card.pigment)
-                }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            SLStudyHaptics.triggerShortPress()
+            onToggleExpand()
+        }
+    }
 
-                Text(card.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+    private func pocketFrontLabelOverlay(pocketWidth: CGFloat, wallHeight: CGFloat, bottomPad: CGFloat) -> some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(group.title)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(group.tone.primaryInk)
                     .lineLimit(1)
-
-                Text(card.detail)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                Text("\(group.totalCount) 篇笔记")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(group.tone.secondaryInk)
                     .lineLimit(1)
-
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 11)
-            .padding(.top, 12 + max(leftLift, rightLift) * 0.4)
-            .padding(.bottom, 10)
-            .frame(width: cardWidth, height: dynamicHeight, alignment: .topLeading)
-            .background {
-                cardShape
-                    .fill(paperSurface)
-                    .overlay(cardShape.strokeBorder(card.pigment.opacity(scheme == .dark ? 0.34 : 0.24), lineWidth: 0.9))
-                    .shadow(
-                        color: lowPower ? .clear : Color.black.opacity(scheme == .dark ? 0.26 : 0.08),
-                        radius: 8,
-                        y: 3
+            Spacer(minLength: 6)
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(group.tone.secondaryInk)
+                .padding(.bottom, 3)
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 14)
+        .frame(width: pocketWidth, height: wallHeight, alignment: .bottom)
+        .padding(.bottom, bottomPad)
+    }
+
+    private func handleCanvasTap(
+        at point: CGPoint,
+        renderCards: [SLPocketRenderCardInput],
+        pocketOriginLT: CGPoint,
+        pocketWidth: CGFloat,
+        pocketBottomCenter: CGPoint
+    ) {
+        if !isExpanded {
+            SLStudyHaptics.triggerShortPress()
+            onToggleExpand()
+            return
+        }
+        if let hitArticleID = SLNotePocketGeometry.hitTestExposedCard(
+            point: point,
+            cards: renderCards,
+            pocketOriginLT: pocketOriginLT,
+            pocketWidth: pocketWidth,
+            pocketBottomCenter: pocketBottomCenter
+        ) {
+            SLStudyHaptics.triggerShortPress()
+            let shouldOpen = controller.tapCard(articleID: hitArticleID, reduceMotion: reduceMotion)
+            if shouldOpen, let art = group.previewArticles.first(where: { $0.id == hitArticleID }) {
+                onOpenArticle(art)
+            }
+            return
+        }
+        // Blank / pocket body tap: drop lifted card first, then collapse pocket (Spec 7.4)
+        if controller.liftedArticleID != nil {
+            controller.dropLiftedCard(reduceMotion: reduceMotion)
+        } else {
+            SLStudyHaptics.triggerShortPress()
+            onToggleExpand()
+        }
+    }
+
+    @ViewBuilder
+    private func fallbackPocketCanvas(
+        canvasSize: CGSize,
+        pocketWidth: CGFloat,
+        wallHeight: CGFloat,
+        pocketBottomCenter: CGPoint,
+        pocketOriginLT: CGPoint,
+        renderCards: [SLPocketRenderCardInput]
+    ) -> some View {
+        let hairline = 1.0 / max(1.0, displayScale)
+        let sorted = renderCards.sorted { $0.zOrder < $1.zOrder }
+        ZStack {
+            // Back wall
+            RoundedRectangle(cornerRadius: pocketWidth * SLNotePocketGeometry.bottomCornerRatio, style: .continuous)
+                .fill(group.tone.color.opacity(group.tone.isDark ? 0.84 : 0.92))
+                .frame(width: pocketWidth, height: wallHeight + pocketWidth * SLNotePocketGeometry.backWallExtraRatio)
+                .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - (wallHeight + pocketWidth * SLNotePocketGeometry.backWallExtraRatio) * 0.5)
+
+            // Real rendered cover images positioned identically to Metal
+            ForEach(sorted, id: \.articleID) { card in
+                let cover = SLNoteCoverRenderer.renderUIImage(
+                    articleID: card.articleID,
+                    subjectID: card.subjectID,
+                    title: card.title,
+                    indexBadge: card.indexBadge,
+                    sizePt: CGSize(width: card.widthPt, height: card.heightPt),
+                    scale: displayScale
+                )
+                Image(uiImage: cover)
+                    .resizable()
+                    .frame(width: card.widthPt, height: card.heightPt)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .scaleEffect(card.scale, anchor: .bottom)
+                    .rotationEffect(.radians(card.angleRadians), anchor: .bottom)
+                    .position(
+                        x: pocketBottomCenter.x + card.xOffsetPt,
+                        y: pocketBottomCenter.y - card.liftAboveBottomPt - card.heightPt * 0.5
                     )
             }
-            .contentShape(cardShape)
+
+            // Opaque / high-contrast front pocket shell (Reduce Transparency & non-Metal safe fallback)
+            SLPocketShape()
+                .fill(group.tone.color.opacity(reduceTransparency ? 0.98 : 0.88))
+                .overlay {
+                    SLPocketShape().strokeBorder(
+                        group.tone.isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.80),
+                        lineWidth: max(0.75, hairline)
+                    )
+                }
+                .frame(width: pocketWidth, height: wallHeight)
+                .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - wallHeight * 0.5)
         }
-        .buttonStyle(.plain)
-        .rotationEffect(.degrees(pose.angle * Double(avgP)), anchor: .bottom)
-        .offset(x: pose.xOffset * avgP, y: -bottomAnchorDrift)
-        .gesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { value in
-                    guard isExpanded else { return }
-                    let upward = max(0, -value.translation.height)
-                    guard upward > abs(value.translation.width) * 0.8 else { return }
-                    dragCardRoute = card.route
-                    dragPullUp = min(68, upward)
-                }
-                .onEnded { value in
-                    let triggered = dragCardRoute == card.route && (-value.translation.height) > Self.pullOutThreshold
-                    withAnimation(springMotion) {
-                        dragCardRoute = nil
-                        dragPullUp = 0
-                    }
-                    if triggered {
-                        onOpenRoute(card.route)
-                    }
-                }
-        )
-        .accessibilityIdentifier("pocket-card-" + card.route)
-        .accessibilityLabel("\(card.title)，\(card.detail)")
-        .accessibilityHint("轻点或向上抽卡进入\(card.title)")
+        .frame(width: canvasSize.width, height: canvasSize.height)
+        .contentShape(Rectangle())
+        .onTapGesture { location in
+            handleCanvasTap(
+                at: location,
+                renderCards: renderCards,
+                pocketOriginLT: pocketOriginLT,
+                pocketWidth: pocketWidth,
+                pocketBottomCenter: pocketBottomCenter
+            )
+        }
     }
 
-    private var quickActionButton: some View {
-        Button {
-            onOpenRoute(pocketID.quickRoute)
-        } label: {
-            Image(systemName: pocketID.quickSymbol)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(material.primaryInk(scheme: scheme))
-                .frame(width: 44, height: 44)
-                .background {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(material.isDarkSurface ? Color.white.opacity(0.12) : (scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(material.lipHighlightColor(scheme: scheme).opacity(0.65), lineWidth: 0.75)
-                        }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(SLObsidianPressStyle())
-        .accessibilityIdentifier(pocketID.quickAccessibilityID)
-        .accessibilityLabel(pocketID.quickLabel)
-    }
-
-    /// Accessibility Extra-Large Dynamic Type layout: expands vertically with zero card overlap.
-    private var accessibilityVerticalLayout: some View {
-        SLStudyCard(cornerRadius: 24, padding: 16) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    Button(action: onToggle) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(indexLabel) · \(title)")
+    /// Accessibility Dynamic Type vertical list preserving full note access with zero card overlap (Spec 7.4 & 8.4).
+    private var accessibilityPocketBody: some View {
+        SLStudyCard(cornerRadius: 22, padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                Button(action: onToggleExpand) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(group.title)
                                 .font(.headline)
                                 .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                            Text(subtitle)
+                            Text("\(group.totalCount) 篇笔记")
                                 .font(.subheadline)
                                 .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Spacer()
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier(pocketID.accessibilityID)
-
-                    quickActionButton
+                    .frame(minHeight: 44)
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("note-pocket-\(group.subjectID)")
 
                 if isExpanded {
                     SLStudyDivider()
-                    VStack(spacing: 10) {
-                        ForEach(cards) { card in
-                            Button {
-                                onOpenRoute(card.route)
-                            } label: {
-                                SLStudyInset(cornerRadius: 16, padding: 12) {
-                                    HStack(spacing: 10) {
-                                        RoundedRectangle(cornerRadius: 2)
-                                            .fill(card.pigment)
-                                            .frame(width: 4, height: 28)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(card.title)
-                                                .font(.headline)
-                                                .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                                            Text(card.detail)
-                                                .font(.subheadline)
-                                                .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                                    }
-                                }
+                    ForEach(group.previewArticles) { art in
+                        Button {
+                            onOpenArticle(art)
+                        } label: {
+                            HStack {
+                                Text(art.title)
+                                    .font(.body)
+                                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("pocket-card-" + card.route)
+                            .frame(minHeight: 44)
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("pocket-note-\(art.id)")
                     }
                 }
             }
-        }
-    }
-
-    private func cancelStaggerTasks() {
-        for task in staggerTasks { task.cancel() }
-        staggerTasks.removeAll()
-    }
-
-    private func syncProgressArrays(immediate: Bool) {
-        cancelStaggerTasks()
-        let count = max(cards.count, 3)
-        if cardLeftProgress.count != count { cardLeftProgress = Array(repeating: isExpanded ? 1 : 0, count: count) }
-        if cardRightProgress.count != count { cardRightProgress = Array(repeating: isExpanded ? 1 : 0, count: count) }
-
-        let target: CGFloat = isExpanded ? 1 : 0
-        if immediate || reduceMotion {
-            cardLeftProgress = Array(repeating: target, count: count)
-            cardRightProgress = Array(repeating: target, count: count)
-            return
-        }
-
-        for idx in 0..<cards.count {
-            let pose = targetPose(for: idx, total: cards.count)
-            let baseDelay = isExpanded ? pose.cardDelayMs : 0
-            let cornerDelay = isExpanded ? pose.cornerDelayMs : 20
-
-            let leftTask = Task { @MainActor in
-                if baseDelay > 0 {
-                    try? await Task.sleep(for: .milliseconds(baseDelay))
-                }
-                guard !Task.isCancelled else { return }
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.80)) {
-                    if idx < cardLeftProgress.count { cardLeftProgress[idx] = target }
-                }
-            }
-            let rightTask = Task { @MainActor in
-                let totalDelay = baseDelay + cornerDelay
-                if totalDelay > 0 {
-                    try? await Task.sleep(for: .milliseconds(totalDelay))
-                }
-                guard !Task.isCancelled else { return }
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.80)) {
-                    if idx < cardRightProgress.count { cardRightProgress[idx] = target }
-                }
-            }
-            staggerTasks.append(contentsOf: [leftTask, rightTask])
         }
     }
 }

@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum SLStudyHallHostMode: Equatable {
+    case standalone
+    case transient
+    case permanent(mainActionRoute: String?)
+}
+
 struct SLStudyHall: View {
     struct RouteEntry: Identifiable {
         let route: String
@@ -22,9 +28,16 @@ struct SLStudyHall: View {
     let onNavigate: (String) -> Void
     var externalFocusedIndex: Binding<Int>? = nil
     var externalSubjectFilter: Binding<Int>? = nil
-    var embeddedInHome: Bool = false
+    var externalIsInspecting: Binding<Bool>? = nil
+    var hostMode: SLStudyHallHostMode = .standalone
+    var scrollLocked: Bool = false
+    var scrollToTopTrigger: Int = 0
+    var isRenderingActive: Bool = true
+    var morphOverlayMode: Bool = false
+    var morphDetailOpacity: Double = 1.0
+    var morphDetailOffsetY: CGFloat = 0.0
+    var onStageFrameChange: ((CGRect) -> Void)? = nil
     var zoomNamespace: Namespace.ID? = nil
-    var onFirstFrameReady: (() -> Void)? = nil
 
     @EnvironmentObject private var study: Learning
     @Environment(\.colorScheme) private var scheme
@@ -32,12 +45,50 @@ struct SLStudyHall: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
 
-    @State private var localFocusedIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
+    @State private var localFocusedIndex: Int
     @State private var localSubjectFilter: Int = 0
-    @State private var isInspecting: Bool = false
+    @State private var localIsInspecting: Bool = false
+    @StateObject private var focusController: SLArchiveFocusController
     @State private var cachedSnapshot: SLStudyHallSnapshot?
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var activeDayStamp: TimeInterval = Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate
+    @State private var stageScrolledOffscreen = false
+    @State private var inspectScrollStartK: Double? = nil
+
+    init(
+        onNavigate: @escaping (String) -> Void,
+        externalFocusedIndex: Binding<Int>? = nil,
+        externalSubjectFilter: Binding<Int>? = nil,
+        externalIsInspecting: Binding<Bool>? = nil,
+        hostMode: SLStudyHallHostMode = .standalone,
+        scrollLocked: Bool = false,
+        scrollToTopTrigger: Int = 0,
+        isRenderingActive: Bool = true,
+        morphOverlayMode: Bool = false,
+        morphDetailOpacity: Double = 1.0,
+        morphDetailOffsetY: CGFloat = 0.0,
+        onStageFrameChange: ((CGRect) -> Void)? = nil,
+        zoomNamespace: Namespace.ID? = nil
+    ) {
+        self.onNavigate = onNavigate
+        self.externalFocusedIndex = externalFocusedIndex
+        self.externalSubjectFilter = externalSubjectFilter
+        self.externalIsInspecting = externalIsInspecting
+        self.hostMode = hostMode
+        self.scrollLocked = scrollLocked
+        self.scrollToTopTrigger = scrollToTopTrigger
+        self.isRenderingActive = isRenderingActive
+        self.morphOverlayMode = morphOverlayMode
+        self.morphDetailOpacity = morphDetailOpacity
+        self.morphDetailOffsetY = morphDetailOffsetY
+        self.onStageFrameChange = onStageFrameChange
+        self.zoomNamespace = zoomNamespace
+        let seedIndex = externalFocusedIndex?.wrappedValue ?? SLStudyHallSnapshot.defaultFocusIndex
+        _localFocusedIndex = State(initialValue: seedIndex)
+        _focusController = StateObject(wrappedValue: SLArchiveFocusController(initialIndex: seedIndex))
+    }
 
     private var focusedIndexBinding: Binding<Int> {
         externalFocusedIndex ?? $localFocusedIndex
@@ -47,19 +98,33 @@ struct SLStudyHall: View {
         externalSubjectFilter ?? $localSubjectFilter
     }
 
-    private var currentFocusedIndex: Int {
-        focusedIndexBinding.wrappedValue
+    private var isInspectingBinding: Binding<Bool> {
+        externalIsInspecting ?? $localIsInspecting
     }
 
     private var currentSubjectFilter: Int {
         subjectFilterBinding.wrappedValue
     }
 
-    /// Lightweight scalar fingerprint so `cachedSnapshot` refreshes only on actual study data or subject-filter mutation.
+    private var isPermanentMode: Bool {
+        if case .permanent = hostMode { return true }
+        return false
+    }
+
+    private var permanentMainActionRoute: String? {
+        if case .permanent(let route) = hostMode { return route }
+        return nil
+    }
+
+    /// Content-aware fingerprint so same-count note edits, practice/exam updates, subject filter changes, and day changes all refresh `cachedSnapshot`.
     private var progressDigest: String {
         let p = study.progress
         let examTag = p.exam.map { "\($0.id.uuidString)-\($0.index)-\($0.answers.count)-\($0.submitted != nil)" } ?? "none"
-        return "\(currentSubjectFilter)|\(p.practice.count)|\(p.ratings.count)|\(p.cards.count)|\(p.notes.count)|\(p.additional.count)|\(p.bookmarked.count)|\(p.exams.count)|\(p.goal)|\(examTag)"
+        let latestPractice = p.practice.first.map { "\($0.question):\($0.status):\($0.date.timeIntervalSinceReferenceDate)" } ?? "none"
+        let latestExam = p.exams.first.map { "\($0.id.uuidString):\($0.score):\($0.results.count)" } ?? "none"
+        let notesSig = p.notes.map { "\($0.id):\($0.subject_id):\($0.title.count):\($0.raw_text_md.count):\($0.title.hashValue)" }.joined(separator: ",")
+        let cardsSig = p.cards.map { "\($0.id):\($0.subject_id):\($0.front_md.count)" }.joined(separator: ",")
+        return "\(currentSubjectFilter)|\(Int(activeDayStamp))|\(p.practice.count)|\(latestPractice)|\(p.ratings.count)|\(p.cards.count)|\(cardsSig)|\(p.notes.count)|\(notesSig)|\(p.additional.count)|\(p.bookmarked.count)|\(p.exams.count)|\(latestExam)|\(p.goal)|\(examTag)"
     }
 
     private var activeSnapshot: SLStudyHallSnapshot {
@@ -69,72 +134,223 @@ struct SLStudyHall: View {
         return SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
     }
 
+    /// First-screen stage height budgeted from actual container height `U` (Spec 3.3):
+    /// guarantees the summary detail CTA sits >= 12pt above the bottom `safeAreaInset` bar without clipping.
+    private func fittedStageHeight(forAvailableHeight availableHeight: CGFloat, hasUnfinishedExam: Bool) -> CGFloat {
+        let preferred: CGFloat = isPermanentMode ? 252.0 : 286.0
+        guard availableHeight > 320 else { return 208.0 }
+        let headerBudget: CGFloat = hasUnfinishedExam ? 104.0 : 62.0
+        let controlAndSpacing: CGFloat = 52.0
+        let detailAndSpacing: CGFloat = 196.0
+        let bottomBreathing: CGFloat = 16.0
+        let residual = availableHeight - headerBudget - controlAndSpacing - detailAndSpacing - bottomBreathing
+        return min(preferred, max(208.0, residual))
+    }
+
+    private func handleVerticalScrollOffset(_ offsetY: CGFloat, availableHeight: CGFloat, stageHeight: CGFloat) {
+        // Spec 8.2: stop Metal rendering immediately once stage leaves the visible viewport
+        let offscreen = offsetY >= (stageHeight + 90.0)
+        if offscreen != stageScrolledOffscreen {
+            stageScrolledOffscreen = offscreen
+        }
+
+        // Spec 6.3: starting downward scroll while inspecting unwinds k continuously without truncating drag
+        if isInspectingBinding.wrappedValue {
+            if offsetY > 2.0 {
+                let kStart = inspectScrollStartK ?? max(0.01, focusController.motionState.inspectProgress)
+                if inspectScrollStartK == nil {
+                    inspectScrollStartK = kStart
+                }
+                let ratio = offsetY / max(1.0, availableHeight)
+                let unwind = Double(SLStudyLaunchGeometry.smoothstep(edge0: 0.0, edge1: 0.28, x: ratio))
+                let nextK = kStart * (1.0 - unwind)
+                focusController.setInteractiveInspectProgress(nextK)
+                if nextK <= 0.02 {
+                    inspectScrollStartK = nil
+                    isInspectingBinding.wrappedValue = false
+                }
+            } else if inspectScrollStartK != nil {
+                inspectScrollStartK = nil
+            }
+        } else if inspectScrollStartK != nil {
+            inspectScrollStartK = nil
+        }
+    }
+
     var body: some View {
         let snap = activeSnapshot
-        let clampedFocus = min(max(0, currentFocusedIndex), max(0, snap.items.count - 1))
+        let clampedFocus = min(max(0, focusController.committedIndex), max(0, snap.items.count - 1))
         let focusedItem = snap.items[clampedFocus]
+        let isSameRouteAsMainAction = isPermanentMode && permanentMainActionRoute == focusedItem.route
+        let stageRenderEnabled = isRenderingActive && !morphOverlayMode && !stageScrolledOffscreen
 
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                hallHeader(snapshot: snap)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+        GeometryReader { containerGeo in
+            let availableHeight = containerGeo.size.height
+            let stageHeight = fittedStageHeight(
+                forAvailableHeight: availableHeight,
+                hasUnfinishedExam: snap.hasUnfinishedExam
+            )
 
-                if dynamicTypeSize.isAccessibilitySize {
-                    // A2.6.1: Accessibility Dynamic Type automatically switches to a full vertical 8-module list
-                    accessibilityEightModuleList(items: snap.items, focusedIndex: clampedFocus)
-                        .padding(.horizontal, 20)
-                } else {
-                    // Full-bleed 393 × 272pt (340pt in inspect) 3D Curved Glass Archive Stage
-                    SLGlassArchiveView(
-                        items: snap.items,
-                        focusedIndex: focusedIndexBinding,
-                        isInspecting: $isInspecting,
-                        lowPower: lowPower,
-                        zoomNamespace: zoomNamespace,
-                        onFirstFrameReady: onFirstFrameReady,
-                        onOpenRoute: onNavigate
-                    )
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("hall-top-anchor")
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                -proxy.frame(in: .named("sl-hall-scroll")).minY
+                            } action: { offsetY in
+                                handleVerticalScrollOffset(offsetY, availableHeight: availableHeight, stageHeight: stageHeight)
+                            }
 
-                    // A2.4.3: Compact Control Bar — exact 8pt below archive stage, 44pt visible height
-                    SLArchiveCompactControlBar(
-                        items: snap.items,
-                        focusedIndex: clampedFocus,
-                        onSelect: { nextIdx in
-                            selectModule(nextIdx)
+                        if dynamicTypeSize.isAccessibilitySize {
+                            hallHeader(snapshot: snap)
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 12)
+
+                            accessibilityEightModuleList(items: snap.items, focusedIndex: clampedFocus)
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 24)
+                        } else {
+                            // First screen: fixed-budget summary + 3D stage + compact control row + single-metric detail summary
+                            VStack(alignment: .leading, spacing: 0) {
+                                hallHeader(snapshot: snap)
+                                    .padding(.horizontal, 20)
+                                    .padding(.bottom, 8)
+                                    .opacity(isInspectingBinding.wrappedValue ? 0.0 : morphDetailOpacity)
+                                    .allowsHitTesting(!isInspectingBinding.wrappedValue && !morphOverlayMode)
+                                    .accessibilityHidden(isInspectingBinding.wrappedValue || morphOverlayMode)
+
+                                SLGlassArchiveView(
+                                    items: snap.items,
+                                    focusController: focusController,
+                                    motionState: focusController.motionState,
+                                    isInspecting: isInspectingBinding,
+                                    stageHeight: stageHeight,
+                                    isRenderingActive: stageRenderEnabled,
+                                    lowPower: lowPower,
+                                    zoomNamespace: zoomNamespace,
+                                    onStageFrameChange: onStageFrameChange,
+                                    onOpenRoute: onNavigate
+                                )
+                                .opacity(morphOverlayMode ? 0.0 : 1.0)
+                                .allowsHitTesting(!morphOverlayMode)
+
+                                SLArchiveCompactControlBar(
+                                    items: snap.items,
+                                    committedIndex: clampedFocus,
+                                    onSelect: { nextIdx in
+                                        selectModule(nextIdx)
+                                    }
+                                )
+                                .padding(.top, 4)
+                                .padding(.horizontal, 20)
+                                .opacity(isInspectingBinding.wrappedValue ? 0.0 : morphDetailOpacity)
+                                .allowsHitTesting(!isInspectingBinding.wrappedValue && !morphOverlayMode)
+                                .accessibilityHidden(isInspectingBinding.wrappedValue || morphOverlayMode)
+
+                                SLArchiveLinkedDetailCard(
+                                    item: focusedItem,
+                                    subjectFilterTitle: snap.subjectFilterTitle,
+                                    textOpacity: focusController.textOpacity,
+                                    isSettled: focusController.isSettled,
+                                    showDetailInsteadOfOpen: isSameRouteAsMainAction,
+                                    lowPower: lowPower,
+                                    onOpen: {
+                                        guard focusController.isSettled else { return }
+                                        onNavigate(focusedItem.route)
+                                    },
+                                    onShowDetail: {
+                                        guard focusController.isSettled else { return }
+                                        withAnimation(reduceMotion ? .easeInOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.90)) {
+                                            scrollProxy.scrollTo("hall-detail-page", anchor: .top)
+                                        }
+                                    }
+                                )
+                                .padding(.top, 10)
+                                .padding(.horizontal, 20)
+                                .opacity(morphDetailOpacity)
+                                .offset(y: morphDetailOffsetY)
+
+                                Spacer(minLength: 16)
+                            }
+                            .frame(minHeight: max(0, availableHeight), alignment: .topLeading)
+
+                            // Second screen: full differentiated module data + direct module open
+                            secondScreenDetailSection(
+                                item: focusedItem,
+                                subjectFilterTitle: snap.subjectFilterTitle,
+                                textOpacity: focusController.textOpacity,
+                                isSettled: focusController.isSettled
+                            )
+                            .id("hall-detail-page")
+                            .frame(minHeight: max(0, availableHeight), alignment: .topLeading)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 12)
+                            .padding(.bottom, isPermanentMode ? 20 : 32)
+                            .opacity(morphOverlayMode ? 0.0 : 1.0)
                         }
-                    )
-                    .padding(.top, 8)
-                    .padding(.horizontal, 20)
-
-                    // A2.4.3: Tinted Linked Detail Card — exact 16pt below control bar, 20pt horizontal margin
-                    SLArchiveLinkedDetailCard(
-                        item: focusedItem,
-                        subjectFilterTitle: snap.subjectFilterTitle,
-                        lowPower: lowPower,
-                        onOpen: {
-                            onNavigate(focusedItem.route)
-                        }
-                    )
-                    .padding(.top, 16)
-                    .padding(.horizontal, 20)
+                    }
+                    .scrollTargetLayout()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, isPermanentMode ? 2 : 6)
+                }
+                .coordinateSpace(name: "sl-hall-scroll")
+                .scrollTargetBehavior(.viewAligned)
+                .scrollDisabled(scrollLocked || morphOverlayMode)
+                .onChange(of: scrollToTopTrigger) { _, _ in
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                        scrollProxy.scrollTo("hall-top-anchor", anchor: .top)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, embeddedInHome ? 4 : 10)
-            .padding(.bottom, embeddedInHome ? 18 : 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .slStudyBackdrop(.studioPaper)
+        .background {
+            if !morphOverlayMode {
+                if scheme == .dark {
+                    LinearGradient(
+                        stops: [
+                            .init(color: SLArchiveOpticalPalette.voidTop, location: 0.0),
+                            .init(color: SLArchiveOpticalPalette.voidMid, location: 0.45),
+                            .init(color: SLArchiveOpticalPalette.voidBottom, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea()
+                } else {
+                    Color.clear.slStudyBackdrop(.studioPaper)
+                }
+            }
+        }
         .accessibilityIdentifier("study-hall")
         .onAppear {
+            activeDayStamp = Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate
             cachedSnapshot = SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
-            if dynamicTypeSize.isAccessibilitySize {
-                onFirstFrameReady?()
+            focusController.onCommitIndex = { committed in
+                if focusedIndexBinding.wrappedValue != committed {
+                    focusedIndexBinding.wrappedValue = committed
+                }
+            }
+            let target = focusedIndexBinding.wrappedValue
+            if target != focusController.targetIndex {
+                focusController.syncExternalIndex(target, reduceMotion: true)
+            }
+        }
+        .onChange(of: focusedIndexBinding.wrappedValue) { _, externalTarget in
+            if externalTarget != focusController.targetIndex {
+                focusController.syncExternalIndex(externalTarget, reduceMotion: reduceMotion)
             }
         }
         .onChange(of: progressDigest) { _, _ in
             cachedSnapshot = SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                activeDayStamp = Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate
+                cachedSnapshot = SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -142,26 +358,20 @@ struct SLStudyHall: View {
     }
 
     private func selectModule(_ nextIdx: Int) {
-        if isInspecting {
-            isInspecting = false
+        if isInspectingBinding.wrappedValue {
+            isInspectingBinding.wrappedValue = false
         }
-        if reduceMotion {
-            focusedIndexBinding.wrappedValue = nextIdx
-        } else {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.87)) {
-                focusedIndexBinding.wrappedValue = nextIdx
-            }
-        }
+        focusController.selectTarget(nextIdx, reduceMotion: reduceMotion)
     }
 
     // MARK: - Top Title, 4-Subject Filter & Overflow Entry
 
     private func hallHeader(snapshot: SLStudyHallSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
-                SLCore500Glyph(size: 36, tint: SLStudyPalette.ink(for: scheme))
+                SLCore500Glyph(size: 34, tint: SLStudyPalette.ink(for: scheme))
 
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("河北专升本")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(SLStudyPalette.ink(for: scheme))
@@ -176,7 +386,7 @@ struct SLStudyHall: View {
 
                 subjectFilterMenu
 
-                if embeddedInHome {
+                if isPermanentMode {
                     embeddedOverflowMenu
                 }
             }
@@ -203,6 +413,7 @@ struct SLStudyHall: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("study-hall-resume")
             }
         }
@@ -288,14 +499,64 @@ struct SLStudyHall: View {
         .accessibilityIdentifier("study-more")
     }
 
-    // MARK: - A2.6.1 Accessibility Dynamic Type Full Vertical 8-Module List
+    // MARK: - Second Screen Full Module Detail (Reuses `SLArchiveModuleDetailBody`, Single Snapshot)
+
+    private func secondScreenDetailSection(
+        item: SLGlassArchiveItem,
+        subjectFilterTitle: String,
+        textOpacity: Double,
+        isSettled: Bool
+    ) -> some View {
+        let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
+        return SLStudyCard(cornerRadius: 24, padding: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text("\(item.code) · \(item.title)明细")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                    Spacer(minLength: 6)
+                    Text(subjectFilterTitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                }
+
+                Text(item.metricSummary)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+
+                SLArchiveModuleDetailBody(payload: item.detailPayload, accent: accent)
+
+                Button {
+                    guard isSettled else { return }
+                    onNavigate(item.route)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(item.ctaTitle)
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(SLStudyPalette.primaryText(for: scheme))
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(SLStudyPalette.primaryFill(for: scheme), in: Capsule(style: .continuous))
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(SLObsidianPressStyle())
+                .disabled(!isSettled)
+                .accessibilityIdentifier("archive-detail-open")
+            }
+            .opacity(textOpacity)
+        }
+    }
+
+    // MARK: - Accessibility Dynamic Type Full Vertical 8-Module List
 
     private func accessibilityEightModuleList(items: [SLGlassArchiveItem], focusedIndex: Int) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(items) { item in
                 let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
                 Button {
-                    focusedIndexBinding.wrappedValue = item.index
+                    focusController.selectTarget(item.index, reduceMotion: true)
                     onNavigate(item.route)
                 } label: {
                     SLStudyCard(cornerRadius: 24, padding: 18) {
@@ -338,11 +599,11 @@ struct SLStudyHall: View {
     }
 }
 
-// MARK: - 2. Compact Control Bar (A2.4.3: 8pt below stage, 44pt visible height, 30pt center capsule, 14pt active tick)
+// MARK: - 2. Compact Control Bar (Spec 3.3 & 6.2: Arrows + Monospaced `04 / 08` Only; Names in Accessibility Labels)
 
 private struct SLArchiveCompactControlBar: View {
     let items: [SLGlassArchiveItem]
-    let focusedIndex: Int
+    let committedIndex: Int
     let onSelect: (Int) -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -351,15 +612,15 @@ private struct SLArchiveCompactControlBar: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var currentItem: SLGlassArchiveItem {
-        items[min(max(0, focusedIndex), max(0, items.count - 1))]
+        items[min(max(0, committedIndex), max(0, items.count - 1))]
     }
 
     private var previousItem: SLGlassArchiveItem? {
-        focusedIndex > 0 ? items[focusedIndex - 1] : nil
+        committedIndex > 0 ? items[committedIndex - 1] : nil
     }
 
     private var nextItem: SLGlassArchiveItem? {
-        focusedIndex + 1 < items.count ? items[focusedIndex + 1] : nil
+        committedIndex + 1 < items.count ? items[committedIndex + 1] : nil
     }
 
     var body: some View {
@@ -369,51 +630,39 @@ private struct SLArchiveCompactControlBar: View {
         let totalText = String(format: "%02d", items.count)
 
         SLGlassGroup(spacing: 8) {
-            VStack(spacing: 5) {
-                HStack(spacing: 8) {
-                    // Left adjacent module (>= 44pt hit height)
+            VStack(spacing: 4) {
+                HStack(spacing: 12) {
                     Button {
                         if let prev = previousItem {
                             onSelect(prev.index)
                         }
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(previousItem?.title ?? "首项")
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                        }
-                        .foregroundStyle(
-                            previousItem != nil
-                                ? SLStudyPalette.secondaryInk(for: scheme)
-                                : SLStudyPalette.tertiaryInk(for: scheme).opacity(0.45)
-                        )
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(
+                                previousItem != nil
+                                    ? SLStudyPalette.ink(for: scheme)
+                                    : SLStudyPalette.tertiaryInk(for: scheme).opacity(0.42)
+                            )
+                            .frame(width: 44, height: 36, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(previousItem == nil)
                     .accessibilityLabel(previousItem.map { "上一模块：\($0.title)" } ?? "已在第一模块")
 
-                    // Center selected 30pt capsule (with >= 44pt touch hit area)
-                    HStack(spacing: 7) {
+                    Spacer(minLength: 0)
+
+                    HStack(spacing: 6) {
                         Circle()
                             .fill(accent)
-                            .frame(width: 6.5, height: 6.5)
-
-                        Text(item.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                            .lineLimit(1)
-
+                            .frame(width: 6, height: 6)
                         Text("\(item.code) / \(totalText)")
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(accent)
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(SLStudyPalette.ink(for: scheme))
                     }
-                    .padding(.horizontal, 13)
-                    .frame(height: 30)
+                    .padding(.horizontal, 14)
+                    .frame(height: 28)
                     .modifier(
                         SLControlCenterCapsuleModifier(
                             accent: accent,
@@ -422,30 +671,25 @@ private struct SLArchiveCompactControlBar: View {
                             reduceTransparency: reduceTransparency
                         )
                     )
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(item.code) / \(totalText)，\(item.title)")
 
-                    // Right adjacent module (>= 44pt hit height)
+                    Spacer(minLength: 0)
+
                     Button {
                         if let next = nextItem {
                             onSelect(next.index)
                         }
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(nextItem?.title ?? "末项")
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(
-                            nextItem != nil
-                                ? SLStudyPalette.secondaryInk(for: scheme)
-                                : SLStudyPalette.tertiaryInk(for: scheme).opacity(0.45)
-                        )
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                        .contentShape(Rectangle())
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(
+                                nextItem != nil
+                                    ? SLStudyPalette.ink(for: scheme)
+                                    : SLStudyPalette.tertiaryInk(for: scheme).opacity(0.42)
+                            )
+                            .frame(width: 44, height: 36, alignment: .trailing)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(nextItem == nil)
@@ -453,10 +697,9 @@ private struct SLArchiveCompactControlBar: View {
                 }
                 .frame(height: 36)
 
-                // 8 short tick marks — selected tick is 14pt wide, others 4pt wide
                 HStack(spacing: 5) {
                     ForEach(items) { tickItem in
-                        let selected = tickItem.index == focusedIndex
+                        let selected = tickItem.index == committedIndex
                         Capsule(style: .continuous)
                             .fill(
                                 selected
@@ -468,8 +711,8 @@ private struct SLArchiveCompactControlBar: View {
                 }
                 .frame(height: 3)
                 .animation(
-                    reduceMotion ? .easeInOut(duration: 0.16) : .spring(response: 0.32, dampingFraction: 0.86),
-                    value: focusedIndex
+                    reduceMotion ? nil : .easeOut(duration: 0.16),
+                    value: committedIndex
                 )
             }
             .frame(height: 44)
@@ -527,124 +770,135 @@ private struct SLControlCenterCapsuleModifier: ViewModifier {
     }
 }
 
-// MARK: - 3. Same-Color Linked Detail Card (A2.4.3: `archive-detail`, 30pt/22pt radii, 16pt top peeking sheets, min 204pt)
+// MARK: - 3. First-Screen Single-Metric Linked Detail Summary Card (Zero Ghosting, Fixed Compact Height)
 
 private struct SLArchiveLinkedDetailCard: View {
     let item: SLGlassArchiveItem
     let subjectFilterTitle: String
+    let textOpacity: Double
+    let isSettled: Bool
+    let showDetailInsteadOfOpen: Bool
     let lowPower: Bool
     let onOpen: () -> Void
+    let onShowDetail: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var compactPreviewLine: String {
+        switch item.detailPayload {
+        case .notes(let recent, _):
+            if let first = recent.first {
+                return "最近：\(first.subjectName) · \(first.title)"
+            }
+            return item.detailLine
+        case .knowledgeMap(_, let sampleTopics, let edgeCount):
+            if !sampleTopics.isEmpty {
+                return "主干：" + sampleTopics.joined(separator: " · ") + "（\(edgeCount) 关联）"
+            }
+            return item.detailLine
+        case .flashcards(_, let reviewedToday, let totalCards, _):
+            return "今日已背 \(reviewedToday) 次 · 卡片库共 \(totalCards) 张"
+        case .practice(let accuracyText, let answeredTotal, _):
+            return "累计判分 \(answeredTotal) 次 · 正确率 \(accuracyText)"
+        case .mistakes(let wrongCount, let bookmarkedCount, let latestStem):
+            if let latestStem, !latestStem.isEmpty {
+                return latestStem
+            }
+            return "错答 \(wrongCount) 道 · 书签标记 \(bookmarkedCount) 道"
+        case .mockExam(let unfinishedTitle, let sectionLabel, let answeredCount, let totalCount, let completedExams, let latestSummary, _):
+            if let unfinishedTitle {
+                return "\(unfinishedTitle) · \(sectionLabel ?? "已答 \(answeredCount)/\(totalCount)")"
+            }
+            return latestSummary.map { "已完成 \(completedExams) 场 · 最近 \($0)" } ?? "政治 100 · 英语 100 · 高数 150 · 信息 150"
+        case .mathLab:
+            return "y = ½x² · x² · sin x 实时切线斜率推演"
+        case .itLab:
+            return "-128 补码 1000 0000 · 原码/反码边界对照"
+        }
+    }
 
     var body: some View {
         let isDark = scheme == .dark
         let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
         let hairline = 1.0 / max(1.0, displayScale)
-        let outerShape = RoundedRectangle(cornerRadius: 30, style: .continuous)
-        let innerShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let outerShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
-        VStack(spacing: 0) {
-            // Top peeking back-layer document paper sheets (16pt exposed, within 12–24pt spec)
-            peekingBackSheets(accent: accent, hairline: hairline, isDark: isDark)
-
-            // Outer 30pt tinted glass body (padding 20pt, minHeight 204pt)
-            VStack(alignment: .leading, spacing: 14) {
-                // Header: 21pt Semibold title + module code + subject scope pill
-                HStack(alignment: .center, spacing: 8) {
-                    Text(item.code)
-                        .font(.caption.monospacedDigit().weight(.bold))
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3.5)
-                        .background(accent.opacity(isDark ? 0.22 : 0.14), in: Capsule(style: .continuous))
-
+        VStack(alignment: .leading, spacing: 11) {
+            // Single-layer text group: switches atomically with disabled transaction, fades in 90ms after settle (zero overlap)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.title)
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(SLStudyPalette.ink(for: scheme))
                         .lineLimit(1)
 
                     Spacer(minLength: 6)
 
                     Text(subjectFilterTitle)
-                        .font(.caption2.weight(.medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            (isDark ? Color.white.opacity(0.07) : SLStudyPalette.lightPrimaryInk.opacity(0.05)),
-                            in: Capsule(style: .continuous)
-                        )
+                        .lineLimit(1)
                 }
 
-                // Hero metric (36pt Semibold, within 32–40pt spec) + 4pt module-theme progress bar
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(item.heroNumber)
-                            .font(.system(size: 36, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                            .contentTransition(.numericText())
+                // Unique detail sentence (does not repeat the floating label's hero number)
+                Text(item.detailLine)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                        Text(item.heroUnit)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(accent)
+                // Compact 1-line real module preview + 4pt module-theme progress indicator
+                Text(compactPreviewLine)
+                    .font(.system(size: 13, weight: .regular).monospacedDigit())
+                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-                        Spacer(minLength: 4)
+                GeometryReader { barGeo in
+                    let clamped = CGFloat(min(1.0, max(0.0, item.progressFraction)))
+                    ZStack(alignment: .leading) {
+                        Capsule(style: .continuous)
+                            .fill(SLStudyPalette.dividerColor(for: scheme))
+                            .frame(height: 4)
 
-                        Text(item.shortBadge)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                            .lineLimit(1)
-                    }
-
-                    GeometryReader { barGeo in
-                        let clamped = CGFloat(min(1.0, max(0.0, item.progressFraction)))
-                        ZStack(alignment: .leading) {
+                        if clamped > 0.005 {
                             Capsule(style: .continuous)
-                                .fill(SLStudyPalette.dividerColor(for: scheme))
-                                .frame(height: 4)
-
-                            if clamped > 0.005 {
-                                Capsule(style: .continuous)
-                                    .fill(accent)
-                                    .frame(width: max(8.0, barGeo.size.width * clamped), height: 4)
-                            }
+                                .fill(accent)
+                                .frame(width: max(8.0, barGeo.size.width * clamped), height: 4)
                         }
                     }
-                    .frame(height: 4)
                 }
+                .frame(height: 4)
+            }
+            .opacity(textOpacity)
 
-                // Inner 22pt module-exclusive real content card (180ms fade + 6pt vertical slide on switch)
-                ZStack {
-                    SLArchiveModuleDetailBody(payload: item.detailPayload, accent: accent)
-                        .id(item.index)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .asymmetric(
-                                    insertion: .opacity.combined(with: .offset(y: 6)),
-                                    removal: .opacity
-                                )
-                        )
+            if showDetailInsteadOfOpen {
+                Button(action: onShowDetail) {
+                    HStack(spacing: 6) {
+                        Text("查看明细")
+                            .font(.subheadline.weight(.semibold))
+                        Image(systemName: "arrow.down")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(
+                        (isDark ? Color.white.opacity(0.11) : SLStudyPalette.lightPrimaryInk.opacity(0.08)),
+                        in: Capsule(style: .continuous)
+                    )
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(accent.opacity(0.35), lineWidth: hairline)
+                    }
+                    .contentShape(Capsule(style: .continuous))
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    innerShape
-                        .fill(isDark ? Color.white.opacity(0.06) : SLStudyPalette.lightPrimaryInk.opacity(0.038))
-                        .overlay {
-                            innerShape.strokeBorder(accent.opacity(isDark ? 0.22 : 0.16), lineWidth: hairline)
-                        }
-                }
-                .animation(
-                    reduceMotion ? .easeInOut(duration: 0.16) : .easeOut(duration: 0.18),
-                    value: item.index
-                )
-
-                // Direct primary CTA button
+                .buttonStyle(.plain)
+                .disabled(!isSettled)
+                .opacity(textOpacity)
+                .accessibilityIdentifier("archive-show-detail")
+            } else {
                 Button(action: onOpen) {
                     HStack(spacing: 8) {
                         Text(item.ctaTitle)
@@ -653,130 +907,63 @@ private struct SLArchiveLinkedDetailCard: View {
                             .font(.caption.weight(.bold))
                     }
                     .foregroundStyle(SLStudyPalette.primaryText(for: scheme))
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .frame(maxWidth: .infinity, minHeight: 46)
                     .background(SLStudyPalette.primaryFill(for: scheme), in: Capsule(style: .continuous))
                     .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(SLObsidianPressStyle())
+                .disabled(!isSettled)
+                .opacity(textOpacity)
                 .accessibilityIdentifier("archive-open-focused")
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, minHeight: 204, alignment: .topLeading)
-            .background {
-                outerShape
-                    .fill(
-                        reduceTransparency
-                            ? SLStudyPalette.neutralGlass(for: scheme)
-                            : (isDark
-                                ? SLStudyPalette.darkPanelFill(reduceTransparency: false)
-                                : SLStudyPalette.lightPanelFill(reduceTransparency: false))
-                    )
-                    .overlay {
-                        outerShape.fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: accent.opacity(reduceTransparency ? 0.10 : (isDark ? 0.18 : 0.12)), location: 0.0),
-                                    .init(color: accent.opacity(reduceTransparency ? 0.04 : (isDark ? 0.07 : 0.04)), location: 0.65),
-                                    .init(color: .clear, location: 1.0)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    }
-                    .overlay {
-                        outerShape.strokeBorder(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: SLStudyPalette.topHighlight(for: scheme), location: 0.0),
-                                    .init(color: accent.opacity(0.40), location: 0.36),
-                                    .init(color: SLStudyPalette.dividerColor(for: scheme), location: 1.0)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: max(hairline, reduceTransparency ? 1.0 : hairline)
-                        )
-                    }
-                    .shadow(
-                        color: lowPower ? .clear : SLStudyPalette.ambientShadow(for: scheme),
-                        radius: lowPower ? 0 : 18,
-                        x: 0,
-                        y: lowPower ? 0 : 10
-                    )
-            }
         }
-        .animation(
-            reduceMotion ? .easeInOut(duration: 0.16) : .easeInOut(duration: 0.24),
-            value: item.kind
-        )
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, minHeight: 176, alignment: .topLeading)
+        .background {
+            outerShape
+                .fill(
+                    reduceTransparency
+                        ? SLStudyPalette.neutralGlass(for: scheme)
+                        : (isDark
+                            ? SLStudyPalette.darkPanelFill(reduceTransparency: false)
+                            : SLStudyPalette.lightPanelFill(reduceTransparency: false))
+                )
+                .overlay {
+                    outerShape.fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: accent.opacity(reduceTransparency ? 0.08 : (isDark ? 0.14 : 0.09)), location: 0.0),
+                                .init(color: .clear, location: 0.72)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+                .overlay {
+                    outerShape.strokeBorder(
+                        LinearGradient(
+                            stops: [
+                                .init(color: SLStudyPalette.topHighlight(for: scheme), location: 0.0),
+                                .init(color: accent.opacity(0.32), location: 0.40),
+                                .init(color: SLStudyPalette.dividerColor(for: scheme), location: 1.0)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: max(hairline, reduceTransparency ? 1.0 : hairline)
+                    )
+                }
+                .shadow(
+                    color: lowPower ? .clear : SLStudyPalette.ambientShadow(for: scheme),
+                    radius: lowPower ? 0 : 14,
+                    x: 0,
+                    y: lowPower ? 0 : 8
+                )
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("archive-detail")
-    }
-
-    private func peekingBackSheets(accent: Color, hairline: CGFloat, isDark: Bool) -> some View {
-        let backPaper = isDark
-            ? Color(red: 224.0 / 255.0, green: 232.0 / 255.0, blue: 238.0 / 255.0).opacity(reduceTransparency ? 0.32 : 0.20)
-            : Color.white.opacity(reduceTransparency ? 0.96 : 0.72)
-        let frontPaper = isDark
-            ? Color(red: 236.0 / 255.0, green: 242.0 / 255.0, blue: 246.0 / 255.0).opacity(reduceTransparency ? 0.46 : 0.32)
-            : Color.white.opacity(reduceTransparency ? 1.0 : 0.90)
-
-        return ZStack(alignment: .bottom) {
-            // Far peeking sheet (16pt visible height)
-            UnevenRoundedRectangle(
-                topLeadingRadius: 14,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 14,
-                style: .continuous
-            )
-            .fill(backPaper)
-            .overlay {
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 14,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 14,
-                    style: .continuous
-                )
-                .strokeBorder(SLStudyPalette.dividerColor(for: scheme), lineWidth: hairline)
-            }
-            .padding(.horizontal, 36)
-            .frame(height: 16)
-
-            // Near peeking sheet (10pt visible height + module accent header rule)
-            UnevenRoundedRectangle(
-                topLeadingRadius: 14,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 14,
-                style: .continuous
-            )
-            .fill(frontPaper)
-            .overlay(alignment: .topLeading) {
-                Capsule(style: .continuous)
-                    .fill(accent.opacity(0.85))
-                    .frame(width: 42, height: 2.5)
-                    .padding(.leading, 16)
-                    .padding(.top, 4)
-            }
-            .overlay {
-                UnevenRoundedRectangle(
-                    topLeadingRadius: 14,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: 14,
-                    style: .continuous
-                )
-                .strokeBorder(accent.opacity(0.28), lineWidth: hairline)
-            }
-            .padding(.horizontal, 22)
-            .frame(height: 10)
-        }
-        .frame(height: 16)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }
 

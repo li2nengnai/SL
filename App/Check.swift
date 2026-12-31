@@ -1,5 +1,6 @@
 #if DEBUG && targetEnvironment(simulator)
 import SwiftUI
+import UIKit
 
 extension Learning {
     func checkOfflineStudy() throws {
@@ -212,9 +213,35 @@ extension Learning {
         precondition(fallbackResolved.title == "随手记" && fallbackResolved.source == .fallback)
         try restore(backup)
 
-        let scrubSpaces = [resolverLib.spaces[1], resolverLib.spaces[2]]
-        precondition(SLStudyLaunchGeometry.scrubbedSpaceID(deltaX: 20, baseID: "learn", candidates: scrubSpaces) == "learn")
-        precondition(SLStudyLaunchGeometry.scrubbedSpaceID(deltaX: 68, baseID: "learn", candidates: scrubSpaces) == "make")
+        // R1: Fixed pull-up destination (`learn` only from non-learn spaces), gesture thresholds, haptic hysteresis & no horizontal drift
+        precondition(SLStudyLaunchGeometry.pullDestinationSpaceID(activeSpaceID: "personal", visibleSpaces: resolverLib.spaces) == "learn")
+        precondition(SLStudyLaunchGeometry.pullDestinationSpaceID(activeSpaceID: "make", visibleSpaces: resolverLib.spaces) == "learn")
+        precondition(SLStudyLaunchGeometry.pullDestinationSpaceID(activeSpaceID: "learn", visibleSpaces: resolverLib.spaces) == nil)
+        precondition(SLStudyLaunchGeometry.evaluate(dx: 0, dy: -9, alreadyLocked: false) == .pending)
+        precondition(SLStudyLaunchGeometry.evaluate(dx: 0, dy: -10, alreadyLocked: false) == .locked(pull: 10))
+        precondition(SLStudyLaunchGeometry.evaluate(dx: 8, dy: -10, alreadyLocked: false) == .pending)
+        precondition(SLStudyLaunchGeometry.evaluate(dx: 11, dy: 0, alreadyLocked: false) == .rejected)
+        precondition(SLStudyLaunchGeometry.evaluate(dx: -11, dy: 0, alreadyLocked: false) == .rejected)
+        precondition(SLStudyLaunchGeometry.evaluate(dx: 0, dy: 11, alreadyLocked: false) == .rejected)
+        precondition(SLStudyLaunchGeometry.evaluate(dx: 100, dy: -110, alreadyLocked: true) == .locked(pull: 110))
+        precondition(SLStudyLaunchGeometry.evaluate(dx: -100, dy: -110, alreadyLocked: true) == .locked(pull: 110))
+        precondition(!SLStudyLaunchGeometry.shouldCommit(pull: 45, upwardVelocity: 900))
+        precondition(!SLStudyLaunchGeometry.shouldCommit(pull: 64, upwardVelocity: 700))
+        precondition(SLStudyLaunchGeometry.shouldCommit(pull: 70, upwardVelocity: 700))
+        precondition(SLStudyLaunchGeometry.shouldCommit(pull: 96, upwardVelocity: 0))
+        precondition(SLStudyLaunchGeometry.shouldCommit(pull: 140, upwardVelocity: 0))
+
+        var pullState = SLStudyLaunchSession()
+        pullState.beginTouch()
+        pullState.lockPull(originSpaceID: "make", destinationSpaceID: "learn", viewportHeight: 852)
+        precondition(pullState.hidesSourceMainAction && pullState.lockedDestinationSpaceID == "learn")
+        precondition(!pullState.updatePull(88, viewportHeight: 852))
+        precondition(pullState.updatePull(96, viewportHeight: 852))
+        precondition(!pullState.updatePull(120, viewportHeight: 852)) // Threshold haptic fires once per crossing
+        precondition(!pullState.updatePull(79, viewportHeight: 852))  // Pulling below 80pt re-arms threshold haptic
+        precondition(pullState.updatePull(98, viewportHeight: 852))
+        pullState.reset()
+        precondition(pullState.phase == .idle && !pullState.hidesSourceMainAction && pullState.lockedDestinationSpaceID == nil)
 
         // Phase A2 (A2.1 + A2.2): 8-module archive snapshot order & 3D projection C0/C1 continuity + boundary checks
         let hallSnap = SLStudyHallSnapshot.capture(from: self)
@@ -230,46 +257,123 @@ extension Learning {
         ])
         precondition(hallSnap.items[3].title == "刷题")
 
-        // Angle & scale & centerY & focusWeight boundary checks
-        precondition(abs(SLGlassArchiveProjection.angleDegrees(forDistance: 0.0) - 50.0) < 1e-9)
-        precondition(SLGlassArchiveProjection.angleDegrees(forDistance: 6.0) > 82.0 && SLGlassArchiveProjection.angleDegrees(forDistance: 6.0) < 83.0)
-        precondition(abs(SLGlassArchiveProjection.scale(forDistance: 0.0) - 1.0) < 1e-6)
-        precondition(SLGlassArchiveProjection.scale(forDistance: 7.0) > 0.80)
-        precondition(abs(SLGlassArchiveProjection.centerY(forDistance: 0.0) - 129.0) < 1e-6)
-        precondition(abs(SLGlassArchiveProjection.focusWeight(forSignedDistance: 0.0) - 1.0) < 1e-6)
-        precondition(abs(SLGlassArchiveProjection.focusWeight(forSignedDistance: 0.80)) < 1e-6)
-        precondition(abs(SLGlassArchiveProjection.focusWeight(forSignedDistance: -0.80)) < 1e-6)
-
-        // X(r) C0 and C1 derivative continuity at r = 1 (value = 88, derivative = 56 on both sides)
-        precondition(abs(SLGlassArchiveProjection.horizontalOffset(forDistance: 0.0)) < 1e-9)
-        precondition(abs(SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0) - 88.0) < 1e-9)
-        let eps = 1e-6
-        let xLeft = SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0 - eps)
-        let xMid = SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0)
-        let xRight = SLGlassArchiveProjection.horizontalOffset(forDistance: 1.0 + eps)
-        let slopeLeft = (xMid - xLeft) / eps
-        let slopeRight = (xRight - xMid) / eps
-        precondition(abs(xRight - xLeft) < 2e-4)
-        precondition(abs(slopeLeft - 56.0) < 1e-3 && abs(slopeRight - 56.0) < 1e-3)
-
-        // Symmetry, strict monotonicity, zIndex ordering, and 8-slice hitTest at default focus q = 3.0
+        // R4: Exact Spec 5.2 camera & slice pose checks at W=393, H=252, q=3.0 (replaces legacy 50°/88pt/36° assertions)
+        let expectedCenterX393: [CGFloat] = [59.1, 94.7, 133.5, 183.0, 232.5, 271.3, 306.9, 342.0]
         var lastX: CGFloat = -1000
         for idx in 0..<8 {
-            let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0)
+            let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
             precondition(p.centerX > lastX)
             lastX = p.centerX
-            let hit = SLGlassArchiveProjection.hitTest(point: CGPoint(x: p.centerX, y: p.centerY), count: 8, q: 3.0, stageWidth: 393.0)
+            precondition(abs(p.centerX - expectedCenterX393[idx]) < 0.6)
+            let hit = SLGlassArchiveProjection.hitTest(
+                point: CGPoint(x: p.centerX, y: p.centerY),
+                count: 8,
+                q: 3.0,
+                stageWidth: 393.0,
+                stageHeight: 252.0
+            )
             precondition(hit == idx)
         }
-        let poseLeft = SLGlassArchiveProjection.pose(index: 2, q: 3.0, stageWidth: 393.0)
-        let poseRight = SLGlassArchiveProjection.pose(index: 4, q: 3.0, stageWidth: 393.0)
-        precondition(abs((poseLeft.centerX + poseRight.centerX) - 393.0) < 1e-4)
-        precondition(SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0).zIndex == 100.0)
+        let poseFocal = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
+        let poseRight2 = SLGlassArchiveProjection.pose(index: 5, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
+        precondition(abs(poseFocal.yawDegrees - (-57.22)) < 0.35)
+        precondition(abs(poseFocal.pitchDegrees - (-6.0)) < 1e-6)
+        precondition(abs(poseFocal.focalLength - 620.0) < 1e-6)
+        precondition(poseFocal.zIndex == 100.0 && abs(poseFocal.focusWeight - 1.0) < 1e-6)
+        precondition(poseRight2.yawDegrees < -90.0) // Right 2nd slice crosses edge-on slit and flips side
 
-        // Phase A2 Batch 2 (A2.4 + A2.5): Inspect 36° angle, subject-filtered snapshot, "暂无" zero-record accuracy, and commit target lock
-        precondition(abs(SLGlassArchiveProjection.angleDegrees(forDistance: 0.0, inspectProgress: 1.0) - 36.0) < 1e-9)
-        precondition(SLGlassArchiveProjection.angleDegrees(forDistance: 2.0, inspectProgress: 1.0) > 75.0)
+        // R4 close-up inspect: +16° yaw relief, -4° pitch, zoom capped <= 1.34x, 3-layer pages 29/19/10pt & <= 2pt overshoot
+        let poseInspect = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0, inspectProgress: 1.0)
+        precondition(abs(poseInspect.yawDegrees - (poseFocal.yawDegrees + 16.0)) < 1e-6)
+        precondition(abs(poseInspect.pitchDegrees - (-4.0)) < 1e-6)
+        let inspectFit = SLGlassArchiveProjection.inspectFit(
+            focalIndex: 3,
+            q: 3.0,
+            stageWidth: 393.0,
+            stageHeight: 252.0,
+            inspectProgress: 1.0,
+            pageProgress: SIMD3<Double>(1, 1, 1)
+        )
+        precondition(inspectFit.zoomScale >= 1.0 && inspectFit.zoomScale <= SLGlassArchiveProjection.maxInspectZoom + 1e-6)
 
+        let browsePages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(0, 0, 0))
+        precondition(browsePages.count == 3)
+        precondition(abs(browsePages[0].exposePt - 4.0) < 1e-6 && abs(browsePages[1].exposePt - 2.0) < 1e-6 && abs(browsePages[2].exposePt - 0.0) < 1e-6)
+        let inspectPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1, 1, 1))
+        precondition(abs(inspectPages[0].exposePt - 29.0) < 1e-6 && abs(inspectPages[1].exposePt - 19.0) < 1e-6 && abs(inspectPages[2].exposePt - 10.0) < 1e-6)
+        precondition(inspectPages.allSatisfy { $0.tipBendPt <= 4.5 + 1e-6 })
+        let overshootPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1.35, 1.35, 1.35))
+        precondition(overshootPages[0].exposePt <= 31.0 + 1e-6 && overshootPages[1].exposePt <= 21.0 + 1e-6 && overshootPages[2].exposePt <= 12.0 + 1e-6)
+
+        // R4 optical absorption & module theme palette sanity
+        let practiceSigma = SLArchiveOpticalPalette.absorptionSigmaA(for: .practice, focusWeight: 1.0)
+        precondition(practiceSigma.y < practiceSigma.x && practiceSigma.y < practiceSigma.z)
+
+        // R3: Exact button-to-glass morph trajectory endpoints, 1:1 start slope, 0 end slope, short-viewport guard & spring continuity
+        let mockButtonB = CGRect(x: 21, y: 744, width: 285, height: 54)
+        let mockTargetC = CGPoint(x: 183, y: 268)
+        let m0 = SLStudyLaunchMorphMath.evaluate(progress: 0.0, buttonRect: mockButtonB, targetCenter: mockTargetC, stageScaleB: 1.0, viewportHeight: 852, reduceMotion: false)
+        let m1 = SLStudyLaunchMorphMath.evaluate(progress: 1.0, buttonRect: mockButtonB, targetCenter: mockTargetC, stageScaleB: 1.0, viewportHeight: 852, reduceMotion: false)
+        precondition(abs(m0.center.x - mockButtonB.midX) < 1e-6 && abs(m0.center.y - mockButtonB.midY) < 1e-6)
+        precondition(abs(m0.width - mockButtonB.width) < 1e-6 && abs(m0.height - mockButtonB.height) < 1e-6 && abs(m0.cornerRadius - 27.0) < 1e-6)
+        precondition(abs(m0.blackBacking - 1.0) < 1e-6 && abs(m0.curvatureWeight) < 1e-6 && abs(m0.backdropAlpha) < 1e-6)
+        precondition(abs(m1.center.x - mockTargetC.x) < 1e-6 && abs(m1.center.y - mockTargetC.y) < 1e-6)
+        precondition(abs(m1.width - 152.0) < 1e-6 && abs(m1.height - 178.0) < 1e-6 && abs(m1.cornerRadius - 12.0) < 1e-6)
+        precondition(abs(m1.blackBacking) < 1e-6 && abs(m1.curvatureWeight - 1.0) < 1e-6 && abs(m1.backdropAlpha - 1.0) < 1e-6 && abs(m1.detailOffsetY) < 1e-6)
+
+        let D852 = SLStudyLaunchGeometry.travelDistance(forViewportHeight: 852)
+        let mEps: CGFloat = 1e-4
+        let mStartStep = SLStudyLaunchMorphMath.evaluate(progress: mEps, buttonRect: mockButtonB, targetCenter: mockTargetC, stageScaleB: 1.0, viewportHeight: 852, reduceMotion: false)
+        let startSlope = (mStartStep.center.y - m0.center.y) / (mEps * D852)
+        precondition(abs(startSlope - (-1.0)) < 2e-3) // Exact 1:1 finger lift at p=0
+        let mEndStep = SLStudyLaunchMorphMath.evaluate(progress: 1.0 - mEps, buttonRect: mockButtonB, targetCenter: mockTargetC, stageScaleB: 1.0, viewportHeight: 852, reduceMotion: false)
+        let endSlope = abs((m1.center.y - mEndStep.center.y) / mEps)
+        precondition(endSlope < 0.05) // Zero-slope smooth landing at p=1
+
+        let shortGuardState = SLStudyLaunchMorphMath.evaluate(progress: 0.5, buttonRect: CGRect(x: 21, y: 310, width: 285, height: 54), targetCenter: CGPoint(x: 183, y: 268), stageScaleB: 1.0, viewportHeight: 852, reduceMotion: false)
+        precondition(shortGuardState.usedReducedMotionPath)
+
+        // R3 launch controller: commit (ω=21, ζ=1.0), mid-flight re-grab continuity, cancel & reverse close (ω=25, ζ=1.0)
+        let launchCtrl = SLStudyLaunchController()
+        var launchClock: CFTimeInterval = 20.0
+        var commitFinished = false
+        launchCtrl.beginOrRegrabDrag(currentPull: 10, viewportHeight: 852)
+        launchCtrl.updateDrag(pull: 120, viewportHeight: 852)
+        let dragPBeforeRelease = launchCtrl.morphProgress
+        precondition(dragPBeforeRelease > 0.45 && dragPBeforeRelease < 0.55)
+        launchCtrl.commit(upwardVelocity: 300, viewportHeight: 852, reduceMotion: false, now: launchClock) {
+            commitFinished = true
+        }
+        // Re-grab mid-flight after 33ms: morphProgress must stay continuous (<= 1e-6 delta)
+        launchClock += 0.033
+        launchCtrl.advanceClock(to: launchClock)
+        let midFlightP = launchCtrl.morphProgress
+        precondition(midFlightP > dragPBeforeRelease && midFlightP < 1.0)
+        launchCtrl.beginOrRegrabDrag(currentPull: 140, viewportHeight: 852)
+        precondition(abs(launchCtrl.morphProgress - midFlightP) < 1e-6)
+        launchCtrl.commit(upwardVelocity: 200, viewportHeight: 852, reduceMotion: false, now: launchClock) {
+            commitFinished = true
+        }
+        for _ in 0..<140 {
+            launchClock += (1.0 / 120.0)
+            launchCtrl.advanceClock(to: launchClock)
+            if commitFinished { break }
+        }
+        precondition(commitFinished && launchCtrl.mode == .idle && abs(launchCtrl.morphProgress - 1.0) < 1e-6)
+
+        var closeFinished = false
+        launchCtrl.beginReverseClose(reduceMotion: false, now: launchClock) {
+            closeFinished = true
+        }
+        precondition(launchCtrl.mode == .closing && abs(launchCtrl.morphProgress - 1.0) < 1e-6)
+        for _ in 0..<140 {
+            launchClock += (1.0 / 120.0)
+            launchCtrl.advanceClock(to: launchClock)
+            if closeFinished { break }
+        }
+        precondition(closeFinished && launchCtrl.mode == .idle && abs(launchCtrl.morphProgress) < 1e-6)
+
+        // Subject-filtered snapshot & "暂无" zero-record accuracy check preserved
         var emptyHistory = progress
         emptyHistory.practice.removeAll()
         emptyHistory.exams.removeAll()
@@ -282,19 +386,254 @@ extension Learning {
         precondition(mathSnap.edgeCount > 0 && mathSnap.edgeCount < zeroRecordSnap.edgeCount)
         try restore(backup)
 
-        let w0 = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: 0.0)
-        let wMid = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: 0.50)
-        let w1 = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: 1.0)
-        precondition(w0.capsuleStretch == 0 && w0.sliceSeparation == 0)
-        precondition(wMid.capsuleStretch == 1 && wMid.liftAndMist == 1 && wMid.glassFolderAndPages > 0 && wMid.sliceSeparation == 0)
-        precondition(w1.glassFolderAndPages == 1 && w1.sliceSeparation == 1)
-
+        // R1: Commit session lock preserves origin & fixed "learn" destination without drifting
         var commitLockSession = SLStudyLaunchSession()
-        commitLockSession.lockCommit(target: .studyHall(destinationSpaces: []), destinationSpaceID: "learn", archiveFocusIndex: 3)
-        precondition(commitLockSession.phase == .committing && commitLockSession.lockedDestinationSpaceID == "learn")
-        precondition(commitLockSession.lockedPreviewTarget == .studyHall(destinationSpaces: []))
+        commitLockSession.lockCommit(originSpaceID: "personal", destinationSpaceID: "learn")
+        precondition(commitLockSession.phase == .committing && commitLockSession.originSpaceID == "personal" && commitLockSession.lockedDestinationSpaceID == "learn")
 
-        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery, layout, graph, models and remote protocol OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
+        // R2: Analytic spring convergence, boundary rubber-band, single-writer focus & zero-ghosting text transaction
+        let snapSpring = SLArchiveSpring(
+            omega: SLArchiveSpring.horizontalSnapOmega,
+            zeta: SLArchiveSpring.horizontalSnapZeta,
+            initialPosition: 3.0,
+            initialVelocity: 0.0,
+            target: 7.0
+        )
+        let s0 = snapSpring.sample(at: 0.0)
+        let sMid = snapSpring.sample(at: 0.10)
+        let sEnd = snapSpring.sample(at: 0.60)
+        precondition(abs(s0.position - 3.0) < 1e-9 && abs(s0.velocity) < 1e-9)
+        precondition(sMid.position > 3.5 && sMid.position < 7.2)
+        precondition(abs(sEnd.position - 7.0) < 0.005 && abs(sEnd.velocity) < 0.05)
+
+        let critSpring = SLArchiveSpring(omega: 21.0, zeta: 1.0, initialPosition: 0.0, initialVelocity: 2.0, target: 1.0)
+        let c0 = critSpring.sample(at: 0.0)
+        let cEnd = critSpring.sample(at: 0.60)
+        precondition(abs(c0.position) < 1e-9 && abs(c0.velocity - 2.0) < 1e-9)
+        precondition(abs(cEnd.position - 1.0) < 0.005)
+
+        let lowBand = SLArchiveFocusController.applyBoundaryRubberBand(-3.0, itemCount: 8)
+        let highBand = SLArchiveFocusController.applyBoundaryRubberBand(10.0, itemCount: 8)
+        precondition(lowBand < 0.0 && lowBand > -SLArchiveFocusController.rubberBandLimit)
+        precondition(highBand > 7.0 && highBand < 7.0 + SLArchiveFocusController.rubberBandLimit)
+        precondition(SLArchiveFocusController.projectedTargetIndex(q: 0.0, velocityQ: -30.0, itemCount: 8) == 0)
+        precondition(SLArchiveFocusController.projectedTargetIndex(q: 7.0, velocityQ: 30.0, itemCount: 8) == 7)
+
+        let focusCtrl = SLArchiveFocusController(initialIndex: SLStudyHallSnapshot.defaultFocusIndex, itemCount: 8)
+        precondition(focusCtrl.committedIndex == 3 && focusCtrl.isSettled && abs(focusCtrl.textOpacity - 1.0) < 1e-9)
+        precondition(abs(focusCtrl.motionState.continuousQ - 3.0) < 1e-9)
+
+        // Fast cross-5-item fling from 3 -> 7 then immediate reverse -> 1: text must vanish before commit, then fade in 90ms
+        var commitHistory: [Int] = []
+        var pendingInspectFired = false
+        focusCtrl.onCommitIndex = { commitHistory.append($0) }
+        focusCtrl.onTriggerPendingInspect = { pendingInspectFired = true }
+
+        var simTime: CFTimeInterval = 10.0
+        focusCtrl.selectTarget(7, reduceMotion: false, now: simTime)
+        precondition(!focusCtrl.isSettled && focusCtrl.committedIndex == 3)
+        // Advance 60ms mid-flight (> 0.30 away from 3) -> old text must be invisible and committedIndex unchanged
+        simTime += 0.06
+        focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        precondition(focusCtrl.committedIndex == 3 && focusCtrl.textOpacity < 0.001 && !focusCtrl.isSettled)
+        // Immediate reverse toward 1 with pending inspect on same target
+        focusCtrl.selectTarget(1, reduceMotion: false, now: simTime)
+        focusCtrl.selectTarget(1, reduceMotion: false, recordInspectIfSameTarget: true, now: simTime)
+        precondition(focusCtrl.pendingInspectTarget == 1 && focusCtrl.committedIndex == 3)
+        // Step at 120Hz until settled + 90ms text fade-in completes
+        var sawCommitAtZeroOpacity = false
+        for _ in 0..<180 {
+            let prevCommitted = focusCtrl.committedIndex
+            simTime += (1.0 / 120.0)
+            focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+            if prevCommitted != focusCtrl.committedIndex {
+                precondition(focusCtrl.textOpacity < 0.001)
+                sawCommitAtZeroOpacity = true
+            }
+        }
+        precondition(sawCommitAtZeroOpacity && focusCtrl.committedIndex == 1 && focusCtrl.isSettled)
+        precondition(abs(focusCtrl.textOpacity - 1.0) < 1e-6 && commitHistory == [1] && pendingInspectFired)
+
+        // Dragging away and reversing back to same committedIndex restores opacity without mutating committedIndex
+        focusCtrl.beginDrag()
+        focusCtrl.updateDrag(translationX: -40, velocityX: -200, stageWidth: 393)
+        precondition(focusCtrl.committedIndex == 1 && focusCtrl.textOpacity < 0.01)
+        focusCtrl.updateDrag(translationX: 0, velocityX: 0, stageWidth: 393)
+        precondition(focusCtrl.committedIndex == 1 && abs(focusCtrl.textOpacity - 1.0) < 1e-6)
+        focusCtrl.endDrag(velocityX: 0, stageWidth: 393, reduceMotion: true, now: simTime)
+        precondition(focusCtrl.committedIndex == 1 && focusCtrl.isSettled && abs(focusCtrl.textOpacity - 1.0) < 1e-6)
+
+        // R4: Staggered 3-layer page inspect springs (0/28/56ms delays) open & collapse cleanly without leaking timers
+        focusCtrl.setInspectTarget(true, reduceMotion: false, now: simTime)
+        focusCtrl.advanceClock(to: simTime + 0.020, reduceMotion: false)
+        precondition(focusCtrl.motionState.pageProgress.x > 0.01 && focusCtrl.motionState.pageProgress.y == 0.0 && focusCtrl.motionState.pageProgress.z == 0.0)
+        for _ in 0..<120 {
+            simTime += (1.0 / 120.0)
+            focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        }
+        precondition(abs(focusCtrl.motionState.inspectProgress - 1.0) < 0.01)
+        precondition(abs(focusCtrl.motionState.pageProgress.x - 1.0) < 0.01 && abs(focusCtrl.motionState.pageProgress.z - 1.0) < 0.01)
+        focusCtrl.setInspectTarget(false, reduceMotion: false, now: simTime)
+        for _ in 0..<120 {
+            simTime += (1.0 / 120.0)
+            focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        }
+        precondition(abs(focusCtrl.motionState.inspectProgress) < 0.01 && abs(focusCtrl.motionState.pageProgress.x) < 0.01)
+        focusCtrl.pause()
+
+        // R5 & R6: 5-dataset integrity (992 / 300 / 136 / 88 / 153) & Reference B frosted note pocket verification
+        precondition(seed.questions.count == 992)
+        precondition(seed.flashcards.count == 300)
+        precondition(seed.notes.count == 136)
+        precondition(seed.knowledge_nodes.count == 88)
+        precondition(seed.knowledge_edges.count == 153)
+
+        // R5.1: Right-ear analytical lip geometry & signed distance (t <= 0.39 low left shoulder, t >= 0.55 raised right ear)
+        let pocketW: CGFloat = SLNotePocketGeometry.referencePocketWidth
+        let earRaise = pocketW * SLNotePocketGeometry.earRaiseRatio
+        let lipLeft = SLNotePocketGeometry.lipY(at: pocketW * 0.20, pocketWidth: pocketW)
+        let lipMid = SLNotePocketGeometry.lipY(at: pocketW * 0.47, pocketWidth: pocketW)
+        let lipRight = SLNotePocketGeometry.lipY(at: pocketW * 0.80, pocketWidth: pocketW)
+        precondition(abs(lipLeft.y - earRaise) < 1e-6 && abs(lipLeft.slope) < 1e-6)
+        precondition(lipMid.y > 0.0 && lipMid.y < earRaise && lipMid.slope < 0.0)
+        precondition(abs(lipRight.y) < 1e-6 && abs(lipRight.slope) < 1e-6)
+        let pocketWallH = pocketW * SLNotePocketGeometry.wallHeightRatio
+        let pocketBottomCenter = CGPoint(x: 178.5, y: 332.0)
+        let pocketOriginLT = CGPoint(x: pocketBottomCenter.x - pocketW * 0.5, y: pocketBottomCenter.y - pocketWallH)
+        precondition(SLNotePocketGeometry.signedDistanceToLip(point: CGPoint(x: pocketOriginLT.x + pocketW * 0.80, y: pocketOriginLT.y - 12.0), pocketOriginLT: pocketOriginLT, pocketWidth: pocketW) < 0.0)
+        precondition(SLNotePocketGeometry.signedDistanceToLip(point: CGPoint(x: pocketOriginLT.x + pocketW * 0.80, y: pocketOriginLT.y + 18.0), pocketOriginLT: pocketOriginLT, pocketWidth: pocketW) > 0.0)
+
+        // R5.2: Distinct 1/2/3/5-card fan poses (cards 4 & 5 never collapse onto each other)
+        let poseSingle = SLNotePocketGeometry.cardPoseTarget(index: 0, count: 1, scale: 1.0)
+        precondition(abs(poseSingle.fanOffsetXPt) < 1e-6 && abs(poseSingle.fanAngleDeg) < 1e-6 && abs(poseSingle.fanLiftPt - 78.0) < 1e-6)
+        let fivePoses = (0..<5).map { SLNotePocketGeometry.cardPoseTarget(index: $0, count: 5, scale: 1.0) }
+        for i in 1..<5 {
+            precondition(fivePoses[i].fanOffsetXPt > fivePoses[i - 1].fanOffsetXPt + 15.0)
+            precondition(fivePoses[i].fanAngleDeg > fivePoses[i - 1].fanAngleDeg + 5.0)
+        }
+        precondition(abs(fivePoses[0].fanAngleDeg - (-13.0)) < 1e-6 && abs(fivePoses[4].fanAngleDeg - 13.0) < 1e-6)
+        precondition(abs(fivePoses[0].fanOffsetXPt - (-46.0)) < 1e-4 && abs(fivePoses[4].fanOffsetXPt - 46.0) < 1e-4)
+        precondition(abs(fivePoses[2].fanLiftPt - 78.0) < 1e-6 && abs(fivePoses[0].fanLiftPt - 59.0) < 1e-6)
+
+        // R5.3: Pull displacement rubber-band & open release thresholds (68pt or 42pt + 650pt/s)
+        precondition(abs(SLNotePocketGeometry.pullDisplacement(rawUpward: 40.0) - 40.0) < 1e-6)
+        precondition(abs(SLNotePocketGeometry.pullDisplacement(rawUpward: 68.0) - 68.0) < 1e-6)
+        let pullHigh = SLNotePocketGeometry.pullDisplacement(rawUpward: 120.0)
+        precondition(pullHigh > 68.0 && pullHigh < 82.0)
+        precondition(!SLNotePocketGeometry.shouldOpenOnPullRelease(upwardPull: 40.0, upwardVelocity: 900.0))
+        precondition(!SLNotePocketGeometry.shouldOpenOnPullRelease(upwardPull: 60.0, upwardVelocity: 600.0))
+        precondition(SLNotePocketGeometry.shouldOpenOnPullRelease(upwardPull: 42.0, upwardVelocity: 650.0))
+        precondition(SLNotePocketGeometry.shouldOpenOnPullRelease(upwardPull: 68.0, upwardVelocity: 0.0))
+
+        // R5.4: Single-clock pocket controller staggered expand, lip-occluded hit-test, tap lift, pull rebound (<= 3pt overshoot) & collapse
+        let sampleNotes = Array(seed.notes.prefix(5))
+        precondition(sampleNotes.count == 5)
+        let pocketCtrl = SLNotePocketController()
+        pocketCtrl.syncArticles(sampleNotes)
+        var pocketClock: CFTimeInterval = 30.0
+        pocketCtrl.setExpanded(true, reduceMotion: false, now: pocketClock)
+        precondition(pocketCtrl.isExpanded && pocketCtrl.isAnimating)
+        // At +30ms: card 0 has started expanding (>0), while card 4 (delayed 96ms) has not moved yet
+        pocketCtrl.advanceClock(to: pocketClock + 0.030)
+        precondition((pocketCtrl.cardStates[sampleNotes[0].id]?.expand ?? 0) > 0.05)
+        precondition((pocketCtrl.cardStates[sampleNotes[4].id]?.expand ?? 1) < 1e-6)
+        for _ in 0..<180 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+        }
+        precondition(!pocketCtrl.isAnimating)
+        for art in sampleNotes {
+            precondition(abs((pocketCtrl.cardStates[art.id]?.expand ?? 0) - 1.0) < 0.01)
+        }
+
+        // Exposed card hit-test succeeds on topmost card's exposed tap point and strictly rejects touches below front lip
+        let expandedCards = pocketCtrl.buildRenderCards(articles: sampleNotes, pocketWidthPt: pocketW)
+        let topCard = expandedCards[4]
+        let topTapPt = SLNotePocketGeometry.exposedTapPoint(for: topCard, pocketBottomCenter: pocketBottomCenter)
+        precondition(SLNotePocketGeometry.hitTestExposedCard(point: topTapPt, cards: expandedCards, pocketOriginLT: pocketOriginLT, pocketWidth: pocketW, pocketBottomCenter: pocketBottomCenter) == topCard.articleID)
+        let belowLipPt = CGPoint(x: pocketBottomCenter.x, y: pocketBottomCenter.y - 24.0)
+        precondition(SLNotePocketGeometry.hitTestExposedCard(point: belowLipPt, cards: expandedCards, pocketOriginLT: pocketOriginLT, pocketWidth: pocketW, pocketBottomCenter: pocketBottomCenter) == nil)
+
+        // Tap card once -> lifts; second tap on same card -> opens; pull below threshold rebounds with <= 3pt overshoot
+        precondition(!pocketCtrl.tapCard(articleID: topCard.articleID, reduceMotion: false, now: pocketClock))
+        precondition(pocketCtrl.liftedArticleID == topCard.articleID)
+        precondition(pocketCtrl.tapCard(articleID: topCard.articleID, reduceMotion: false, now: pocketClock))
+        pocketCtrl.beginPull(articleID: topCard.articleID)
+        pocketCtrl.updatePull(articleID: topCard.articleID, rawUpwardPt: 36.0, upwardVelocity: 240.0)
+        precondition(!pocketCtrl.endPull(articleID: topCard.articleID, rawUpwardPt: 36.0, upwardVelocity: 240.0, reduceMotion: false, now: pocketClock))
+        var minReboundPull: Double = 0.0
+        for _ in 0..<140 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+            minReboundPull = min(minReboundPull, pocketCtrl.cardStates[topCard.articleID]?.pullPt ?? 0.0)
+        }
+        precondition(minReboundPull >= -Double(SLNotePocketGeometry.maxReboundOvershootPt) - 1e-6)
+
+        // Reverse-staggered collapse returns all cards to 0 and stops display link
+        pocketCtrl.setExpanded(false, reduceMotion: false, now: pocketClock)
+        for _ in 0..<180 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+        }
+        precondition(!pocketCtrl.isExpanded && !pocketCtrl.isAnimating)
+        for art in sampleNotes {
+            precondition(abs(pocketCtrl.cardStates[art.id]?.expand ?? 1.0) < 0.01)
+        }
+        // Reduce Motion immediate path leaves zero active clock
+        pocketCtrl.setExpanded(true, reduceMotion: true, now: pocketClock)
+        precondition(pocketCtrl.isExpanded && !pocketCtrl.isAnimating)
+        pocketCtrl.setExpanded(false, reduceMotion: true, now: pocketClock)
+        precondition(!pocketCtrl.isExpanded && !pocketCtrl.isAnimating)
+
+        // R5.5: Real cover texture left/right split-color diagnostic swap proof (Spec 7.3)
+        func sampleRGB(_ img: UIImage, normX: CGFloat, normY: CGFloat) -> (Int, Int, Int) {
+            guard let cg = img.cgImage else {
+                preconditionFailure("Unable to inspect rendered cover pixels")
+            }
+            let w = max(1, cg.width)
+            let h = max(1, cg.height)
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ok = rgba.withUnsafeMutableBytes { ptr -> Bool in
+                guard let base = ptr.baseAddress,
+                      let ctx = CGContext(
+                        data: base,
+                        width: w,
+                        height: h,
+                        bitsPerComponent: 8,
+                        bytesPerRow: w * 4,
+                        space: cs,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                      ) else {
+                    return false
+                }
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            precondition(ok)
+            let x = min(w - 1, max(0, Int(CGFloat(w) * normX)))
+            let y = min(h - 1, max(0, Int(CGFloat(h) * normY)))
+            let off = (y * w + x) * 4
+            return (Int(rgba[off]), Int(rgba[off + 1]), Int(rgba[off + 2]))
+        }
+        let coverRedBlue = SLNoteCoverRenderer.renderUIImage(
+            articleID: 9901, subjectID: 1, title: "透色验证", indexBadge: "01",
+            sizePt: CGSize(width: 120, height: 90), scale: 1.0,
+            diagnosticSplitColors: (UIColor(red: 0.92, green: 0.14, blue: 0.14, alpha: 1), UIColor(red: 0.12, green: 0.30, blue: 0.94, alpha: 1))
+        )
+        let coverBlueRed = SLNoteCoverRenderer.renderUIImage(
+            articleID: 9901, subjectID: 1, title: "透色验证", indexBadge: "01",
+            sizePt: CGSize(width: 120, height: 90), scale: 1.0,
+            diagnosticSplitColors: (UIColor(red: 0.12, green: 0.30, blue: 0.94, alpha: 1), UIColor(red: 0.92, green: 0.14, blue: 0.14, alpha: 1))
+        )
+        let rbL = sampleRGB(coverRedBlue, normX: 0.20, normY: 0.78)
+        let rbR = sampleRGB(coverRedBlue, normX: 0.80, normY: 0.78)
+        let brL = sampleRGB(coverBlueRed, normX: 0.20, normY: 0.78)
+        let brR = sampleRGB(coverBlueRed, normX: 0.80, normY: 0.78)
+        precondition(rbL.0 > rbL.2 + 120 && rbR.2 > rbR.0 + 120)
+        precondition(brL.2 > brL.0 + 120 && brR.0 > brR.2 + 120)
+
+        try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery, layout, graph, models, optical archive, frosted pocket and remote protocol OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }
 }
 #endif

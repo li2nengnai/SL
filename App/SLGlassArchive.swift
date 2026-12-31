@@ -1,5 +1,7 @@
+import QuartzCore
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // MARK: - 1. Eight-Module Archive Descriptor & Read-Only Precomputed Hall Snapshot
 
@@ -553,137 +555,1070 @@ struct SLStudyHallSnapshot: Equatable {
     }
 }
 
-// MARK: - 2. 3D Curved Glass Spatial Coordinates & C1-Continuous Projection
+// MARK: - 2. Reference A 3D Curved Glass Spatial Coordinates, Inner Pages & Projected-Polygon HitTest (Spec 5.2 & 5.5)
 
 enum SLGlassArchiveProjection {
     static let referenceStageWidth: CGFloat = 393.0
+    static let referenceStageHeight: CGFloat = 252.0
     static let stageHeight: CGFloat = 272.0
-    static let inspectStageHeight: CGFloat = 340.0
-    static let scrollStep: CGFloat = 104.0
+    static let sliceBaseWidth: CGFloat = 152.0
+    static let sliceBaseHeight: CGFloat = 178.0
+    static let sliceCornerRadius: CGFloat = 12.0
+    static let focalLengthBase: CGFloat = 620.0
+    static let maxInspectZoom: CGFloat = 1.34
     static let perspective: CGFloat = 0.34
-    static let basePitchDegrees: Double = -5.0
 
     struct SlicePose: Equatable {
-        let signedDistance: Double
+        let index: Int
+        let signedDistance: Double      // d = i - q
         let absDistance: Double
-        let angleDegrees: Double
-        let offsetXAt393: Double
-        let centerX: CGFloat
-        let centerY: CGFloat
-        let scale: CGFloat
+        let scaleA: CGFloat             // a = W / 393
+        let scaleB: CGFloat             // b = min(a, H / 252)
+        let focusWeight: CGFloat        // h = exp(-1.45 * d^2)
+        let centerX: CGFloat            // X = a * (102 + 27q + 35d + 19*tanh(d))
+        let centerY: CGFloat            // Y = H/2 + b * (5 + 8*(1 - exp(-0.30*d^2)))
+        let centerZ: CGFloat            // Z = -b * 20 * ln(1 + d^2)
+        let phiDegrees: Double          // (18 + 16*h) * tanh((1.6 - d) / 0.80)
+        let yawDegrees: Double          // -90 + phi + 16*k*h
+        let pitchDegrees: Double        // -6 + 2*k
+        let focalLength: CGFloat        // f = 620 * b
         let zIndex: Double
-        let focusWeight: CGFloat
     }
 
-    /// Y-axis oblique perspective angle:
-    /// - Normal browse (`inspectProgress = 0`): `50° + 33° * (1 - exp(-0.74 * r))` (`50°` at focus, `~82°` far).
-    /// - Close-up inspect (`inspectProgress = 1`): focal slice unfolds from `50°` down to `36°`.
-    static func angleDegrees(forDistance r: Double, inspectProgress: Double = 0.0) -> Double {
-        let clamped = max(0.0, r)
-        let baseAngle = 50.0 + 33.0 * (1.0 - exp(-0.74 * clamped))
-        let inspect = min(1.0, max(0.0, inspectProgress))
-        guard inspect > 0.0001 else { return baseAngle }
-        let focalRelief = 14.0 * inspect * exp(-3.2 * clamped * clamped)
-        return baseAngle - focalRelief
+    struct InspectFit: Equatable {
+        let zoomScale: CGFloat          // 1.0 ... 1.34
+        let pivot: CGPoint
+        let shift: CGSize
+        static let identity = InspectFit(zoomScale: 1.0, pivot: .zero, shift: .zero)
     }
 
-    /// C1-continuous horizontal spacing at `r = 1` (`X(1) = 88`, `X'(1-) = X'(1+) = 56`):
-    /// - `r <= 1`: `88 * r + 32 * r² * (1 - r)`
-    /// - `r > 1`:  `88 + 112 * (1 - exp(-0.50 * (r - 1)))`
-    static func horizontalOffset(forDistance r: Double) -> Double {
-        let clamped = max(0.0, r)
-        if clamped <= 1.0 {
-            return 88.0 * clamped + 32.0 * clamped * clamped * (1.0 - clamped)
-        }
-        return 88.0 + 112.0 * (1.0 - exp(-0.50 * (clamped - 1.0)))
+    struct InnerPageSpec: Equatable {
+        let tier: Int                   // 2 = back (132x157), 1 = mid (135x159), 0 = front (138x161)
+        let width: CGFloat
+        let height: CGFloat
+        let exposePt: CGFloat
+        let shiftXPt: CGFloat
+        let localYawDegrees: Double
+        let rollDegrees: Double
+        let localZOffsetPt: CGFloat
+        let tipBendPt: CGFloat
     }
 
-    /// Depth scale: `1 - 0.20 * (1 - exp(-0.65 * r))`
-    static func scale(forDistance r: Double) -> CGFloat {
-        let clamped = max(0.0, r)
-        return CGFloat(1.0 - 0.20 * (1.0 - exp(-0.65 * clamped)))
-    }
-
-    /// Vertical arc: `136 - 7 * exp(-1.6 * r²) + 8 * (1 - exp(-0.45 * r))`
-    static func centerY(forDistance r: Double) -> CGFloat {
-        let clamped = max(0.0, r)
-        let y = 136.0 - 7.0 * exp(-1.6 * clamped * clamped) + 8.0 * (1.0 - exp(-0.45 * clamped))
-        return CGFloat(y)
-    }
-
-    /// Smoothstep focus weight: `t = clamp(1 - |d| / 0.80, 0, 1)`, `focus = t²(3 - 2t)`
-    static func focusWeight(forSignedDistance d: Double) -> CGFloat {
-        let t = min(1.0, max(0.0, 1.0 - abs(d) / 0.80))
-        return CGFloat(t * t * (3.0 - 2.0 * t))
-    }
-
-    static func pose(index: Int, q: Double, stageWidth: CGFloat, inspectProgress: Double = 0.0) -> SlicePose {
-        let w = max(240.0, stageWidth)
+    /// Exact Spec 5.2 camera & slice pose formula.
+    static func pose(
+        index: Int,
+        q: Double,
+        stageWidth: CGFloat,
+        stageHeight: CGFloat = referenceStageHeight,
+        inspectProgress: Double = 0.0
+    ) -> SlicePose {
+        let w = max(240.0, Double(stageWidth))
+        let hStage = max(180.0, Double(stageHeight))
+        let a = w / Double(referenceStageWidth)
+        let b = min(a, hStage / Double(referenceStageHeight))
         let d = Double(index) - q
         let r = abs(d)
-        let signD: Double = d == 0.0 ? 0.0 : (d > 0.0 ? 1.0 : -1.0)
-        let rawX = horizontalOffset(forDistance: r)
-        let cx = w * 0.5 + CGFloat(signD * rawX) * (w / referenceStageWidth)
-        let cy = centerY(forDistance: r)
-        let sc = scale(forDistance: r)
+        let h = exp(-1.45 * d * d)
+        let k = min(1.0, max(0.0, inspectProgress))
+
+        let x = a * (102.0 + 27.0 * q + 35.0 * d + 19.0 * tanh(d))
+        let y = hStage * 0.5 + b * (5.0 + 8.0 * (1.0 - exp(-0.30 * d * d)))
+        let z = -b * 20.0 * log(1.0 + d * d)
+        let phi = (18.0 + 16.0 * h) * tanh((1.6 - d) / 0.80)
+        let yaw = -90.0 + phi + 16.0 * k * h
+        let pitch = -6.0 + 2.0 * k
+        let f = Double(focalLengthBase) * b
+
         return SlicePose(
+            index: index,
             signedDistance: d,
             absDistance: r,
-            angleDegrees: angleDegrees(forDistance: r, inspectProgress: inspectProgress),
-            offsetXAt393: rawX,
-            centerX: cx,
-            centerY: cy,
-            scale: sc,
-            zIndex: 100.0 - r,
-            focusWeight: focusWeight(forSignedDistance: d)
+            scaleA: CGFloat(a),
+            scaleB: CGFloat(b),
+            focusWeight: CGFloat(h),
+            centerX: CGFloat(x),
+            centerY: CGFloat(y),
+            centerZ: CGFloat(z),
+            phiDegrees: phi,
+            yawDegrees: yaw,
+            pitchDegrees: pitch,
+            focalLength: CGFloat(f),
+            zIndex: 100.0 - r
         )
     }
 
-    /// Cosine-projected 2D hit rectangle in stage coordinates so neighbor taps land accurately on the visible oblique plate.
-    static func hitRect(index: Int, q: Double, stageWidth: CGFloat) -> CGRect {
-        let p = pose(index: index, q: q, stageWidth: stageWidth)
-        let rad = p.angleDegrees * .pi / 180.0
-        let projectedW = max(26.0, SLArchiveSliceSurface.sliceWidth * CGFloat(cos(rad)) * p.scale)
-        let projectedH = SLArchiveSliceSurface.sliceHeight * p.scale
-        return CGRect(
-            x: p.centerX - projectedW * 0.5,
-            y: p.centerY - projectedH * 0.5,
-            width: projectedW,
-            height: projectedH
-        )
-    }
-
-    /// Front-face priority + Voronoi horizontal partition so every visible slice (`0..<8`) is cleanly hittable at its 3D center.
-    static func hitTest(point: CGPoint, count: Int, q: Double, stageWidth: CGFloat) -> Int? {
-        guard count > 0 else { return nil }
-        let poses = (0..<count).map { pose(index: $0, q: q, stageWidth: stageWidth) }
-        if let focalIdx = (0..<count).min(by: { poses[$0].absDistance < poses[$1].absDistance }),
-           poses[focalIdx].absDistance < 0.45 {
-            let rawFocalRect = hitRect(index: focalIdx, q: q, stageWidth: stageWidth)
-            let maxSafeHalfW = min(rawFocalRect.width * 0.5, 42.0 * (stageWidth / referenceStageWidth))
-            let safeFocalRect = CGRect(
-                x: poses[focalIdx].centerX - maxSafeHalfW,
-                y: rawFocalRect.minY - 6.0,
-                width: maxSafeHalfW * 2.0,
-                height: rawFocalRect.height + 12.0
+    /// Exact Spec 5.5 three-layer inner paper sheet specs (returned in back -> mid -> front draw order).
+    /// Overshoot is clamped to `<= 2pt` per Spec 6.1 so sheets never pierce glass bottom.
+    static func innerPageSpecs(
+        scaleB b: CGFloat,
+        browseSettle: Double,
+        pageProgress: SIMD3<Double>
+    ) -> [InnerPageSpec] {
+        let settle = min(1.0, max(0.0, browseSettle))
+        // Ordered back (tier 2) -> mid (tier 1) -> front (tier 0)
+        let rawConfigs: [(tier: Int, w: CGFloat, h: CGFloat, browseExp: CGFloat, inspectExp: CGFloat, dx: CGFloat, yaw: Double, roll: Double, zOff: CGFloat, p: Double)] = [
+            (2, 132, 157, 4.0, 29.0, -10.0, -8.0, -4.0, -1.6, pageProgress.x),
+            (1, 135, 159, 2.0, 19.0,  -4.0, -3.0, -1.5,  0.0, pageProgress.y),
+            (0, 138, 161, 0.0, 10.0,   3.0,  3.0,  1.5,  1.6, pageProgress.z),
+        ]
+        return rawConfigs.map { cfg in
+            let restExp: CGFloat = -4.0
+            let settledBrowseExp = restExp + (cfg.browseExp - restExp) * CGFloat(settle)
+            let span = cfg.inspectExp - settledBrowseExp
+            let rawInspectExp = settledBrowseExp + span * CGFloat(cfg.p)
+            // Spec 6.1: max overshoot <= 2pt above inspect target and never below rest (-4pt)
+            let clampedExp = min(cfg.inspectExp + 2.0, max(restExp, rawInspectExp))
+            let pClamped = min(1.12, max(0.0, cfg.p))
+            return InnerPageSpec(
+                tier: cfg.tier,
+                width: cfg.w * b,
+                height: cfg.h * b,
+                exposePt: clampedExp * b,
+                shiftXPt: cfg.dx * CGFloat(pClamped) * b,
+                localYawDegrees: cfg.yaw * pClamped,
+                rollDegrees: cfg.roll * pClamped,
+                localZOffsetPt: cfg.zOff * b,
+                tipBendPt: min(4.5, CGFloat(1.2 + 3.3 * min(1.0, pClamped))) * b
             )
-            if safeFocalRect.contains(point) {
-                return focalIdx
+        }
+    }
+
+    /// Exact curved-surface perspective projection matching `App/SLArchive.metal` vertex shader byte-for-byte.
+    static func projectLocalPoint(
+        u: Double,
+        v: Double,
+        pose: SlicePose,
+        inspectFit: InspectFit = .identity
+    ) -> CGPoint {
+        let b = Double(pose.scaleB)
+        let lx = 76.0 * b * u
+        let ly = b * (89.0 * v - 3.2 * (1.0 - u * u))
+        let lz = b * (6.4 * u * u + 1.8 * u * v + 1.2 * v * v)
+        return projectRotated(localPoint: SIMD3<Double>(lx, ly, lz), pose: pose, inspectFit: inspectFit)
+    }
+
+    private static func projectRotated(
+        localPoint p: SIMD3<Double>,
+        pose: SlicePose,
+        inspectFit: InspectFit
+    ) -> CGPoint {
+        let yaw = pose.yawDegrees * .pi / 180.0
+        let pitch = pose.pitchDegrees * .pi / 180.0
+        let cy = cos(yaw), sy = sin(yaw)
+        let r1 = SIMD3<Double>(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z)
+        let cx = cos(pitch), sx = sin(pitch)
+        let rot = SIMD3<Double>(r1.x, cx * r1.y - sx * r1.z, sx * r1.y + cx * r1.z)
+
+        let f = Double(pose.focalLength)
+        let denom = max(f * 0.15, f - Double(pose.centerZ) - rot.z)
+        let px = Double(pose.centerX) + f * rot.x / denom
+        let py = Double(pose.centerY) - f * rot.y / denom
+
+        let zoom = Double(inspectFit.zoomScale)
+        let zx = Double(inspectFit.pivot.x) + (px - Double(inspectFit.pivot.x)) * zoom + Double(inspectFit.shift.width)
+        let zy = Double(inspectFit.pivot.y) + (py - Double(inspectFit.pivot.y)) * zoom + Double(inspectFit.shift.height)
+        return CGPoint(x: zx, y: zy)
+    }
+
+    /// Computes close-up inspect zoom (`<= 1.34x`) & recentering around focal slice + 3 fanned pages (Spec 5.2).
+    static func inspectFit(
+        focalIndex: Int,
+        q: Double,
+        stageWidth: CGFloat,
+        stageHeight: CGFloat,
+        inspectProgress k: Double,
+        pageProgress: SIMD3<Double>
+    ) -> InspectFit {
+        let clampedK = min(1.0, max(0.0, k))
+        let focalPose = pose(index: focalIndex, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: clampedK)
+        let pivot = CGPoint(x: focalPose.centerX, y: focalPose.centerY)
+        guard clampedK > 0.0005 else {
+            return InspectFit(zoomScale: 1.0, pivot: pivot, shift: .zero)
+        }
+
+        var minX = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+
+        func include(_ pt: CGPoint) {
+            minX = min(minX, pt.x)
+            maxX = max(maxX, pt.x)
+            minY = min(minY, pt.y)
+            maxY = max(maxY, pt.y)
+        }
+
+        for u in [-1.0, 0.0, 1.0] {
+            for v in [-1.0, 1.0] {
+                include(projectLocalPoint(u: u, v: v, pose: focalPose))
             }
         }
-        let withinBand = (0..<count).filter { idx in
-            let p = poses[idx]
-            let halfH = SLArchiveSliceSurface.sliceHeight * p.scale * 0.5 + 14.0
-            return point.y >= (p.centerY - halfH) && point.y <= (p.centerY + halfH)
+
+        let specs = innerPageSpecs(scaleB: focalPose.scaleB, browseSettle: 1.0, pageProgress: pageProgress)
+        let pocketHalfH = Double(sliceBaseHeight * 0.5 * focalPose.scaleB)
+        for spec in specs {
+            let topLocalY = pocketHalfH + Double(spec.exposePt)
+            for sx in [-1.0, 1.0] {
+                let pt = SIMD3<Double>(
+                    sx * Double(spec.width * 0.5) + Double(spec.shiftXPt),
+                    topLocalY,
+                    Double(spec.tipBendPt + spec.localZOffsetPt)
+                )
+                include(projectRotated(localPoint: pt, pose: focalPose, inspectFit: .identity))
+            }
         }
-        let pool = withinBand.isEmpty ? Array(0..<count) : withinBand
-        return pool.min { idxA, idxB in
-            abs(point.x - poses[idxA].centerX) < abs(point.x - poses[idxB].centerX)
+
+        let bboxW = max(1.0, maxX - minX)
+        let bboxH = max(1.0, maxY - minY)
+        // Spec 5.2: >= 8pt top/bottom, >= 12pt left/right; zoom capped at 1.34x
+        let availW = max(40.0, stageWidth - 24.0)
+        let availH = max(40.0, stageHeight - 16.0)
+        let targetZoom = min(maxInspectZoom, min(availW / bboxW, availH / bboxH))
+        let zoom = 1.0 + (max(1.0, targetZoom) - 1.0) * CGFloat(clampedK)
+
+        let bboxCenterX = (minX + maxX) * 0.5
+        let bboxCenterY = (minY + maxY) * 0.5
+        let zoomedCenterX = pivot.x + (bboxCenterX - pivot.x) * zoom
+        let zoomedCenterY = pivot.y + (bboxCenterY - pivot.y) * zoom
+        let shiftX = (stageWidth * 0.5 - zoomedCenterX) * CGFloat(clampedK)
+        let shiftY = (stageHeight * 0.46 - zoomedCenterY) * CGFloat(clampedK)
+        return InspectFit(zoomScale: zoom, pivot: pivot, shift: CGSize(width: shiftX, height: shiftY))
+    }
+
+    /// Floating focus label rectangle in stage coordinates (Spec 5.5: 134x86 browse, 166x108 inspect).
+    static func floatingLabelRect(
+        focalIndex: Int,
+        q: Double,
+        stageWidth: CGFloat,
+        stageHeight: CGFloat,
+        inspectProgress k: Double,
+        inspectFit: InspectFit = .identity
+    ) -> CGRect {
+        let clampedK = CGFloat(min(1.0, max(0.0, k)))
+        let width: CGFloat = 134.0 + (166.0 - 134.0) * clampedK
+        let height: CGFloat = 86.0 + (108.0 - 86.0) * clampedK
+        let focalPose = pose(index: focalIndex, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: Double(clampedK))
+        let focalX = inspectFit.pivot.x + (focalPose.centerX - inspectFit.pivot.x) * inspectFit.zoomScale + inspectFit.shift.width
+        let left = min(max(16.0, focalX - 123.0), max(16.0, stageWidth - width - 16.0))
+        let firstAvoid: CGFloat = focalIndex == 0 ? -12.0 : 0.0
+        let centerY = max(height * 0.5 + 8.0, min(stageHeight - height * 0.5 - 8.0, focalPose.centerY - 21.0 + firstAvoid))
+        return CGRect(x: left, y: centerY - height * 0.5, width: width, height: height)
+    }
+
+    /// Projected 2D quad corners of a slice reusing exact rendering vertices (Spec 5.2).
+    static func projectedQuad(
+        index: Int,
+        q: Double,
+        stageWidth: CGFloat,
+        stageHeight: CGFloat = referenceStageHeight,
+        inspectProgress: Double = 0.0,
+        inspectFit: InspectFit = .identity
+    ) -> [CGPoint] {
+        let p = pose(index: index, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: inspectProgress)
+        return [
+            projectLocalPoint(u: -1.0, v: 1.0, pose: p, inspectFit: inspectFit),
+            projectLocalPoint(u:  1.0, v: 1.0, pose: p, inspectFit: inspectFit),
+            projectLocalPoint(u:  1.0, v: -1.0, pose: p, inspectFit: inspectFit),
+            projectLocalPoint(u: -1.0, v: -1.0, pose: p, inspectFit: inspectFit),
+        ]
+    }
+
+    private static func pointInPolygon(_ pt: CGPoint, polygon: [CGPoint], padX: CGFloat = 4.0) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var minX = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for v in polygon {
+            minX = min(minX, v.x); maxX = max(maxX, v.x)
+            minY = min(minY, v.y); maxY = max(maxY, v.y)
+        }
+        guard pt.x >= minX - padX && pt.x <= maxX + padX && pt.y >= minY - 4 && pt.y <= maxY + 4 else {
+            return false
+        }
+        // Thin near-edge-on slice comfort hit box when projected width < 22pt
+        if (maxX - minX) < 22.0 {
+            let cx = (minX + maxX) * 0.5
+            return abs(pt.x - cx) <= 14.0 && pt.y >= minY - 4.0 && pt.y <= maxY + 4.0
+        }
+        var inside = false
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            let vi = polygon[i]
+            let vj = polygon[j]
+            if ((vi.y > pt.y) != (vj.y > pt.y)) &&
+                (pt.x < (vj.x - vi.x) * (pt.y - vi.y) / max(1e-5, abs(vj.y - vi.y)) * (vj.y > vi.y ? 1.0 : -1.0) + vi.x) {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
+
+    /// Projected-polygon front-to-back hit test reusing exact rendered slice vertices (Spec 5.2).
+    static func hitTest(
+        point: CGPoint,
+        count: Int,
+        q: Double,
+        stageWidth: CGFloat,
+        stageHeight: CGFloat = referenceStageHeight,
+        inspectProgress: Double = 0.0
+    ) -> Int? {
+        guard count > 0 else { return nil }
+        let poses = (0..<count).map {
+            pose(index: $0, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: inspectProgress)
+        }
+        // Front-to-back order (higher centerZ = closer to camera; ties broken by smaller absDistance)
+        let frontToBack = (0..<count).sorted { a, b in
+            if abs(poses[a].centerZ - poses[b].centerZ) > 0.25 {
+                return poses[a].centerZ > poses[b].centerZ
+            }
+            return poses[a].absDistance < poses[b].absDistance
+        }
+        for idx in frontToBack {
+            let quad = projectedQuad(
+                index: idx,
+                q: q,
+                stageWidth: stageWidth,
+                stageHeight: stageHeight,
+                inspectProgress: inspectProgress
+            )
+            if pointInPolygon(point, polygon: quad) {
+                return idx
+            }
+        }
+        // Comfort fallback inside slice vertical band for gaps between oblique slices
+        let bandCandidates = frontToBack.filter { idx in
+            let p = poses[idx]
+            let halfH = sliceBaseHeight * 0.5 * p.scaleB + 12.0
+            return point.y >= p.centerY - halfH && point.y <= p.centerY + halfH
+        }
+        guard !bandCandidates.isEmpty else { return nil }
+        let nearest = bandCandidates.min { abs(point.x - poses[$0].centerX) < abs(point.x - poses[$1].centerX) }
+        if let nearest, abs(point.x - poses[nearest].centerX) <= 30.0 * poses[nearest].scaleA {
+            return nearest
+        }
+        return nil
+    }
+}
+
+// MARK: - 3. Single-Writer Analytic Spring, Focus Controller & UIKit Stage Gesture Bridge (R2)
+
+struct SLArchiveSpring: Equatable {
+    static let horizontalSnapOmega: Double = 25.0
+    static let horizontalSnapZeta: Double = 0.94
+
+    let omega: Double
+    let zeta: Double
+    let initialPosition: Double
+    let initialVelocity: Double
+    let target: Double
+
+    /// Exact analytic solution of `x'' + 2ζω·x' + ω²(x - target) = 0` evaluated at real elapsed seconds `t`.
+    func sample(at elapsed: Double) -> (position: Double, velocity: Double) {
+        let t = max(0.0, elapsed)
+        let e0 = initialPosition - target
+        let v0 = initialVelocity
+        if abs(zeta - 1.0) < 1e-6 {
+            let c = v0 + omega * e0
+            let decay = exp(-omega * t)
+            let e = (e0 + c * t) * decay
+            let v = (c - omega * (e0 + c * t)) * decay
+            return (target + e, v)
+        } else if zeta < 1.0 {
+            let wd = omega * sqrt(max(1e-9, 1.0 - zeta * zeta))
+            let a = e0
+            let b = (v0 + zeta * omega * e0) / wd
+            let decay = exp(-zeta * omega * t)
+            let cosT = cos(wd * t)
+            let sinT = sin(wd * t)
+            let e = decay * (a * cosT + b * sinT)
+            let v = decay * ((b * wd - zeta * omega * a) * cosT - (a * wd + zeta * omega * b) * sinT)
+            return (target + e, v)
+        } else {
+            let s = omega * sqrt(max(1e-9, zeta * zeta - 1.0))
+            let r1 = -zeta * omega + s
+            let r2 = -zeta * omega - s
+            let c1 = (v0 - r2 * e0) / (r1 - r2)
+            let c2 = e0 - c1
+            let e1 = c1 * exp(r1 * t)
+            let e2 = c2 * exp(r2 * t)
+            return (target + e1 + e2, c1 * r1 * exp(r1 * t) + c2 * r2 * exp(r2 * t))
         }
     }
 }
 
-// MARK: - 3. iOS 18+ Guarded Zoom Transition Source Helper
+/// High-frequency continuous stage state observed exclusively by the 3D archive stage & Metal renderer.
+/// Isolates 120Hz motion (`q`, inspect `k`, 3-page staggered fan) from detail text and header layout.
+@MainActor
+final class SLArchiveMotionState: ObservableObject {
+    @Published var continuousQ: Double
+    @Published var inspectProgress: Double = 0.0
+    @Published var pageProgress: SIMD3<Double> = SIMD3<Double>(0, 0, 0)
+    @Published var browsePageSettle: Double = 1.0
+
+    init(initialQ: Double) {
+        self.continuousQ = initialQ
+    }
+}
+
+/// Weak proxy target preventing `CADisplayLink` retain cycles; fires synchronously on main RunLoop vsync.
+@MainActor
+private final class SLArchiveDisplayLinkProxy: NSObject {
+    weak var owner: SLArchiveFocusController?
+
+    init(owner: SLArchiveFocusController) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        owner?.handleDisplayLinkTick(link)
+    }
+}
+
+/// Non-actor-isolated handle ensuring `CADisplayLink` is always invalidated on deallocation without Swift 6 actor warnings.
+final class SLArchiveDisplayLinkHandle {
+    var link: CADisplayLink?
+
+    func invalidate() {
+        link?.invalidate()
+        link = nil
+    }
+
+    deinit {
+        link?.invalidate()
+    }
+}
+
+/// Single writer for continuous position `q`, settled `committedIndex`, and zero-overlap `textOpacity`.
+/// Eliminates bidirectional scroll/binding feedback loops and overlapping cross-module text animations.
+@MainActor
+final class SLArchiveFocusController: ObservableObject {
+    static let settlePositionTolerance: Double = 0.012
+    static let settleVelocityTolerance: Double = 0.12
+    static let requiredSettledSamples: Int = 2
+    static let fadeOutStartDeviation: Double = 0.08
+    static let fadeOutEndDeviation: Double = 0.30
+    static let textFadeInDuration: Double = 0.09
+    static let rubberBandLimit: Double = 0.22
+    static let velocityProjectionGain: Double = 0.14
+    static let velocityProjectionMax: Double = 2.2
+    static let dragStepAt393: Double = 76.0
+
+    static let inspectCameraOmega: Double = 20.0
+    static let inspectCameraZeta: Double = 0.94
+    static let pageFanOmega: Double = 21.0
+    static let pageFanZeta: Double = 0.78
+    static let pageStaggerDelays: SIMD3<Double> = SIMD3<Double>(0.0, 0.028, 0.056)
+
+    let motionState: SLArchiveMotionState
+
+    @Published private(set) var committedIndex: Int
+    @Published private(set) var targetIndex: Int
+    @Published private(set) var isSettled: Bool = true
+    @Published private(set) var textOpacity: Double = 1.0
+    @Published private(set) var pendingInspectTarget: Int? = nil
+
+    var itemCount: Int = 8
+    var onCommitIndex: ((Int) -> Void)?
+    var onTriggerPendingInspect: (() -> Void)?
+
+    private var isDragging = false
+    private var dragStartQ: Double = 0
+    private var currentVelocityQ: Double = 0
+    private var activeSpring: SLArchiveSpring?
+    private var springStartTime: CFTimeInterval = 0
+    private var settledSampleStreak: Int = 0
+    private var fadeInStartTime: CFTimeInterval?
+    private var fadeInInitialOpacity: Double = 0
+    private var inspectSpring: SLArchiveSpring?
+    private var inspectStartTime: CFTimeInterval = 0
+    private var inspectVelocity: Double = 0
+    private var pageSprings: [SLArchiveSpring?] = [nil, nil, nil]
+    private var pageStartTimes: [CFTimeInterval] = [0, 0, 0]
+    private var pageVelocities: SIMD3<Double> = SIMD3<Double>(0, 0, 0)
+    private var browseSettleStartTime: CFTimeInterval?
+    private var currentReduceMotion: Bool = false
+    private var lastHapticIndex: Int
+    private let displayLinkHandle = SLArchiveDisplayLinkHandle()
+
+    init(initialIndex: Int = SLStudyHallSnapshot.defaultFocusIndex, itemCount: Int = 8) {
+        let clamped = min(max(0, initialIndex), max(0, itemCount - 1))
+        self.itemCount = max(1, itemCount)
+        self.committedIndex = clamped
+        self.targetIndex = clamped
+        self.lastHapticIndex = clamped
+        self.motionState = SLArchiveMotionState(initialQ: Double(clamped))
+    }
+
+    static func applyBoundaryRubberBand(_ rawQ: Double, itemCount: Int) -> Double {
+        let maxIdx = Double(max(0, itemCount - 1))
+        if rawQ < 0 {
+            let e = -rawQ
+            return -rubberBandLimit * (1.0 - exp(-e / rubberBandLimit))
+        }
+        if rawQ > maxIdx {
+            let e = rawQ - maxIdx
+            return maxIdx + rubberBandLimit * (1.0 - exp(-e / rubberBandLimit))
+        }
+        return rawQ
+    }
+
+    static func projectedTargetIndex(q: Double, velocityQ: Double, itemCount: Int) -> Int {
+        guard itemCount > 1 else { return 0 }
+        let delta = min(velocityProjectionMax, max(-velocityProjectionMax, velocityProjectionGain * velocityQ))
+        let raw = Int((q + delta).rounded())
+        return min(itemCount - 1, max(0, raw))
+    }
+
+    static func dragTextOpacity(continuousQ: Double, committedIndex: Int) -> Double {
+        let d = abs(continuousQ - Double(committedIndex))
+        if d <= fadeOutStartDeviation { return 1.0 }
+        if d >= fadeOutEndDeviation { return 0.0 }
+        let t = (d - fadeOutStartDeviation) / (fadeOutEndDeviation - fadeOutStartDeviation)
+        return 1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    func beginDrag() {
+        stopDisplayLink()
+        activeSpring = nil
+        fadeInStartTime = nil
+        browseSettleStartTime = nil
+        settledSampleStreak = 0
+        pendingInspectTarget = nil
+        isDragging = true
+        isSettled = false
+        dragStartQ = motionState.continuousQ
+        currentVelocityQ = 0
+        motionState.browsePageSettle = 0.0
+    }
+
+    func updateDrag(translationX: CGFloat, velocityX: CGFloat, stageWidth: CGFloat) {
+        guard isDragging else { return }
+        let a = max(240.0, Double(stageWidth)) / Double(SLGlassArchiveProjection.referenceStageWidth)
+        let denom = max(1.0, Self.dragStepAt393 * a)
+        let rawQ = dragStartQ - Double(translationX) / denom
+        let nextQ = Self.applyBoundaryRubberBand(rawQ, itemCount: itemCount)
+        motionState.continuousQ = nextQ
+        currentVelocityQ = -Double(velocityX) / denom
+        textOpacity = Self.dragTextOpacity(continuousQ: nextQ, committedIndex: committedIndex)
+    }
+
+    func endDrag(
+        velocityX: CGFloat,
+        stageWidth: CGFloat,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        guard isDragging else { return }
+        isDragging = false
+        currentReduceMotion = reduceMotion
+        let a = max(240.0, Double(stageWidth)) / Double(SLGlassArchiveProjection.referenceStageWidth)
+        let denom = max(1.0, Self.dragStepAt393 * a)
+        let vq = -Double(velocityX) / denom
+        currentVelocityQ = vq
+        let nextTarget = Self.projectedTargetIndex(q: motionState.continuousQ, velocityQ: vq, itemCount: itemCount)
+        launchSpring(to: nextTarget, initialVelocity: vq, reduceMotion: reduceMotion, now: now)
+    }
+
+    /// Single entry point for tapping a neighbor slice, control bar arrows, VoiceOver adjustment, or external sync.
+    func selectTarget(
+        _ index: Int,
+        reduceMotion: Bool,
+        recordInspectIfSameTarget: Bool = false,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        let clamped = min(max(0, index), max(0, itemCount - 1))
+        currentReduceMotion = reduceMotion
+        if isDragging {
+            isDragging = false
+        }
+        if !isSettled && clamped == targetIndex && recordInspectIfSameTarget {
+            pendingInspectTarget = clamped
+            return
+        }
+        pendingInspectTarget = recordInspectIfSameTarget && clamped == targetIndex ? clamped : nil
+        if isSettled && clamped == committedIndex && abs(motionState.continuousQ - Double(clamped)) < Self.settlePositionTolerance {
+            targetIndex = clamped
+            motionState.continuousQ = Double(clamped)
+            textOpacity = 1.0
+            if recordInspectIfSameTarget {
+                pendingInspectTarget = nil
+                onTriggerPendingInspect?()
+            }
+            return
+        }
+        launchSpring(to: clamped, initialVelocity: currentVelocityQ, reduceMotion: reduceMotion, now: now)
+    }
+
+    func syncExternalIndex(_ index: Int, reduceMotion: Bool) {
+        let clamped = min(max(0, index), max(0, itemCount - 1))
+        guard clamped != targetIndex else { return }
+        selectTarget(clamped, reduceMotion: reduceMotion)
+    }
+
+    func pause() {
+        stopDisplayLink()
+        if isDragging {
+            isDragging = false
+        }
+        if let spring = activeSpring {
+            activeSpring = nil
+            settledSampleStreak = 0
+            pendingInspectTarget = nil
+            let finalTarget = min(max(0, Int(spring.target.rounded())), max(0, itemCount - 1))
+            motionState.continuousQ = Double(finalTarget)
+            currentVelocityQ = 0
+            commitSettledTarget(finalTarget, at: CACurrentMediaTime(), reduceMotion: true)
+        } else if fadeInStartTime != nil {
+            fadeInStartTime = nil
+            textOpacity = 1.0
+        }
+        if let insp = inspectSpring {
+            inspectSpring = nil
+            inspectVelocity = 0
+            motionState.inspectProgress = insp.target
+        }
+        for i in 0..<3 {
+            if let ps = pageSprings[i] {
+                pageSprings[i] = nil
+                motionState.pageProgress[i] = ps.target
+                pageVelocities[i] = 0
+            }
+        }
+        if browseSettleStartTime != nil {
+            browseSettleStartTime = nil
+            motionState.browsePageSettle = 1.0
+        }
+    }
+
+    /// Drives inspect camera (`ω=20, ζ=0.94`) and 3-layer staggered inner pages (`ω=21, ζ=0.78`, `0/28/56ms`, reverse on collapse).
+    func setInspectTarget(
+        _ inspecting: Bool,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        currentReduceMotion = reduceMotion
+        let target: Double = inspecting ? 1.0 : 0.0
+        if inspecting {
+            activeSpring = nil
+            fadeInStartTime = nil
+            settledSampleStreak = 0
+            pendingInspectTarget = nil
+            isDragging = false
+            motionState.continuousQ = Double(committedIndex)
+            targetIndex = committedIndex
+            currentVelocityQ = 0
+            isSettled = true
+            textOpacity = 1.0
+            motionState.browsePageSettle = 1.0
+        }
+        if reduceMotion {
+            inspectSpring = nil
+            inspectVelocity = 0
+            motionState.inspectProgress = target
+            for i in 0..<3 {
+                pageSprings[i] = nil
+                pageVelocities[i] = 0
+                motionState.pageProgress[i] = target
+            }
+            return
+        }
+        inspectSpring = SLArchiveSpring(
+            omega: Self.inspectCameraOmega,
+            zeta: Self.inspectCameraZeta,
+            initialPosition: motionState.inspectProgress,
+            initialVelocity: inspectVelocity,
+            target: target
+        )
+        inspectStartTime = now
+        // Stagger: open back->mid->front (0, 28, 56ms), collapse front->mid->back (56, 28, 0ms) (Spec 5.5)
+        let delays: [Double] = inspecting ? [0.0, 0.028, 0.056] : [0.056, 0.028, 0.0]
+        for i in 0..<3 {
+            pageSprings[i] = SLArchiveSpring(
+                omega: Self.pageFanOmega,
+                zeta: Self.pageFanZeta,
+                initialPosition: motionState.pageProgress[i],
+                initialVelocity: pageVelocities[i],
+                target: target
+            )
+            pageStartTimes[i] = now + delays[i]
+        }
+        startDisplayLinkIfNeeded()
+    }
+
+    /// Direct interactive pinch or downward-scroll unwind update for inspect progress `k` (Spec 6.3).
+    func setInteractiveInspectProgress(_ k: Double) {
+        let clamped = min(1.0, max(0.0, k))
+        inspectSpring = nil
+        inspectVelocity = 0
+        for i in 0..<3 {
+            pageSprings[i] = nil
+            pageVelocities[i] = 0
+        }
+        motionState.inspectProgress = clamped
+        motionState.pageProgress = SIMD3<Double>(clamped, clamped, clamped)
+    }
+
+    func snapForInspect(reduceMotion: Bool = false) {
+        setInspectTarget(true, reduceMotion: reduceMotion)
+    }
+
+    private func launchSpring(to target: Int, initialVelocity: Double, reduceMotion: Bool, now: CFTimeInterval) {
+        targetIndex = target
+        fadeInStartTime = nil
+        settledSampleStreak = 0
+        isSettled = false
+        if target != committedIndex {
+            // Guarantee old text cannot linger across an instant jump or fast switch.
+            textOpacity = min(textOpacity, Self.dragTextOpacity(continuousQ: motionState.continuousQ, committedIndex: committedIndex))
+        }
+        if reduceMotion {
+            stopDisplayLink()
+            activeSpring = nil
+            motionState.continuousQ = Double(target)
+            currentVelocityQ = 0
+            commitSettledTarget(target, at: now, reduceMotion: true)
+            return
+        }
+        activeSpring = SLArchiveSpring(
+            omega: SLArchiveSpring.horizontalSnapOmega,
+            zeta: SLArchiveSpring.horizontalSnapZeta,
+            initialPosition: motionState.continuousQ,
+            initialVelocity: initialVelocity,
+            target: Double(target)
+        )
+        springStartTime = now
+        startDisplayLinkIfNeeded()
+    }
+
+    fileprivate func handleDisplayLinkTick(_ link: CADisplayLink) {
+        advanceClock(to: link.targetTimestamp, reduceMotion: currentReduceMotion)
+    }
+
+    /// Deterministic clock advancement driven by `CADisplayLink` at runtime and exercisable directly in unit checks.
+    func advanceClock(to timestamp: CFTimeInterval, reduceMotion: Bool) {
+        var keepRunning = false
+
+        if let spring = activeSpring {
+            let elapsed = max(0.0, timestamp - springStartTime)
+            let sample = spring.sample(at: elapsed)
+            motionState.continuousQ = sample.position
+            currentVelocityQ = sample.velocity
+            motionState.browsePageSettle = 0.0
+
+            if targetIndex == committedIndex {
+                textOpacity = Self.dragTextOpacity(continuousQ: sample.position, committedIndex: committedIndex)
+            } else {
+                textOpacity = min(textOpacity, Self.dragTextOpacity(continuousQ: sample.position, committedIndex: committedIndex))
+            }
+
+            if abs(sample.position - spring.target) < Self.settlePositionTolerance &&
+                abs(sample.velocity) < Self.settleVelocityTolerance {
+                settledSampleStreak += 1
+            } else {
+                settledSampleStreak = 0
+            }
+
+            if settledSampleStreak >= Self.requiredSettledSamples {
+                let settledTarget = min(max(0, Int(spring.target.rounded())), max(0, itemCount - 1))
+                activeSpring = nil
+                settledSampleStreak = 0
+                motionState.continuousQ = Double(settledTarget)
+                currentVelocityQ = 0
+                commitSettledTarget(settledTarget, at: timestamp, reduceMotion: reduceMotion)
+                if !reduceMotion {
+                    browseSettleStartTime = timestamp
+                    keepRunning = true
+                } else {
+                    motionState.browsePageSettle = 1.0
+                }
+            } else {
+                keepRunning = true
+            }
+        }
+
+        if let start = fadeInStartTime {
+            let elapsed = max(0.0, timestamp - start)
+            let progress = min(1.0, elapsed / Self.textFadeInDuration)
+            let eased = 1.0 - (1.0 - progress) * (1.0 - progress)
+            textOpacity = fadeInInitialOpacity + (1.0 - fadeInInitialOpacity) * eased
+            if progress >= 1.0 {
+                textOpacity = 1.0
+                fadeInStartTime = nil
+            } else {
+                keepRunning = true
+            }
+        }
+
+        if let bStart = browseSettleStartTime {
+            let elapsed = max(0.0, timestamp - bStart)
+            let t = min(1.0, elapsed / 0.18)
+            motionState.browsePageSettle = t * t * (3.0 - 2.0 * t)
+            if t >= 1.0 {
+                motionState.browsePageSettle = 1.0
+                browseSettleStartTime = nil
+            } else {
+                keepRunning = true
+            }
+        }
+
+        if let insp = inspectSpring {
+            let elapsed = max(0.0, timestamp - inspectStartTime)
+            let sample = insp.sample(at: elapsed)
+            motionState.inspectProgress = min(1.0, max(0.0, sample.position))
+            inspectVelocity = sample.velocity
+            if abs(sample.position - insp.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                motionState.inspectProgress = insp.target
+                inspectVelocity = 0
+                inspectSpring = nil
+            } else {
+                keepRunning = true
+            }
+        }
+
+        for i in 0..<3 {
+            guard let ps = pageSprings[i] else { continue }
+            let elapsed = timestamp - pageStartTimes[i]
+            if elapsed < 0 {
+                keepRunning = true
+                continue
+            }
+            let sample = ps.sample(at: elapsed)
+            motionState.pageProgress[i] = max(0.0, min(1.10, sample.position))
+            pageVelocities[i] = sample.velocity
+            if abs(sample.position - ps.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                motionState.pageProgress[i] = ps.target
+                pageVelocities[i] = 0
+                pageSprings[i] = nil
+            } else {
+                keepRunning = true
+            }
+        }
+
+        if !keepRunning && activeSpring == nil && fadeInStartTime == nil && inspectSpring == nil && browseSettleStartTime == nil {
+            stopDisplayLink()
+        }
+    }
+
+    private func commitSettledTarget(_ index: Int, at timestamp: CFTimeInterval, reduceMotion: Bool) {
+        let changed = (committedIndex != index)
+        if changed {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                textOpacity = 0.0
+                committedIndex = index
+                targetIndex = index
+                isSettled = true
+            }
+            if index != lastHapticIndex {
+                lastHapticIndex = index
+                let generator = UISelectionFeedbackGenerator()
+                generator.selectionChanged()
+            }
+            onCommitIndex?(index)
+            if reduceMotion {
+                textOpacity = 1.0
+                fadeInStartTime = nil
+                stopDisplayLink()
+            } else {
+                fadeInInitialOpacity = 0.0
+                fadeInStartTime = timestamp
+                startDisplayLinkIfNeeded()
+            }
+        } else {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                targetIndex = index
+                isSettled = true
+            }
+            if reduceMotion || textOpacity >= 0.999 {
+                textOpacity = 1.0
+                fadeInStartTime = nil
+                stopDisplayLink()
+            } else {
+                fadeInInitialOpacity = textOpacity
+                fadeInStartTime = timestamp
+                startDisplayLinkIfNeeded()
+            }
+        }
+
+        let inspectGoal = pendingInspectTarget
+        pendingInspectTarget = nil
+        if inspectGoal == index {
+            onTriggerPendingInspect?()
+        }
+    }
+
+    private func startDisplayLinkIfNeeded() {
+        guard displayLinkHandle.link == nil else { return }
+        let proxy = SLArchiveDisplayLinkProxy(owner: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(SLArchiveDisplayLinkProxy.step(_:)))
+        let maxFPS = Float(max(60, UIScreen.main.maximumFramesPerSecond))
+        if ProcessInfo.processInfo.isLowPowerModeEnabled || maxFPS <= 60 {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        } else {
+            let cap = min(120, maxFPS)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, cap), maximum: cap, preferred: cap)
+        }
+        link.add(to: .main, forMode: .common)
+        displayLinkHandle.link = link
+    }
+
+    private func stopDisplayLink() {
+        displayLinkHandle.invalidate()
+    }
+}
+
+/// Horizontal-axis `UIPanGestureRecognizer` implementing Spec 6.2 axis arbitration:
+/// waits `7pt`, claims horizontal only when `|dx| > 1.25 * |dy|`, yields vertical or unresolved `12pt` diagonals to parent `ScrollView`.
+final class SLHorizontalAxisPanGestureRecognizer: UIPanGestureRecognizer {
+    private var initialLocation: CGPoint = .zero
+    private var axisLocked = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        axisLocked = false
+        if let touch = touches.first {
+            initialLocation = touch.location(in: view)
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard !axisLocked, state == .possible, let touch = touches.first else { return }
+        let current = touch.location(in: view)
+        let dx = current.x - initialLocation.x
+        let dy = current.y - initialLocation.y
+        let distance = hypot(dx, dy)
+        guard distance >= 7.0 else { return }
+        if abs(dx) > 1.25 * abs(dy) {
+            axisLocked = true
+            state = .began
+        } else if abs(dy) >= abs(dx) || distance >= 12.0 {
+            state = .failed
+        }
+    }
+
+    override func reset() {
+        axisLocked = false
+        initialLocation = .zero
+        super.reset()
+    }
+}
+
+/// Native UIKit stage gesture bridge replacing the hidden horizontal `ScrollView` + `dockedID`.
+private struct SLArchiveStageGestureBridge: UIViewRepresentable {
+    let isEnabled: Bool
+    let onPanBegan: () -> Void
+    let onPanChanged: (CGFloat, CGFloat) -> Void
+    let onPanEnded: (CGFloat) -> Void
+    let onTap: (CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = false
+
+        let pan = SLHorizontalAxisPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePan(_:))
+        )
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+
+        let tap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleTap(_:))
+        )
+        tap.cancelsTouchesInView = false
+        tap.require(toFail: pan)
+        tap.delegate = context.coordinator
+
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(tap)
+        context.coordinator.panRecognizer = pan
+        context.coordinator.tapRecognizer = tap
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+        uiView.isUserInteractionEnabled = isEnabled
+        context.coordinator.panRecognizer?.isEnabled = isEnabled
+        context.coordinator.tapRecognizer?.isEnabled = isEnabled
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: SLArchiveStageGestureBridge
+        weak var panRecognizer: SLHorizontalAxisPanGestureRecognizer?
+        weak var tapRecognizer: UITapGestureRecognizer?
+
+        init(parent: SLArchiveStageGestureBridge) {
+            self.parent = parent
+        }
+
+        @objc func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard parent.isEnabled, let view = recognizer.view else { return }
+            let translation = recognizer.translation(in: view)
+            let velocity = recognizer.velocity(in: view)
+            switch recognizer.state {
+            case .began:
+                parent.onPanBegan()
+                parent.onPanChanged(translation.x, velocity.x)
+            case .changed:
+                parent.onPanChanged(translation.x, velocity.x)
+            case .ended, .cancelled, .failed:
+                parent.onPanEnded(velocity.x)
+            default:
+                break
+            }
+        }
+
+        @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            guard parent.isEnabled, recognizer.state == .ended, let view = recognizer.view else { return }
+            parent.onTap(recognizer.location(in: view))
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard parent.isEnabled else { return false }
+            guard gestureRecognizer === panRecognizer,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let view = pan.view else {
+                return true
+            }
+            let translation = pan.translation(in: view)
+            let velocity = pan.velocity(in: view)
+            let dx = abs(translation.x) > 0.5 ? translation.x : velocity.x
+            let dy = abs(translation.y) > 0.5 ? translation.y : velocity.y
+            return abs(dx) > 1.25 * abs(dy)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer is UIScreenEdgePanGestureRecognizer
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+    }
+}
+
+// MARK: - 4. iOS 18+ Guarded Zoom Transition Source Helper
 
 extension View {
     @ViewBuilder
@@ -696,11 +1631,12 @@ extension View {
     }
 }
 
-// MARK: - 4. Single-Instance Screen-Parallel Floating Label (A2.4.1)
+// MARK: - 5. Single-Instance Screen-Parallel Floating Label (Zero Cross-Module Numeric Ghosting)
 
 struct SLArchiveFloatingFocusLabel: View {
     let item: SLGlassArchiveItem
     let interpolatedTint: Color
+    let textOpacity: Double
     let isInspecting: Bool
     let placedBelowStage: Bool
 
@@ -710,30 +1646,30 @@ struct SLArchiveFloatingFocusLabel: View {
 
     private var cardWidth: CGFloat? {
         if placedBelowStage { return nil }
-        return isInspecting ? 208.0 : 158.0
+        return isInspecting ? 166.0 : 134.0
     }
 
     private var cardHeight: CGFloat? {
         if placedBelowStage { return nil }
-        return isInspecting ? 140.0 : 106.0
+        return isInspecting ? 108.0 : 86.0
     }
 
     private var cornerRadius: CGFloat {
-        isInspecting ? 24.0 : 20.0
+        isInspecting ? 18.0 : 15.0
     }
 
     var body: some View {
         let hairline = 1.0 / max(1.0, displayScale)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        VStack(alignment: .leading, spacing: isInspecting ? 6 : 4) {
-            HStack(alignment: .center, spacing: 6) {
+        VStack(alignment: .leading, spacing: isInspecting ? 5 : 3) {
+            HStack(alignment: .center, spacing: 5) {
                 Circle()
                     .fill(interpolatedTint)
-                    .frame(width: isInspecting ? 7.5 : 6.5, height: isInspecting ? 7.5 : 6.5)
+                    .frame(width: isInspecting ? 7.0 : 6.0, height: isInspecting ? 7.0 : 6.0)
 
                 Text(item.title)
-                    .font(.system(size: isInspecting ? 18 : 15, weight: .semibold))
+                    .font(.system(size: isInspecting ? 16 : 14, weight: .semibold))
                     .foregroundStyle(SLStudyPalette.ink(for: scheme))
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
@@ -747,34 +1683,28 @@ struct SLArchiveFloatingFocusLabel: View {
 
             Spacer(minLength: 0)
 
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(item.heroNumber)
-                    .font(.system(size: isInspecting ? 46 : 36, weight: .medium).monospacedDigit())
+                    .font(.system(size: isInspecting ? 34 : 29, weight: .medium).monospacedDigit())
                     .foregroundStyle(SLStudyPalette.ink(for: scheme))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.58)
-                    .contentTransition(.numericText())
+                    .minimumScaleFactor(0.60)
 
                 if !item.heroUnit.isEmpty {
                     Text(item.heroUnit)
-                        .font(.system(size: isInspecting ? 12.5 : 11, weight: .medium))
+                        .font(.system(size: isInspecting ? 13 : 12, weight: .medium))
                         .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
             }
-
-            Text(item.floatingCaption)
-                .font(.system(size: isInspecting ? 14 : 12, weight: .regular).monospacedDigit())
-                .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                .lineLimit(placedBelowStage ? 2 : 1)
-                .minimumScaleFactor(0.78)
         }
-        .padding(.horizontal, isInspecting ? 16 : 13)
-        .padding(.vertical, isInspecting ? 14 : 11)
+        .opacity(textOpacity)
+        .padding(.horizontal, isInspecting ? 14 : 11)
+        .padding(.vertical, isInspecting ? 11 : 9)
         .frame(
             maxWidth: placedBelowStage ? .infinity : cardWidth,
-            minHeight: placedBelowStage ? 96 : cardHeight,
+            minHeight: placedBelowStage ? 84 : cardHeight,
             maxHeight: placedBelowStage ? nil : cardHeight,
             alignment: .leading
         )
@@ -858,226 +1788,228 @@ private struct SLFloatingFocusGlassModifier<S: InsettableShape>: ViewModifier {
     }
 }
 
-// MARK: - 5. Interactive 3D Curved Glass Archive Stage (Browse <-> Inspect -> Business Page)
+// MARK: - 6. Interactive 3D Curved Glass Archive Stage (Native Metal Optical Renderer + Safe Fallback)
 
 struct SLGlassArchiveView: View {
     let items: [SLGlassArchiveItem]
-    @Binding var focusedIndex: Int
+    @ObservedObject var focusController: SLArchiveFocusController
+    @ObservedObject var motionState: SLArchiveMotionState
     @Binding var isInspecting: Bool
+    let stageHeight: CGFloat
+    let isRenderingActive: Bool
     let lowPower: Bool
     var zoomNamespace: Namespace.ID? = nil
-    var onFirstFrameReady: (() -> Void)? = nil
+    var onStageFrameChange: ((CGRect) -> Void)? = nil
     let onOpenRoute: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
 
-    @State private var dockedID: Int? = SLStudyHallSnapshot.defaultFocusIndex
-    @State private var continuousQ: Double = Double(SLStudyHallSnapshot.defaultFocusIndex)
-    @State private var rawScrollQ: Double = Double(SLStudyHallSnapshot.defaultFocusIndex)
-    @State private var didPositionInitialFocus = false
-    @State private var didReportFirstFrame = false
-    @State private var settleMultiplier: CGFloat = 1.0
-    @State private var inspectPullOffset: CGFloat = 0
-    @State private var didCommitInspectPull = false
-    @State private var lastHapticIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
-    @State private var lastHapticTime: TimeInterval = 0
-    @State private var lastSampleQ: Double = Double(SLStudyHallSnapshot.defaultFocusIndex)
-    @State private var lastSampleTime: TimeInterval = 0
-    @State private var estimatedVelocityQ: Double = 0
-
-    private static let railSpaceName = "sl-glass-archive-rail"
+    @State private var pinchStartInspectK: Double? = nil
 
     private var placeLabelBelowStage: Bool {
         dynamicTypeSize >= .xxLarge && !dynamicTypeSize.isAccessibilitySize
     }
 
-    private var currentStageHeight: CGFloat {
-        isInspecting ? SLGlassArchiveProjection.inspectStageHeight : SLGlassArchiveProjection.stageHeight
+    private var usesMetalStage: Bool {
+        SLArchiveMetalContext.shared.isAvailable && !reduceTransparency
     }
 
-    /// Continuous RGB-interpolated theme color driven by `continuousQ` so both floating label and neighbor bleed glide seamlessly.
+    /// Continuous RGB-interpolated theme color driven by `motionState.continuousQ`.
     private var interpolatedFocalColor: Color {
-        guard !items.isEmpty else { return SLStudyPalette.moduleColor(.practice, for: scheme) }
-        let clampedQ = min(Double(items.count - 1), max(0.0, continuousQ))
+        guard !items.isEmpty else { return SLArchiveOpticalPalette.lightColor(.practice) }
+        let clampedQ = min(Double(items.count - 1), max(0.0, motionState.continuousQ))
         let lower = min(max(0, Int(floor(clampedQ))), items.count - 1)
         let upper = min(max(0, lower + 1), items.count - 1)
         let fraction = clampedQ - Double(lower)
-        return SLStudyPalette.interpolatedModuleColor(
+        return SLArchiveOpticalPalette.interpolatedLightColor(
             from: items[lower].kind,
             to: items[upper].kind,
-            fraction: fraction,
-            for: scheme
+            fraction: fraction
         )
     }
 
-    private var activeFloatingItem: SLGlassArchiveItem {
-        guard !items.isEmpty else {
-            return SLGlassArchiveItem.fallbackPlaceholder
-        }
-        let nearest = min(max(0, Int(continuousQ.rounded())), items.count - 1)
-        return items[nearest]
+    /// Single source of truth for readable text: always reads `focusController.committedIndex`.
+    private var committedItem: SLGlassArchiveItem {
+        guard !items.isEmpty else { return SLGlassArchiveItem.fallbackPlaceholder }
+        let idx = min(max(0, focusController.committedIndex), items.count - 1)
+        return items[idx]
     }
 
     private var inspectTransitionAnimation: Animation {
         reduceMotion
             ? .easeInOut(duration: 0.16)
-            : .spring(response: 0.38, dampingFraction: 0.89)
+            : .spring(response: 0.34, dampingFraction: 0.90)
     }
 
     var body: some View {
-        VStack(spacing: placeLabelBelowStage ? 12 : 0) {
+        VStack(spacing: placeLabelBelowStage ? 10 : 0) {
             GeometryReader { stageGeo in
                 let stageWidth = max(240.0, stageGeo.size.width)
-                let sideInset = max(0.0, (stageWidth - SLGlassArchiveProjection.scrollStep) * 0.5)
+                let inspectFit = SLGlassArchiveProjection.inspectFit(
+                    focalIndex: committedItem.index,
+                    q: motionState.continuousQ,
+                    stageWidth: stageWidth,
+                    stageHeight: stageHeight,
+                    inspectProgress: motionState.inspectProgress,
+                    pageProgress: motionState.pageProgress
+                )
+                let floatingRect = SLGlassArchiveProjection.floatingLabelRect(
+                    focalIndex: committedItem.index,
+                    q: motionState.continuousQ,
+                    stageWidth: stageWidth,
+                    stageHeight: stageHeight,
+                    inspectProgress: motionState.inspectProgress,
+                    inspectFit: inspectFit
+                )
 
-                ScrollViewReader { reader in
-                    ZStack {
-                        // 1. Stationary viewport 3D glass stage (scales to 1.30x in Inspect State, neighbors at 55% opacity)
-                        visualStage(stageWidth: stageWidth, reader: reader)
-                            .scaleEffect(isInspecting && !reduceMotion ? 1.30 : 1.0, anchor: .center)
-                            .offset(y: isInspecting ? -10 : 0)
+                ZStack {
+                    if usesMetalStage {
+                        // 1a. Native Metal 24x12 curved glass stage (n=1.49 refraction, 3 staggered pages, real spill, embedded floating label)
+                        SLArchiveMetalStageView(
+                            items: items,
+                            continuousQ: motionState.continuousQ,
+                            committedIndex: focusController.committedIndex,
+                            inspectProgress: motionState.inspectProgress,
+                            pageProgress: motionState.pageProgress,
+                            browsePageSettle: motionState.browsePageSettle,
+                            textOpacity: focusController.textOpacity,
+                            showFloatingLabel: !placeLabelBelowStage,
+                            isInspecting: isInspecting,
+                            isRenderingActive: isRenderingActive && scenePhase == .active,
+                            lowPower: lowPower,
+                            gestureEnabled: !isInspecting,
+                            onPanBegan: {
+                                focusController.beginDrag()
+                            },
+                            onPanChanged: { tx, vx in
+                                focusController.updateDrag(translationX: tx, velocityX: vx, stageWidth: stageWidth)
+                            },
+                            onPanEnded: { vx in
+                                focusController.endDrag(velocityX: vx, stageWidth: stageWidth, reduceMotion: reduceMotion)
+                            },
+                            onTap: { location in
+                                guard !isInspecting else { return }
+                                guard let tapped = SLGlassArchiveProjection.hitTest(
+                                    point: location,
+                                    count: items.count,
+                                    q: motionState.continuousQ,
+                                    stageWidth: stageWidth,
+                                    stageHeight: stageHeight,
+                                    inspectProgress: motionState.inspectProgress
+                                ) else { return }
+                                handleSliceTap(tapped)
+                            }
+                        )
+                        .zIndex(10)
+
+                        // Native accessibility semantic mirrors (0 visual cost, exact projected coordinates for VoiceOver & UITests)
+                        metalAccessibilityMirrors(
+                            stageWidth: stageWidth,
+                            floatingRect: floatingRect,
+                            inspectFit: inspectFit
+                        )
+                        .allowsHitTesting(false)
+                        .zIndex(20)
+                    } else {
+                        // 1b. Safe SwiftUI fallback (Simulator without Metal or Reduce Transparency)
+                        darkOpticalFallbackBackdrop(stageWidth: stageWidth)
                             .allowsHitTesting(false)
 
-                        // 2. Single-instance screen-parallel floating focus label (when not moved below stage for XXL Dynamic Type)
+                        fallbackVisualStage(stageWidth: stageWidth, inspectFit: inspectFit)
+                            .allowsHitTesting(false)
+
                         if !placeLabelBelowStage && !isInspecting {
-                            let widthRatio = stageWidth / SLGlassArchiveProjection.referenceStageWidth
                             SLArchiveFloatingFocusLabel(
-                                item: activeFloatingItem,
+                                item: committedItem,
                                 interpolatedTint: interpolatedFocalColor,
+                                textOpacity: focusController.textOpacity,
                                 isInspecting: false,
                                 placedBelowStage: false
                             )
-                            .position(
-                                x: stageWidth * 0.5 - 54.0 * widthRatio,
-                                y: SLGlassArchiveProjection.stageHeight * 0.5 - 16.0
-                            )
+                            .position(x: floatingRect.midX, y: floatingRect.midY)
                             .allowsHitTesting(false)
                             .zIndex(210)
                         }
 
-                        // 3. Native iOS 17 horizontal magnetic rail (active in Browse State)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 0) {
-                                ForEach(items) { item in
-                                    Color.clear
-                                        .frame(
-                                            width: SLGlassArchiveProjection.scrollStep,
-                                            height: SLGlassArchiveProjection.stageHeight
-                                        )
-                                        .id(item.index)
-                                        .accessibilityHidden(true)
-                                }
+                        SLArchiveStageGestureBridge(
+                            isEnabled: !isInspecting,
+                            onPanBegan: {
+                                focusController.beginDrag()
+                            },
+                            onPanChanged: { tx, vx in
+                                focusController.updateDrag(translationX: tx, velocityX: vx, stageWidth: stageWidth)
+                            },
+                            onPanEnded: { vx in
+                                focusController.endDrag(velocityX: vx, stageWidth: stageWidth, reduceMotion: reduceMotion)
+                            },
+                            onTap: { location in
+                                guard !isInspecting else { return }
+                                guard let tapped = SLGlassArchiveProjection.hitTest(
+                                    point: location,
+                                    count: items.count,
+                                    q: motionState.continuousQ,
+                                    stageWidth: stageWidth,
+                                    stageHeight: stageHeight,
+                                    inspectProgress: motionState.inspectProgress
+                                ) else { return }
+                                handleSliceTap(tapped)
                             }
-                            .scrollTargetLayout()
-                            .background {
-                                Color.clear
-                                    .onGeometryChange(for: CGFloat.self) { proxy in
-                                        proxy.frame(in: .named(Self.railSpaceName)).minX
-                                    } action: { minX in
-                                        updateContinuousScroll(minX: minX, sideInset: sideInset)
-                                    }
-                            }
-                        }
-                        .coordinateSpace(name: Self.railSpaceName)
-                        .contentMargins(.horizontal, sideInset, for: .scrollContent)
-                        .scrollTargetBehavior(.viewAligned)
-                        .scrollPosition(id: $dockedID)
-                        .scrollDisabled(isInspecting)
+                        )
                         .allowsHitTesting(!isInspecting)
-                        .contentShape(Rectangle())
-                        .onTapGesture { location in
-                            guard !isInspecting else { return }
-                            guard let tapped = SLGlassArchiveProjection.hitTest(
-                                point: location,
-                                count: items.count,
-                                q: continuousQ,
-                                stageWidth: stageWidth
-                            ) else { return }
-                            handleSliceTap(tapped, reader: reader)
-                        }
-                        .onAppear {
-                            if !didReportFirstFrame, stageGeo.size.width > 100 {
-                                didReportFirstFrame = true
-                                DispatchQueue.main.async {
-                                    onFirstFrameReady?()
-                                }
-                            }
-                            guard !didPositionInitialFocus else { return }
-                            let initial = min(max(0, focusedIndex), max(0, items.count - 1))
-                            dockedID = initial
-                            continuousQ = Double(initial)
-                            lastHapticIndex = initial
-                            reader.scrollTo(initial, anchor: .center)
-                            DispatchQueue.main.async {
-                                if abs(rawScrollQ - Double(initial)) > 0.20 {
-                                    dockedID = initial
-                                    reader.scrollTo(initial, anchor: .center)
-                                }
-                                continuousQ = Double(initial)
-                                didPositionInitialFocus = true
-                            }
-                        }
-                        .onChange(of: stageWidth) { _, newW in
-                            if !didReportFirstFrame, newW > 100 {
-                                didReportFirstFrame = true
-                                onFirstFrameReady?()
-                            }
-                            guard didPositionInitialFocus, items.indices.contains(focusedIndex) else { return }
-                            dockedID = focusedIndex
-                            reader.scrollTo(focusedIndex, anchor: .center)
-                        }
-                        .onChange(of: dockedID) { _, newDocked in
-                            guard didPositionInitialFocus, let newDocked, items.indices.contains(newDocked) else { return }
-                            if focusedIndex != newDocked {
-                                focusedIndex = newDocked
-                            }
-                            handleDockedFocusArrival(newDocked)
-                        }
-                        .onChange(of: focusedIndex) { _, externalTarget in
-                            guard didPositionInitialFocus,
-                                  items.indices.contains(externalTarget),
-                                  dockedID != externalTarget else { return }
-                            scrollToSlice(externalTarget, reader: reader)
-                        }
-
-                        // 4. Close-Up Inspect Overlay (A2.4.2: 208×140 label at (-44, -24), 44×44 close, key items + "进入" + local pull-up)
-                        if isInspecting {
-                            inspectInteractiveLayer(stageWidth: stageWidth)
-                                .transition(.opacity)
-                                .zIndex(260)
-                        }
+                        .zIndex(220)
                     }
-                    .frame(width: stageWidth, height: currentStageHeight)
-                    .simultaneousGesture(pinchMagnifyGesture)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("glass-archive")
-                    .accessibilityLabel("专升本玻璃档案架")
-                    .accessibilityValue("\(activeFloatingItem.code) \(activeFloatingItem.title)，\(activeFloatingItem.metricSummary)")
-                    .accessibilityAdjustableAction { direction in
-                        switch direction {
-                        case .increment:
-                            let next = min(items.count - 1, focusedIndex + 1)
-                            if next != focusedIndex {
-                                scrollToSlice(next, reader: reader)
-                            }
-                        case .decrement:
-                            let prev = max(0, focusedIndex - 1)
-                            if prev != focusedIndex {
-                                scrollToSlice(prev, reader: reader)
-                            }
-                        @unknown default:
-                            break
+
+                    // Close-Up Inspect interactive chrome (bounded inside fixed stageHeight; zero height jump)
+                    if isInspecting {
+                        inspectInteractiveLayer(
+                            stageWidth: stageWidth,
+                            floatingRect: floatingRect
+                        )
+                        .transition(.opacity)
+                        .zIndex(260)
+                    }
+                }
+                .frame(width: stageWidth, height: stageHeight)
+                .clipShape(RoundedRectangle(cornerRadius: scheme == .dark ? 0 : 20, style: .continuous))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+                    if !rect.isEmpty {
+                        onStageFrameChange?(rect)
+                    }
+                }
+                .simultaneousGesture(pinchMagnifyGesture)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("glass-archive")
+                .accessibilityLabel("专升本玻璃档案架")
+                .accessibilityValue("\(committedItem.code) \(committedItem.title)，\(committedItem.metricSummary)")
+                .accessibilityAdjustableAction { direction in
+                    guard !isInspecting else { return }
+                    switch direction {
+                    case .increment:
+                        let next = min(items.count - 1, focusController.targetIndex + 1)
+                        if next != focusController.targetIndex {
+                            focusController.selectTarget(next, reduceMotion: reduceMotion)
                         }
+                    case .decrement:
+                        let prev = max(0, focusController.targetIndex - 1)
+                        if prev != focusController.targetIndex {
+                            focusController.selectTarget(prev, reduceMotion: reduceMotion)
+                        }
+                    @unknown default:
+                        break
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: currentStageHeight)
+            .frame(height: stageHeight)
+            .padding(.horizontal, scheme == .dark ? 0 : 12)
 
             if placeLabelBelowStage {
                 Button {
+                    guard focusController.isSettled else { return }
                     if isInspecting {
                         commitOpenCurrentModule()
                     } else {
@@ -1085,33 +2017,147 @@ struct SLGlassArchiveView: View {
                     }
                 } label: {
                     SLArchiveFloatingFocusLabel(
-                        item: activeFloatingItem,
+                        item: committedItem,
                         interpolatedTint: interpolatedFocalColor,
+                        textOpacity: focusController.textOpacity,
                         isInspecting: isInspecting,
                         placedBelowStage: true
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(!focusController.isSettled)
                 .padding(.horizontal, 20)
             }
         }
+        .onAppear {
+            focusController.itemCount = max(1, items.count)
+            focusController.onTriggerPendingInspect = {
+                enterInspectMode()
+            }
+        }
+        .onChange(of: items.count) { _, newCount in
+            focusController.itemCount = max(1, newCount)
+        }
+        .onChange(of: isInspecting) { _, inspecting in
+            focusController.setInspectTarget(inspecting, reduceMotion: reduceMotion)
+        }
+        .onChange(of: isRenderingActive) { _, active in
+            if !active {
+                focusController.pause()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                focusController.pause()
+            }
+        }
+        .onDisappear {
+            focusController.pause()
+        }
     }
 
-    // MARK: - 3D Slices Stage
+    // MARK: - Accessibility Semantic Mirrors for Metal Stage
 
     @ViewBuilder
-    private func visualStage(stageWidth: CGFloat, reader: ScrollViewProxy) -> some View {
-        let focalTint = interpolatedFocalColor
-        let inspectAmount: Double = isInspecting ? 1.0 : 0.0
+    private func metalAccessibilityMirrors(
+        stageWidth: CGFloat,
+        floatingRect: CGRect,
+        inspectFit: SLGlassArchiveProjection.InspectFit
+    ) -> some View {
+        let committedIdx = focusController.committedIndex
         ZStack {
             ForEach(items) { item in
                 let pose = SLGlassArchiveProjection.pose(
                     index: item.index,
-                    q: continuousQ,
+                    q: motionState.continuousQ,
                     stageWidth: stageWidth,
-                    inspectProgress: inspectAmount
+                    stageHeight: stageHeight,
+                    inspectProgress: motionState.inspectProgress
                 )
-                let isFocal = item.index == focusedIndex
+                let isFocal = item.index == committedIdx
+                Color.clear
+                    .frame(width: max(36, 44 * pose.scaleA), height: max(44, SLGlassArchiveProjection.sliceBaseHeight * pose.scaleB))
+                    .slArchiveZoomSource(id: item.route, in: zoomNamespace, enabled: !reduceMotion)
+                    .position(x: pose.centerX, y: pose.centerY)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier(item.accessibilityID)
+                    .accessibilityLabel("\(item.code) \(item.title)，\(item.metricSummary)")
+                    .accessibilityValue(isFocal ? (isInspecting ? "近看态，可进入" : "当前焦点，轻点近看") : "轻点聚焦")
+                    .accessibilityAction {
+                        handleSliceTap(item.index)
+                    }
+                    .accessibilityAction(named: Text("直接进入")) {
+                        guard focusController.isSettled else { return }
+                        openModuleRoute(item.route)
+                    }
+            }
+
+            if !placeLabelBelowStage {
+                Color.clear
+                    .frame(width: floatingRect.width, height: floatingRect.height)
+                    .position(x: floatingRect.midX, y: floatingRect.midY)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("archive-focus-label")
+                    .accessibilityLabel("\(committedItem.code) \(committedItem.title)，\(committedItem.heroNumber) \(committedItem.heroUnit)，\(committedItem.floatingCaption)")
+            }
+        }
+        .frame(width: stageWidth, height: stageHeight)
+    }
+
+    // MARK: - Dark Optical Fallback Stage (Non-Metal / Reduce Transparency)
+
+    private func darkOpticalFallbackBackdrop(stageWidth: CGFloat) -> some View {
+        let focalPose = SLGlassArchiveProjection.pose(
+            index: committedItem.index,
+            q: motionState.continuousQ,
+            stageWidth: stageWidth,
+            stageHeight: stageHeight,
+            inspectProgress: motionState.inspectProgress
+        )
+        return ZStack {
+            LinearGradient(
+                stops: [
+                    .init(color: SLArchiveOpticalPalette.voidTop, location: 0.0),
+                    .init(color: SLArchiveOpticalPalette.voidMid, location: 0.5),
+                    .init(color: SLArchiveOpticalPalette.voidBottom, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            if !reduceTransparency {
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [interpolatedFocalColor.opacity(0.16), .clear],
+                            center: .center,
+                            startRadius: 4,
+                            endRadius: stageWidth * 0.28
+                        )
+                    )
+                    .frame(width: stageWidth * 0.56, height: stageHeight * 0.22)
+                    .position(x: focalPose.centerX, y: focalPose.centerY)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fallbackVisualStage(
+        stageWidth: CGFloat,
+        inspectFit: SLGlassArchiveProjection.InspectFit
+    ) -> some View {
+        let focalTint = interpolatedFocalColor
+        let committedIdx = focusController.committedIndex
+        ZStack {
+            ForEach(items) { item in
+                let pose = SLGlassArchiveProjection.pose(
+                    index: item.index,
+                    q: motionState.continuousQ,
+                    stageWidth: stageWidth,
+                    stageHeight: stageHeight,
+                    inspectProgress: motionState.inspectProgress
+                )
+                let isFocal = item.index == committedIdx
                 let sliceOpacity: Double = isInspecting ? (isFocal ? 1.0 : 0.55) : 1.0
 
                 SLArchiveSliceSurface(
@@ -1119,10 +2165,11 @@ struct SLGlassArchiveView: View {
                     signedDistance: pose.signedDistance,
                     focusWeight: pose.focusWeight,
                     activeFocalColor: focalTint,
-                    settleMultiplier: isFocal ? settleMultiplier : 1.0,
-                    inspectProgress: isFocal ? CGFloat(inspectAmount) : 0,
+                    settleMultiplier: 1.0,
+                    inspectProgress: isFocal ? CGFloat(motionState.inspectProgress) : 0,
                     lowPower: lowPower
                 )
+                .scaleEffect(pose.scaleB * 0.86)
                 .slArchiveZoomSource(id: item.route, in: zoomNamespace, enabled: !reduceMotion)
                 .opacity(sliceOpacity)
                 .accessibilityElement(children: .ignore)
@@ -1131,39 +2178,37 @@ struct SLGlassArchiveView: View {
                 .accessibilityLabel("\(item.code) \(item.title)，\(item.metricSummary)")
                 .accessibilityValue(isFocal ? (isInspecting ? "近看态，可进入" : "当前焦点，轻点近看") : "轻点聚焦")
                 .accessibilityAction {
-                    handleSliceTap(item.index, reader: reader)
+                    handleSliceTap(item.index)
                 }
                 .accessibilityAction(named: Text("直接进入")) {
+                    guard focusController.isSettled else { return }
                     openModuleRoute(item.route)
                 }
-                .scaleEffect(reduceMotion ? (0.92 + 0.08 * pose.focusWeight) : pose.scale)
                 .rotation3DEffect(
-                    .degrees(reduceMotion ? -34.0 : -pose.angleDegrees),
+                    .degrees(reduceMotion ? -34.0 : pose.yawDegrees),
                     axis: (x: 0, y: 1, z: 0),
                     perspective: SLGlassArchiveProjection.perspective
                 )
                 .rotation3DEffect(
-                    .degrees(reduceMotion ? 0.0 : SLGlassArchiveProjection.basePitchDegrees),
+                    .degrees(reduceMotion ? 0.0 : pose.pitchDegrees),
                     axis: (x: 1, y: 0, z: 0),
                     perspective: SLGlassArchiveProjection.perspective
                 )
-                .position(
-                    x: pose.centerX,
-                    y: pose.centerY + (isInspecting ? 12.0 : 0.0)
-                )
+                .position(x: pose.centerX, y: pose.centerY)
                 .zIndex(pose.zIndex)
             }
         }
-        .frame(width: stageWidth, height: currentStageHeight)
+        .scaleEffect(inspectFit.zoomScale, anchor: .center)
+        .offset(inspectFit.shift)
+        .frame(width: stageWidth, height: stageHeight)
     }
 
-    // MARK: - Inspect Interactive Layer (`archive-inspect` + `archive-open` + `44×44` Close + Local Pull-Out)
+    // MARK: - Inspect Interactive Layer (`archive-inspect` + `archive-open` + `44×44` Close)
 
     @ViewBuilder
-    private func inspectInteractiveLayer(stageWidth: CGFloat) -> some View {
-        let item = activeFloatingItem
+    private func inspectInteractiveLayer(stageWidth: CGFloat, floatingRect: CGRect) -> some View {
+        let item = committedItem
         let tint = interpolatedFocalColor
-        let widthRatio = stageWidth / SLGlassArchiveProjection.referenceStageWidth
 
         ZStack {
             // Blank stage area tap dismisses Inspect State back to Browse State
@@ -1174,33 +2219,39 @@ struct SLGlassArchiveView: View {
                 }
                 .accessibilityHidden(true)
 
-            // Card-scoped inspect unit: enlarged floating label + key items + explicit "进入" button + local upward pull-out
             ZStack {
                 if !placeLabelBelowStage {
-                    SLArchiveFloatingFocusLabel(
-                        item: item,
-                        interpolatedTint: tint,
-                        isInspecting: true,
-                        placedBelowStage: false
-                    )
-                    .offset(y: inspectPullOffset)
-                    .position(
-                        x: stageWidth * 0.5 - 44.0 * widthRatio,
-                        y: currentStageHeight * 0.5 - 38.0
-                    )
-                    .onTapGesture {
-                        commitOpenCurrentModule()
+                    if usesMetalStage {
+                        // Metal already renders the enlarged floating glass label + glyph in the same drawable;
+                        // provide an exact transparent hit zone over it to open the module on tap.
+                        Color.clear
+                            .frame(width: floatingRect.width, height: floatingRect.height)
+                            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .position(x: floatingRect.midX, y: floatingRect.midY)
+                            .onTapGesture {
+                                commitOpenCurrentModule()
+                            }
+                    } else {
+                        SLArchiveFloatingFocusLabel(
+                            item: item,
+                            interpolatedTint: tint,
+                            textOpacity: 1.0,
+                            isInspecting: true,
+                            placedBelowStage: false
+                        )
+                        .position(x: floatingRect.midX, y: floatingRect.midY)
+                        .onTapGesture {
+                            commitOpenCurrentModule()
+                        }
                     }
                 }
 
                 inspectDockBar(item: item, tint: tint, stageWidth: stageWidth)
-                    .offset(y: inspectPullOffset * 0.65)
                     .position(
                         x: stageWidth * 0.5,
-                        y: currentStageHeight - 36.0
+                        y: max(64.0, stageHeight - 32.0)
                     )
             }
-            .gesture(inspectCardPullOutGesture)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("archive-inspect")
 
@@ -1210,17 +2261,13 @@ struct SLGlassArchiveView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                    .foregroundStyle(Color.white)
                     .frame(width: 36, height: 36)
                     .background(
                         Circle()
-                            .fill(
-                                scheme == .dark
-                                    ? SLStudyPalette.darkGlassBase.opacity(0.92)
-                                    : SLStudyPalette.lightGlassBase.opacity(0.92)
-                            )
+                            .fill(Color.black.opacity(0.56))
                             .overlay {
-                                Circle().strokeBorder(SLStudyPalette.dividerColor(for: scheme), lineWidth: 0.8)
+                                Circle().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.8)
                             }
                     )
                     .frame(width: 44, height: 44)
@@ -1229,9 +2276,9 @@ struct SLGlassArchiveView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("关闭近看")
             .accessibilityIdentifier("archive-inspect-close")
-            .position(x: stageWidth - 36.0, y: 28.0)
+            .position(x: stageWidth - 34.0, y: 26.0)
         }
-        .frame(width: stageWidth, height: currentStageHeight)
+        .frame(width: stageWidth, height: stageHeight)
     }
 
     private func inspectDockBar(item: SLGlassArchiveItem, tint: Color, stageWidth: CGFloat) -> some View {
@@ -1241,11 +2288,11 @@ struct SLGlassArchiveView: View {
                 ForEach(Array(item.inspectHighlights.prefix(2).enumerated()), id: \.offset) { idx, line in
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(idx == 0 ? tint : SLStudyPalette.tertiaryInk(for: scheme))
+                            .fill(idx == 0 ? tint : Color.white.opacity(0.45))
                             .frame(width: 4.5, height: 4.5)
                         Text(line)
                             .font(.caption.monospacedDigit().weight(idx == 0 ? .medium : .regular))
-                            .foregroundStyle(idx == 0 ? SLStudyPalette.ink(for: scheme) : SLStudyPalette.secondaryInk(for: scheme))
+                            .foregroundStyle(idx == 0 ? Color.white : Color.white.opacity(0.76))
                             .lineLimit(1)
                             .minimumScaleFactor(0.78)
                     }
@@ -1263,10 +2310,10 @@ struct SLGlassArchiveView: View {
                     Image(systemName: "arrow.up.right")
                         .font(.caption2.weight(.bold))
                 }
-                .foregroundStyle(SLStudyPalette.primaryText(for: scheme))
+                .foregroundStyle(Color(red: 16.0 / 255.0, green: 19.0 / 255.0, blue: 23.0 / 255.0))
                 .padding(.horizontal, 16)
                 .frame(minWidth: 78, minHeight: 44)
-                .background(SLStudyPalette.primaryFill(for: scheme), in: Capsule(style: .continuous))
+                .background(Color.white, in: Capsule(style: .continuous))
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(SLObsidianPressStyle())
@@ -1274,86 +2321,67 @@ struct SLGlassArchiveView: View {
         }
         .padding(.leading, 14)
         .padding(.trailing, 8)
-        .padding(.vertical, 7)
-        .frame(width: max(220.0, min(353.0, stageWidth - 40.0)))
+        .padding(.vertical, 6)
+        .frame(width: max(220.0, min(353.0, stageWidth - 36.0)))
         .background {
             barShape
-                .fill(
-                    scheme == .dark
-                        ? SLStudyPalette.darkGlassBase.opacity(0.92)
-                        : SLStudyPalette.lightGlassBase.opacity(0.94)
-                )
+                .fill(Color(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 24.0 / 255.0).opacity(0.88))
                 .overlay {
-                    barShape.strokeBorder(tint.opacity(0.36), lineWidth: 0.9)
+                    barShape.strokeBorder(tint.opacity(0.45), lineWidth: 0.9)
                 }
-                .shadow(color: SLStudyPalette.ambientShadow(for: scheme), radius: 12, y: 6)
         }
     }
 
-    private var inspectCardPullOutGesture: some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .local)
-            .onChanged { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                guard dy < 0, abs(dy) > abs(dx) * 1.15 else { return }
-                inspectPullOffset = max(-36.0, dy * 0.45)
-                if dy <= -38.0 && !didCommitInspectPull {
-                    didCommitInspectPull = true
-                    commitOpenCurrentModule()
-                }
-            }
-            .onEnded { value in
-                defer {
-                    didCommitInspectPull = false
-                    withAnimation(inspectTransitionAnimation) {
-                        inspectPullOffset = 0
-                    }
-                }
-                let dx = value.translation.width
-                let dy = value.translation.height
-                if !didCommitInspectPull && dy <= -34.0 && abs(dy) > abs(dx) * 1.15 {
-                    commitOpenCurrentModule()
-                }
-            }
-    }
-
+    /// Continuous pinch-to-inspect per Spec 6.3:
+    /// from browse `k = clamp((m - 1) / 0.34, 0, 1)`, from inspect `clamp(k0 + (m - 1) / 0.34, 0, 1)`, snap at `0.5`.
     private var pinchMagnifyGesture: some Gesture {
         MagnifyGesture()
             .onChanged { value in
-                if !isInspecting && value.magnification >= 1.14 {
+                guard focusController.isSettled else { return }
+                if pinchStartInspectK == nil {
+                    pinchStartInspectK = motionState.inspectProgress
+                }
+                let startK = pinchStartInspectK ?? (isInspecting ? 1.0 : 0.0)
+                let nextK = min(1.0, max(0.0, startK + (value.magnification - 1.0) / 0.34))
+                focusController.setInteractiveInspectProgress(nextK)
+            }
+            .onEnded { value in
+                let startK = pinchStartInspectK ?? (isInspecting ? 1.0 : 0.0)
+                pinchStartInspectK = nil
+                let finalK = min(1.0, max(0.0, startK + (value.magnification - 1.0) / 0.34))
+                if finalK >= 0.5 {
                     enterInspectMode()
-                } else if isInspecting && value.magnification <= 0.87 {
+                } else {
                     exitInspectMode()
                 }
             }
     }
 
-    // MARK: - Scroll & Interaction State Machine
+    // MARK: - Interaction State Transitions
 
     private func enterInspectMode() {
-        guard !isInspecting else { return }
-        let nearest = min(max(0, Int(continuousQ.rounded())), max(0, items.count - 1))
-        if focusedIndex != nearest {
-            focusedIndex = nearest
+        guard focusController.isSettled else { return }
+        if !isInspecting {
+            let impact = UIImpactFeedbackGenerator(style: .light)
+            impact.impactOccurred()
         }
-        continuousQ = Double(focusedIndex)
-        let impact = UIImpactFeedbackGenerator(style: .light)
-        impact.impactOccurred()
+        focusController.setInspectTarget(true, reduceMotion: reduceMotion)
         withAnimation(inspectTransitionAnimation) {
             isInspecting = true
         }
     }
 
     private func exitInspectMode() {
+        focusController.setInspectTarget(false, reduceMotion: reduceMotion)
         guard isInspecting else { return }
-        inspectPullOffset = 0
         withAnimation(inspectTransitionAnimation) {
             isInspecting = false
         }
     }
 
     private func commitOpenCurrentModule() {
-        let clamped = min(max(0, focusedIndex), max(0, items.count - 1))
+        guard focusController.isSettled else { return }
+        let clamped = min(max(0, focusController.committedIndex), max(0, items.count - 1))
         guard items.indices.contains(clamped) else { return }
         openModuleRoute(items[clamped].route)
     }
@@ -1361,8 +2389,8 @@ struct SLGlassArchiveView: View {
     private func openModuleRoute(_ route: String) {
         let impact = UIImpactFeedbackGenerator(style: .light)
         impact.impactOccurred()
-        inspectPullOffset = 0
         if isInspecting {
+            focusController.setInspectTarget(false, reduceMotion: true)
             var tx = Transaction()
             tx.disablesAnimations = true
             withTransaction(tx) {
@@ -1372,87 +2400,24 @@ struct SLGlassArchiveView: View {
         onOpenRoute(route)
     }
 
-    private func updateContinuousScroll(minX: CGFloat, sideInset: CGFloat) {
-        let rawQ = Double((sideInset - minX) / SLGlassArchiveProjection.scrollStep)
-        rawScrollQ = rawQ
-        guard didPositionInitialFocus else {
-            if abs(rawQ - Double(focusedIndex)) < 0.15 {
-                continuousQ = rawQ
+    private func handleSliceTap(_ targetIndex: Int) {
+        guard items.indices.contains(targetIndex) else { return }
+        if isInspecting {
+            if targetIndex == focusController.committedIndex {
+                openModuleRoute(items[targetIndex].route)
+            } else {
+                exitInspectMode()
             }
             return
         }
-        guard !isInspecting else { return }
-        let maxIndex = Double(max(0, items.count - 1))
-        let clampedQ = min(maxIndex + 0.45, max(-0.45, rawQ))
-        let now = Date.timeIntervalSinceReferenceDate
-        let dt = now - lastSampleTime
-        if dt > 0.004 && dt < 0.25 {
-            estimatedVelocityQ = abs(clampedQ - lastSampleQ) / dt
-        }
-        lastSampleQ = clampedQ
-        lastSampleTime = now
-        continuousQ = clampedQ
-
-        let nearest = min(max(0, Int(clampedQ.rounded())), max(0, items.count - 1))
-        if abs(clampedQ - Double(nearest)) < 0.18 && estimatedVelocityQ < 2.2 {
-            if focusedIndex != nearest {
-                focusedIndex = nearest
-            }
-            fireDockedSelectionHapticIfSettled(nearest, at: now)
-        }
-    }
-
-    private func handleDockedFocusArrival(_ targetIndex: Int) {
-        let now = Date.timeIntervalSinceReferenceDate
-        if estimatedVelocityQ < 3.4 || abs(continuousQ - Double(targetIndex)) < 0.35 {
-            fireDockedSelectionHapticIfSettled(targetIndex, at: now)
-        }
-        guard !reduceMotion else { return }
-        settleMultiplier = 1.06
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.87)) {
-            settleMultiplier = 1.0
-        }
-    }
-
-    private func fireDockedSelectionHapticIfSettled(_ index: Int, at now: TimeInterval) {
-        guard index != lastHapticIndex, now - lastHapticTime >= 0.12 else { return }
-        lastHapticIndex = index
-        lastHapticTime = now
-        let generator = UISelectionFeedbackGenerator()
-        generator.selectionChanged()
-    }
-
-    private func handleSliceTap(_ targetIndex: Int, reader: ScrollViewProxy) {
-        guard items.indices.contains(targetIndex) else { return }
-        if targetIndex == focusedIndex && abs(continuousQ - Double(targetIndex)) <= 0.38 {
-            if isInspecting {
-                openModuleRoute(items[targetIndex].route)
-            } else {
-                enterInspectMode()
-            }
+        if focusController.isSettled && targetIndex == focusController.committedIndex {
+            enterInspectMode()
         } else {
-            if isInspecting {
-                exitInspectMode()
-            }
-            scrollToSlice(targetIndex, reader: reader)
-        }
-    }
-
-    private func scrollToSlice(_ targetIndex: Int, reader: ScrollViewProxy) {
-        guard items.indices.contains(targetIndex) else { return }
-        if reduceMotion {
-            dockedID = targetIndex
-            focusedIndex = targetIndex
-            continuousQ = Double(targetIndex)
-            reader.scrollTo(targetIndex, anchor: .center)
-            fireDockedSelectionHapticIfSettled(targetIndex, at: Date.timeIntervalSinceReferenceDate)
-        } else {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.87)) {
-                dockedID = targetIndex
-                focusedIndex = targetIndex
-                reader.scrollTo(targetIndex, anchor: .center)
-            }
-            fireDockedSelectionHapticIfSettled(targetIndex, at: Date.timeIntervalSinceReferenceDate)
+            focusController.selectTarget(
+                targetIndex,
+                reduceMotion: reduceMotion,
+                recordInspectIfSameTarget: true
+            )
         }
     }
 }

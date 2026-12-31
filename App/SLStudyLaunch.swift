@@ -1,13 +1,16 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
 enum SLStudyLaunchSpec {
     static let tapMoveTolerance: CGFloat = 10
-    static let verticalLockDistance: CGFloat = 12
+    static let verticalLockDistance: CGFloat = 10
     static let verticalSlopeRatio: CGFloat = 1.35
     static let triggerThreshold: CGFloat = 96
-    static let maxStretch: CGFloat = 144
-    static let horizontalStepDistance: CGFloat = 64
+    static let hapticReleaseThreshold: CGFloat = 80
+    static let velocityAssistedMinPull: CGFloat = 64
+    static let velocityAssistedMinSpeed: CGFloat = 700
+    static let velocityAssistedMinCombined: CGFloat = 140
     static let longPressDuration: TimeInterval = 0.38
     static let pullFadeSpan: CGFloat = 0.40
 }
@@ -30,14 +33,20 @@ enum SLStudyLaunchGeometry {
         case rejected
     }
 
+    /// Travel distance `D = clamp(0.26 * rootHeight, 200, 252)` used for normalized pull progress `p`.
+    static func travelDistance(forViewportHeight height: CGFloat) -> CGFloat {
+        min(252.0, max(200.0, 0.26 * max(1.0, height)))
+    }
+
+    /// Evaluates upward pull lock. Horizontal movement after lock never switches target or unlocks.
     static func evaluate(dx: CGFloat, dy: CGFloat, alreadyLocked: Bool) -> Decision {
         let upward = -dy
         if alreadyLocked {
-            return .locked(pull: min(SLStudyLaunchSpec.maxStretch, max(0, upward)))
+            return .locked(pull: max(0, upward))
         }
         if upward >= SLStudyLaunchSpec.verticalLockDistance &&
             upward >= SLStudyLaunchSpec.verticalSlopeRatio * abs(dx) {
-            return .locked(pull: min(SLStudyLaunchSpec.maxStretch, upward))
+            return .locked(pull: upward)
         }
         if abs(dx) > SLStudyLaunchSpec.verticalLockDistance || dy > SLStudyLaunchSpec.verticalLockDistance {
             return .rejected
@@ -45,49 +54,39 @@ enum SLStudyLaunchGeometry {
         return .pending
     }
 
+    /// Normalized progress `p = clamp((u - 10) / D, 0, 1)`.
+    static func progress(forPull pull: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+        let d = travelDistance(forViewportHeight: viewportHeight)
+        return min(1, max(0, (pull - SLStudyLaunchSpec.verticalLockDistance) / d))
+    }
+
+    /// Commit decision on release: `u >= 96`, or `u >= 64 && v >= 700 && u + 0.10 * v >= 140`.
+    static func shouldCommit(pull: CGFloat, upwardVelocity: CGFloat) -> Bool {
+        if pull >= SLStudyLaunchSpec.triggerThreshold {
+            return true
+        }
+        return pull >= SLStudyLaunchSpec.velocityAssistedMinPull &&
+            upwardVelocity >= SLStudyLaunchSpec.velocityAssistedMinSpeed &&
+            (pull + 0.10 * upwardVelocity) >= SLStudyLaunchSpec.velocityAssistedMinCombined
+    }
+
+    /// Smoothstep `s(a, b, x)` clamped to `0...1`.
+    static func smoothstep(edge0: CGFloat, edge1: CGFloat, x: CGFloat) -> CGFloat {
+        guard edge1 > edge0 else { return x >= edge1 ? 1 : 0 }
+        let t = min(1, max(0, (x - edge0) / (edge1 - edge0)))
+        return t * t * (3 - 2 * t)
+    }
+
     /// Smoothstep exit curve `f = t²(3 - 2t)` where `t = clamp(p / 0.40, 0, 1)`.
-    /// Reaches `1.0` at `pull = 38.4pt` (`p = 0.40`).
     static func exitFade(forProgress progress: CGFloat) -> CGFloat {
-        let clamped = min(1, max(0, progress))
-        let t = min(1, max(0, clamped / SLStudyLaunchSpec.pullFadeSpan))
-        return t * t * (3 - 2 * t)
+        smoothstep(edge0: 0, edge1: SLStudyLaunchSpec.pullFadeSpan, x: min(1, max(0, progress)))
     }
 
-    /// Steps horizontally through destination spaces every `64pt` after vertical pull lock.
-    static func scrubbedSpaceID(deltaX: CGFloat, baseID: String?, candidates: [Space]) -> String? {
-        guard !candidates.isEmpty else { return nil }
-        let baseIndex = candidates.firstIndex(where: { $0.id == baseID }) ?? 0
-        let stepOffset = Int((deltaX / SLStudyLaunchSpec.horizontalStepDistance).rounded(.towardZero))
-        let count = candidates.count
-        let resolvedIndex = ((baseIndex + stepOffset) % count + count) % count
-        return candidates[resolvedIndex].id
-    }
-
-    struct ArchiveMorphWeights: Equatable {
-        /// `0.00 ... 0.15`: Pure-black capsule stretch
-        let capsuleStretch: CGFloat
-        /// `0.15 ... 0.40`: Lift & dark mist establishment
-        let liftAndMist: CGFloat
-        /// `0.40 ... 0.65`: Curved glass folder & 3 inner paper sheets fan-out
-        let glassFolderAndPages: CGFloat
-        /// `0.65 ... 1.00`: Central 50° focal slice & neighbor glass plates separation
-        let sliceSeparation: CGFloat
-    }
-
-    private static func smoothRamp(_ value: CGFloat, start: CGFloat, end: CGFloat) -> CGFloat {
-        guard end > start else { return value >= end ? 1 : 0 }
-        let t = min(1, max(0, (value - start) / (end - start)))
-        return t * t * (3 - 2 * t)
-    }
-
-    static func archiveMorphWeights(forProgress progress: CGFloat) -> ArchiveMorphWeights {
-        let p = min(1, max(0, progress))
-        return ArchiveMorphWeights(
-            capsuleStretch: smoothRamp(p, start: 0.00, end: 0.15),
-            liftAndMist: smoothRamp(p, start: 0.15, end: 0.40),
-            glassFolderAndPages: smoothRamp(p, start: 0.40, end: 0.65),
-            sliceSeparation: smoothRamp(p, start: 0.65, end: 1.00)
-        )
+    /// Pull-up destination is strictly `"learn"` from any non-learn space when `"learn"` is visible.
+    /// Already being in `"learn"` disables pull-up entry (tap and 380ms long-press remain active).
+    static func pullDestinationSpaceID(activeSpaceID: String, visibleSpaces: [Space]) -> String? {
+        guard activeSpaceID != "learn" else { return nil }
+        return visibleSpaces.contains(where: { $0.id == "learn" }) ? "learn" : nil
     }
 }
 
@@ -105,15 +104,10 @@ struct SLStudyLaunchSession: Equatable {
     var startedInCapsule = false
     var gestureConsumed = false
     var pull: CGFloat = 0
-    var lockTranslationX: CGFloat = 0
-    var basePreselectedSpaceID: String? = nil
-    var preselectedSpaceID: String? = nil
-    var lockedPreviewTarget: SLPullPreviewTarget? = nil
+    var viewportHeight: CGFloat = 852
+    var originSpaceID: String? = nil
     var lockedDestinationSpaceID: String? = nil
-    var lockedArchiveFocusIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
     var didTriggerHaptic = false
-    var isExpandedCommit = false
-    var overlayOpacity: Double = 1
     var suppressTapUntil: Date? = nil
 
     var shouldSuppressTap: Bool {
@@ -122,30 +116,43 @@ struct SLStudyLaunchSession: Equatable {
     }
 
     var progress: CGFloat {
-        min(1, max(0, pull / SLStudyLaunchSpec.triggerThreshold))
-    }
-
-    var overstretch: CGFloat {
-        let span = max(1, SLStudyLaunchSpec.maxStretch - SLStudyLaunchSpec.triggerThreshold)
-        return min(1, max(0, (pull - SLStudyLaunchSpec.triggerThreshold) / span))
+        SLStudyLaunchGeometry.progress(forPull: pull, viewportHeight: viewportHeight)
     }
 
     var reachedThreshold: Bool {
         pull >= SLStudyLaunchSpec.triggerThreshold
     }
 
-    var isOverlayVisible: Bool {
+    /// True while pulling up or finishing commit into the single hosted Study Hall.
+    var isPullPresentationActive: Bool {
+        phase == .locked || phase == .committing
+    }
+
+    /// Hides the static source button face once pull takes ownership so a second black capsule never remains at the bottom.
+    var hidesSourceMainAction: Bool {
         phase == .locked || phase == .committing
     }
 
     var exitFade: CGFloat {
         switch phase {
         case .committing:
-            return min(1, max(0, CGFloat(overlayOpacity)))
+            return 1
         case .locked:
             return SLStudyLaunchGeometry.exitFade(forProgress: progress)
         default:
             return 0
+        }
+    }
+
+    /// Opacity of the single real Study Hall surface during upward pull (`0.12 ... 0.82` smoothstep).
+    var hallRevealOpacity: Double {
+        switch phase {
+        case .committing:
+            return 1.0
+        case .locked:
+            return Double(SLStudyLaunchGeometry.smoothstep(edge0: 0.12, edge1: 0.82, x: progress))
+        default:
+            return 0.0
         }
     }
 
@@ -154,35 +161,40 @@ struct SLStudyLaunchSession: Equatable {
         startedInCapsule = true
         gestureConsumed = false
         pull = 0
-        lockTranslationX = 0
-        lockedPreviewTarget = nil
+        originSpaceID = nil
         lockedDestinationSpaceID = nil
-        lockedArchiveFocusIndex = SLStudyHallSnapshot.defaultFocusIndex
         didTriggerHaptic = false
-        isExpandedCommit = false
-        overlayOpacity = 1
     }
 
-    mutating func lockPull(initialSpaceID: String?, lockTranslationX: CGFloat) {
+    mutating func lockPull(originSpaceID: String, destinationSpaceID: String, viewportHeight: CGFloat) {
         phase = .locked
         gestureConsumed = true
-        self.lockTranslationX = lockTranslationX
-        basePreselectedSpaceID = initialSpaceID
-        preselectedSpaceID = initialSpaceID
-        overlayOpacity = 1
+        self.originSpaceID = originSpaceID
+        lockedDestinationSpaceID = destinationSpaceID
+        self.viewportHeight = max(1, viewportHeight)
     }
 
-    /// Locks target space & archive focus ID at the exact instant of release so mutating `desk.data.current` cannot drift the overlay.
-    mutating func lockCommit(
-        target: SLPullPreviewTarget,
-        destinationSpaceID: String?,
-        archiveFocusIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
-    ) {
+    /// Updates upward pull distance and returns `true` only on the rising crossing of `96pt` (resetting below `80pt`).
+    @discardableResult
+    mutating func updatePull(_ nextPull: CGFloat, viewportHeight: CGFloat) -> Bool {
+        self.viewportHeight = max(1, viewportHeight)
+        pull = max(0, nextPull)
+        if pull < SLStudyLaunchSpec.hapticReleaseThreshold {
+            didTriggerHaptic = false
+            return false
+        }
+        if pull >= SLStudyLaunchSpec.triggerThreshold && !didTriggerHaptic {
+            didTriggerHaptic = true
+            return true
+        }
+        return false
+    }
+
+    /// Locks commit into the single Study Hall destination without changing destination or spawning a separate preview.
+    mutating func lockCommit(originSpaceID: String, destinationSpaceID: String = "learn") {
         phase = .committing
-        lockedPreviewTarget = target
+        self.originSpaceID = originSpaceID
         lockedDestinationSpaceID = destinationSpaceID
-        lockedArchiveFocusIndex = archiveFocusIndex
-        overlayOpacity = 1
     }
 
     mutating func armTapSuppression(_ duration: TimeInterval = 0.35) {
@@ -196,635 +208,488 @@ struct SLStudyLaunchSession: Equatable {
         startedInCapsule = false
         gestureConsumed = false
         pull = 0
-        lockTranslationX = 0
-        basePreselectedSpaceID = nil
-        preselectedSpaceID = nil
-        lockedPreviewTarget = nil
+        originSpaceID = nil
         lockedDestinationSpaceID = nil
-        lockedArchiveFocusIndex = SLStudyHallSnapshot.defaultFocusIndex
         didTriggerHaptic = false
-        isExpandedCommit = false
-        overlayOpacity = 1
         if clearSuppression {
             suppressTapUntil = nil
         }
     }
 }
 
-enum SLPullPreviewTarget: Equatable {
-    case studyHall(destinationSpaces: [Space])
-    case space(Space, coreActions: [SLCoreActionSpec], destinationSpaces: [Space])
-    case coreTools(Space, coreActions: [SLCoreActionSpec])
+/// Exact R3 continuous morph state from pure-black button rect `B` to focal curved glass center `C` (Spec 4.3).
+struct SLStudyLaunchMorphState: Equatable {
+    let progress: CGFloat               // p in [0, 1]
+    let center: CGPoint                 // focal slice center in root viewport coords
+    let width: CGFloat                  // B.width -> 152*b
+    let height: CGFloat                 // B.height -> 178*b + 10*b*sin^2(pi*p)
+    let cornerRadius: CGFloat           // B.height/2 -> 12*b
+    let curvatureWeight: CGFloat        // s(0.19, 0.72, p)
+    let blackBacking: CGFloat           // 1 - s(0.19, 0.72, p)
+    let perspectiveWeight: CGFloat      // s(0.28, 0.88, p)
+    let neighborSpread: CGFloat         // s(0.35, 0.91, p)
+    let neighborOpacity: CGFloat        // s(0.39, 0.76, p)
+    let buttonGlyphOpacity: CGFloat     // 1 - s(0.00, 0.16, p)
+    let homeFadeOut: CGFloat            // 1 - s(0.08, 0.42, p)
+    let backdropAlpha: CGFloat          // s(0.12, 0.82, p)
+    let labelOpacity: CGFloat           // s(0.62, 1.00, p)
+    let topBarOpacity: CGFloat          // s(0.70, 0.92, p)
+    let detailOpacity: CGFloat          // s(0.72, 1.00, p)
+    let detailOffsetY: CGFloat          // 12 * (1 - s(0.72, 1.00, p))
+    let usedReducedMotionPath: Bool
 }
 
-/// Independent transition overlay rendered above the home layer while pulling up or handing off.
-/// - `.studyHall`: Five-stage continuous morph from the `54pt` pure-black button into the 3D Curved Glass Archive stage.
-/// - `.space` / `.coreTools`: Preserves the frosted `SLPocketShape` preview with opaque contour backing.
-struct SLStudyLaunchOverlay: View {
-    let originFrame: CGRect
-    let session: SLStudyLaunchSession
-    let previewTarget: SLPullPreviewTarget
+enum SLStudyLaunchMorphMath {
+    static let commitOmega: Double = 21.0
+    static let cancelOmega: Double = 25.0
+    static let dampingZeta: Double = 1.00
 
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.displayScale) private var displayScale
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Evaluates the exact Spec 4.3 trajectory `g(p) = r·p + (3−2r)·p² + (r−2)·p³` and all 6 morph segments.
+    /// Automatically falls back to the non-overshooting reduced-motion path when `reduceMotion` is enabled
+    /// or on ultra-short viewports where `B.midY − C.y < D/2`.
+    static func evaluate(
+        progress rawP: CGFloat,
+        buttonRect B: CGRect,
+        targetCenter C: CGPoint,
+        stageScaleB b: CGFloat,
+        viewportHeight: CGFloat,
+        reduceMotion: Bool
+    ) -> SLStudyLaunchMorphState {
+        let p = min(1.0, max(0.0, rawP))
+        let D = SLStudyLaunchGeometry.travelDistance(forViewportHeight: viewportHeight)
+        let dySpan = B.midY - C.y
+        let shortGuard = dySpan < (D * 0.5)
+        let useReduced = reduceMotion || shortGuard
 
-    private static let cloudDarkMist = Color(red: 16.0 / 255.0, green: 23.0 / 255.0, blue: 36.0 / 255.0) // #101724
-    private static let pocketBacking = Color.black // #000000 opaque contour backing
+        let s = SLStudyLaunchGeometry.smoothstep
 
-    private var resolvedTarget: SLPullPreviewTarget {
-        session.lockedPreviewTarget ?? previewTarget
+        if useReduced {
+            let fade = s(0.0, 1.0, p)
+            let targetW = SLGlassArchiveProjection.sliceBaseWidth * b
+            let targetH = SLGlassArchiveProjection.sliceBaseHeight * b
+            let targetR = SLGlassArchiveProjection.sliceCornerRadius * b
+            return SLStudyLaunchMorphState(
+                progress: p,
+                center: C,
+                width: targetW,
+                height: targetH,
+                cornerRadius: targetR,
+                curvatureWeight: 1.0,
+                blackBacking: 0.0,
+                perspectiveWeight: 1.0,
+                neighborSpread: 1.0,
+                neighborOpacity: fade,
+                buttonGlyphOpacity: 1.0 - s(0.0, 0.30, p),
+                homeFadeOut: 1.0 - s(0.0, 0.45, p),
+                backdropAlpha: fade,
+                labelOpacity: s(0.45, 1.0, p),
+                topBarOpacity: s(0.50, 1.0, p),
+                detailOpacity: s(0.50, 1.0, p),
+                detailOffsetY: 0,
+                usedReducedMotionPath: true
+            )
+        }
+
+        let r = D / dySpan
+        let g = r * p + (3.0 - 2.0 * r) * p * p + (r - 2.0) * p * p * p
+        let y = B.midY + (C.y - B.midY) * g
+        let x = B.midX + (C.x - B.midX) * s(0.04, 0.88, p)
+
+        let geomT = s(0.12, 0.76, p)
+        let sinPiP = sin(CGFloat.pi * p)
+        let targetW = SLGlassArchiveProjection.sliceBaseWidth * b
+        let targetH = SLGlassArchiveProjection.sliceBaseHeight * b
+        let targetR = SLGlassArchiveProjection.sliceCornerRadius * b
+        let startR = min(27.0, B.height * 0.5)
+
+        let width = B.width + (targetW - B.width) * geomT
+        let height = B.height + (targetH - B.height) * geomT + 10.0 * b * sinPiP * sinPiP
+        let cornerRadius = startR + (targetR - startR) * geomT
+
+        let curv = s(0.19, 0.72, p)
+        let detailReveal = s(0.72, 1.0, p)
+
+        return SLStudyLaunchMorphState(
+            progress: p,
+            center: CGPoint(x: x, y: y),
+            width: width,
+            height: height,
+            cornerRadius: cornerRadius,
+            curvatureWeight: curv,
+            blackBacking: 1.0 - curv,
+            perspectiveWeight: s(0.28, 0.88, p),
+            neighborSpread: s(0.35, 0.91, p),
+            neighborOpacity: s(0.39, 0.76, p),
+            buttonGlyphOpacity: 1.0 - s(0.0, 0.16, p),
+            homeFadeOut: 1.0 - s(0.08, 0.42, p),
+            backdropAlpha: s(0.12, 0.82, p),
+            labelOpacity: s(0.62, 1.0, p),
+            topBarOpacity: s(0.70, 0.92, p),
+            detailOpacity: detailReveal,
+            detailOffsetY: 12.0 * (1.0 - detailReveal),
+            usedReducedMotionPath: false
+        )
+    }
+}
+
+/// Weak main-actor proxy for `SLStudyLaunchController`'s `CADisplayLink`.
+@MainActor
+private final class SLLaunchDisplayLinkProxy: NSObject {
+    weak var owner: SLStudyLaunchController?
+
+    init(owner: SLStudyLaunchController) {
+        self.owner = owner
     }
 
-    private var previewColorSources: [SLStudyPocketColorSource] {
-        let p = session.progress
-        let paper = Color.white
-        switch resolvedTarget {
-        case .studyHall:
-            return []
-        case .space(let space, _, _):
-            let primaryPigment: Color = space.id == "make" ? SLStudyPalette.politics : SLStudyPalette.english
-            let secondaryPigment: Color = space.id == "make" ? SLStudyPalette.math1 : SLStudyPalette.itIntro
-            return [
-                SLStudyPocketColorSource(xOffset: -36 * p, yLift: 12 + 34 * p, angleDegrees: -6 * Double(p), width: 104, height: 88, pigment: primaryPigment, paperColor: paper),
-                SLStudyPocketColorSource(xOffset: 36 * p, yLift: 14 + 38 * p, angleDegrees: 6 * Double(p), width: 104, height: 88, pigment: secondaryPigment, paperColor: paper),
-            ]
-        case .coreTools:
-            return [
-                SLStudyPocketColorSource(xOffset: -32 * p, yLift: 12 + 32 * p, angleDegrees: -5 * Double(p), width: 102, height: 86, pigment: SLStudyPalette.itIntro, paperColor: paper),
-                SLStudyPocketColorSource(xOffset: 32 * p, yLift: 12 + 32 * p, angleDegrees: 5 * Double(p), width: 102, height: 86, pigment: SLStudyPalette.english, paperColor: paper),
-            ]
+    @objc func step(_ link: CADisplayLink) {
+        owner?.advanceClock(to: link.targetTimestamp)
+    }
+}
+
+/// Single analytic-spring clock driving R3 pull-up commit (`ω=21, ζ=1.00`), cancel (`ω=25, ζ=1.00`),
+/// close reverse (`ω=25, ζ=1.00`), and seamless mid-flight re-grab without position jump.
+@MainActor
+final class SLStudyLaunchController: ObservableObject {
+    enum Mode: Equatable {
+        case idle
+        case dragging
+        case committing
+        case canceling
+        case closing
+    }
+
+    @Published private(set) var mode: Mode = .idle
+    @Published private(set) var morphProgress: CGFloat = 0
+    @Published private(set) var morphVelocity: CGFloat = 0
+    @Published private(set) var hasPresentedMorphFrame: Bool = false
+
+    var isMorphActive: Bool { mode != .idle }
+
+    private var activeSpring: SLArchiveSpring?
+    private var springStartTime: CFTimeInterval = 0
+    private var reducedFadeDuration: Double?
+    private var reducedFadeStartP: Double = 0
+    private var reducedFadeTargetP: Double = 0
+    private var completionHandler: (() -> Void)?
+    private var regrabAnchorPull: CGFloat = 0
+    private var regrabBaseProgress: CGFloat = 0
+    private let displayLinkHandle = SLArchiveDisplayLinkHandle()
+
+    func markMorphFramePresented() {
+        if !hasPresentedMorphFrame {
+            hasPresentedMorphFrame = true
         }
+    }
+
+    /// Starts dragging from rest (`p = 0`) OR seamlessly re-grabs mid-flight from current `(p, vp)` (Spec 4.1).
+    func beginOrRegrabDrag(currentPull: CGFloat, viewportHeight: CGFloat) {
+        stopClock()
+        activeSpring = nil
+        reducedFadeDuration = nil
+        completionHandler = nil
+        let wasInFlight = (mode == .committing || mode == .canceling || mode == .closing)
+        mode = .dragging
+        if wasInFlight {
+            regrabBaseProgress = morphProgress
+            regrabAnchorPull = currentPull
+        } else {
+            regrabBaseProgress = 0
+            regrabAnchorPull = SLStudyLaunchSpec.verticalLockDistance
+            morphProgress = SLStudyLaunchGeometry.progress(forPull: currentPull, viewportHeight: viewportHeight)
+            hasPresentedMorphFrame = false
+        }
+        morphVelocity = 0
+    }
+
+    /// Direct finger sampling during drag — zero implicit SwiftUI animation.
+    func updateDrag(pull: CGFloat, viewportHeight: CGFloat) {
+        guard mode == .dragging else { return }
+        let d = SLStudyLaunchGeometry.travelDistance(forViewportHeight: viewportHeight)
+        let nextP = regrabBaseProgress + (pull - regrabAnchorPull) / d
+        morphProgress = min(1.0, max(0.0, nextP))
+    }
+
+    /// Release above threshold: critically damped spring `ω = 21, ζ = 1.00` from current `(p, v/D)` to `1`.
+    func commit(
+        upwardVelocity: CGFloat,
+        viewportHeight: CGFloat,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime(),
+        onComplete: @escaping () -> Void
+    ) {
+        let d = SLStudyLaunchGeometry.travelDistance(forViewportHeight: viewportHeight)
+        var vp = Double(upwardVelocity / d)
+        if morphProgress >= 0.995 { vp = min(0, vp) }
+        launchTransition(
+            mode: .committing,
+            target: 1.0,
+            initialVelocity: max(0.0, vp),
+            omega: SLStudyLaunchMorphMath.commitOmega,
+            reduceMotion: reduceMotion,
+            now: now,
+            onComplete: onComplete
+        )
+    }
+
+    /// Release below threshold: critically damped spring `ω = 25, ζ = 1.00` from current `(p, v/D)` back to `0`.
+    func cancel(
+        upwardVelocity: CGFloat,
+        viewportHeight: CGFloat,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime(),
+        onComplete: @escaping () -> Void
+    ) {
+        let d = SLStudyLaunchGeometry.travelDistance(forViewportHeight: viewportHeight)
+        var vp = Double(upwardVelocity / d)
+        if morphProgress <= 0.005 { vp = max(0, vp) }
+        launchTransition(
+            mode: .canceling,
+            target: 0.0,
+            initialVelocity: vp,
+            omega: SLStudyLaunchMorphMath.cancelOmega,
+            reduceMotion: reduceMotion,
+            now: now,
+            onComplete: onComplete
+        )
+    }
+
+    /// Reverse close from settled transient Study Hall (`p = 1`) smoothly back into origin button `B` (`p = 0`).
+    func beginReverseClose(
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime(),
+        onComplete: @escaping () -> Void
+    ) {
+        morphProgress = 1.0
+        morphVelocity = 0
+        hasPresentedMorphFrame = true
+        launchTransition(
+            mode: .closing,
+            target: 0.0,
+            initialVelocity: 0.0,
+            omega: SLStudyLaunchMorphMath.cancelOmega,
+            reduceMotion: reduceMotion,
+            now: now,
+            onComplete: onComplete
+        )
+    }
+
+    func reset() {
+        stopClock()
+        activeSpring = nil
+        reducedFadeDuration = nil
+        completionHandler = nil
+        mode = .idle
+        morphProgress = 0
+        morphVelocity = 0
+        hasPresentedMorphFrame = false
+        regrabAnchorPull = 0
+        regrabBaseProgress = 0
+    }
+
+    private func launchTransition(
+        mode nextMode: Mode,
+        target: Double,
+        initialVelocity: Double,
+        omega: Double,
+        reduceMotion: Bool,
+        now: CFTimeInterval,
+        onComplete: @escaping () -> Void
+    ) {
+        stopClock()
+        self.mode = nextMode
+        self.completionHandler = onComplete
+        self.springStartTime = now
+        if reduceMotion {
+            self.activeSpring = nil
+            self.reducedFadeDuration = 0.14
+            self.reducedFadeStartP = Double(morphProgress)
+            self.reducedFadeTargetP = target
+        } else {
+            self.reducedFadeDuration = nil
+            self.activeSpring = SLArchiveSpring(
+                omega: omega,
+                zeta: SLStudyLaunchMorphMath.dampingZeta,
+                initialPosition: Double(morphProgress),
+                initialVelocity: initialVelocity,
+                target: target
+            )
+        }
+        startClock()
+    }
+
+    /// Deterministic clock advancement driven by `CADisplayLink` at runtime and directly testable in `Check.swift`.
+    func advanceClock(to timestamp: CFTimeInterval) {
+        if let duration = reducedFadeDuration {
+            let elapsed = max(0.0, timestamp - springStartTime)
+            let t = min(1.0, elapsed / max(0.01, duration))
+            let val = reducedFadeStartP + (reducedFadeTargetP - reducedFadeStartP) * t
+            morphProgress = CGFloat(min(1.0, max(0.0, val)))
+            morphVelocity = 0
+            if t >= 1.0 {
+                finishTransition(finalValue: reducedFadeTargetP)
+            }
+            return
+        }
+
+        guard let spring = activeSpring else {
+            stopClock()
+            return
+        }
+        let elapsed = max(0.0, timestamp - springStartTime)
+        let sample = spring.sample(at: elapsed)
+        morphProgress = CGFloat(min(1.0, max(0.0, sample.position)))
+        morphVelocity = CGFloat(sample.velocity)
+
+        if abs(sample.position - spring.target) < 0.0025 && abs(sample.velocity) < 0.025 {
+            finishTransition(finalValue: spring.target)
+        }
+    }
+
+    private func finishTransition(finalValue: Double) {
+        stopClock()
+        activeSpring = nil
+        reducedFadeDuration = nil
+        morphProgress = CGFloat(finalValue)
+        morphVelocity = 0
+        let handler = completionHandler
+        completionHandler = nil
+        mode = .idle
+        hasPresentedMorphFrame = false
+        handler?()
+    }
+
+    private func startClock() {
+        guard displayLinkHandle.link == nil else { return }
+        let proxy = SLLaunchDisplayLinkProxy(owner: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(SLLaunchDisplayLinkProxy.step(_:)))
+        let maxFPS = Float(max(60, UIScreen.main.maximumFramesPerSecond))
+        if ProcessInfo.processInfo.isLowPowerModeEnabled || maxFPS <= 60 {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        } else {
+            let cap = min(120, maxFPS)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(80, cap), maximum: cap, preferred: cap)
+        }
+        link.add(to: .main, forMode: .common)
+        displayLinkHandle.link = link
+    }
+
+    private func stopClock() {
+        displayLinkHandle.invalidate()
+    }
+}
+
+/// Unified R3 morph overlay: renders the continuous pure-black capsule -> 3D curved glass morph via shared Metal
+/// (`SLArchiveMorphMetalView`) when available and `!reduceTransparency`, with a pixel-aligned SwiftUI fallback otherwise.
+struct SLStudyLaunchCapsuleBridge: View {
+    let items: [SLGlassArchiveItem]
+    let focusIndex: Int
+    let buttonRectInRoot: CGRect
+    let stageRectInRoot: CGRect
+    let rootViewportSize: CGSize
+    let morphProgress: CGFloat
+    let title: String
+    let icon: String
+    let lowPower: Bool
+    let isFirstHandoffFrame: Bool
+    let onPresented: () -> Void
+
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var computedMorphState: SLStudyLaunchMorphState {
+        let stageW = max(240.0, stageRectInRoot.width)
+        let stageH = max(208.0, stageRectInRoot.height)
+        let clampedIdx = min(max(0, focusIndex), max(0, items.count - 1))
+        let focalPose = SLGlassArchiveProjection.pose(
+            index: clampedIdx,
+            q: Double(clampedIdx),
+            stageWidth: stageW,
+            stageHeight: stageH,
+            inspectProgress: 0.0
+        )
+        let targetCenter = CGPoint(
+            x: stageRectInRoot.minX + focalPose.centerX,
+            y: stageRectInRoot.minY + focalPose.centerY
+        )
+        return SLStudyLaunchMorphMath.evaluate(
+            progress: morphProgress,
+            buttonRect: buttonRectInRoot,
+            targetCenter: targetCenter,
+            stageScaleB: focalPose.scaleB,
+            viewportHeight: max(1.0, rootViewportSize.height),
+            reduceMotion: reduceMotion
+        )
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let globalOrigin = proxy.frame(in: .global).origin
-            let fallbackRect = CGRect(
-                x: 21,
-                y: max(0, proxy.size.height - 66),
-                width: max(120, proxy.size.width - 108),
-                height: 54
+        let state = computedMorphState
+        if SLArchiveMetalContext.shared.isAvailable && !reduceTransparency && !state.usedReducedMotionPath && !items.isEmpty {
+            SLArchiveMorphMetalView(
+                items: items,
+                focusIndex: focusIndex,
+                stageRectInRoot: stageRectInRoot,
+                morphState: state,
+                buttonTitle: title,
+                buttonIcon: icon,
+                lowPower: lowPower,
+                isFirstHandoffFrame: isFirstHandoffFrame,
+                onPresented: onPresented
             )
-            let localRect = originFrame.isEmpty
-                ? fallbackRect
-                : originFrame.offsetBy(dx: -globalOrigin.x, dy: -globalOrigin.y)
-
-            switch resolvedTarget {
-            case .studyHall(let destinations):
-                studyArchiveFiveStageBody(
-                    viewportSize: proxy.size,
-                    localRect: localRect,
-                    destinations: destinations
-                )
-            case .space, .coreTools:
-                nonStudyPocketBody(
-                    viewportSize: proxy.size,
-                    localRect: localRect
-                )
-            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        } else {
+            fallbackMorphBody(state: state)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onAppear {
+                    onPresented()
+                }
         }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
-    // MARK: - Five-Stage Continuous Pure-Black Button -> 3D Glass Archive Morph (A2.5.2)
-
     @ViewBuilder
-    private func studyArchiveFiveStageBody(
-        viewportSize: CGSize,
-        localRect: CGRect,
-        destinations: [Space]
-    ) -> some View {
-        let p = session.isExpandedCommit ? 1.0 : session.progress
-        let f = session.exitFade
-        let expanded = session.isExpandedCommit
-        let weights = SLStudyLaunchGeometry.archiveMorphWeights(forProgress: p)
-        let u1 = weights.capsuleStretch
-        let u2 = weights.liftAndMist
-        let u3 = weights.glassFolderAndPages
-        let u4 = weights.sliceSeparation
-
-        let stageWidth = max(240.0, viewportSize.width)
-        // Align final vertical stage center with SLStudyHall's real archive stage center (~282pt in global screen coordinates)
-        let targetStageCenterY = min(max(248.0, viewportSize.height * 0.34), 310.0)
-        let liftFactor = min(1.0, u2 * 0.34 + u3 * 0.36 + u4 * 0.30)
-
-        // Stage 1 -> Stage 3 geometry interpolation: exact 54pt localRect -> 174 × 208pt curved glass folder
-        let stretchedCapsuleH = localRect.height + 26.0 * u1 + session.overstretch * 10.0
-        let currentWidth = expanded
-            ? SLArchiveSliceSurface.sliceWidth
-            : (localRect.width + (SLArchiveSliceSurface.sliceWidth - localRect.width) * max(u2 * 0.45, u3))
-        let currentHeight = expanded
-            ? SLArchiveSliceSurface.sliceHeight
-            : (stretchedCapsuleH + (SLArchiveSliceSurface.sliceHeight - stretchedCapsuleH) * max(u2 * 0.25, u3))
-        let currentCenterX = localRect.midX + (stageWidth * 0.5 - localRect.midX) * max(u2 * 0.55, u3)
-        let startCenterY = localRect.maxY - stretchedCapsuleH * 0.5 - 18.0 * u1
-        let currentCenterY = expanded
-            ? targetStageCenterY
-            : (startCenterY + (targetStageCenterY - startCenterY) * liftFactor)
-
-        let startCorner = min(27.0, localRect.height * 0.5)
-        let currentCorner = startCorner + (SLArchiveSliceSurface.outerCornerRadius - startCorner) * u3
-        let focalAngle = reduceMotion ? 0.0 : Double(u4) * 50.0
-        let focalPitch = reduceMotion ? 0.0 : Double(u4) * SLGlassArchiveProjection.basePitchDegrees
-        let accent = SLStudyPalette.moduleColor(.practice, for: scheme)
-        let isDark = scheme == .dark
+    private func fallbackMorphBody(state: SLStudyLaunchMorphState) -> some View {
         let hairline = 1.0 / max(1.0, displayScale)
-        let mistOpacity = session.phase == .committing ? 0.26 : (0.26 * Double(f))
+        let shape = RoundedRectangle(cornerRadius: state.cornerRadius, style: .continuous)
+        let clampedIdx = min(max(0, focusIndex), max(0, items.count - 1))
+        let accent = items.indices.contains(clampedIdx)
+            ? SLArchiveOpticalPalette.lightColor(items[clampedIdx].kind)
+            : SLArchiveOpticalPalette.lightColor(.practice)
 
         ZStack {
-            // Stage 2: #101724 26% cloud dark mist
-            Self.cloudDarkMist
-                .opacity(mistOpacity)
-                .ignoresSafeArea()
-
-            // Stage 5: Smooth cross-fade into V3.0 Study Atmosphere backdrop upon release commit
-            if expanded || u4 > 0.35 {
-                LinearGradient(
-                    stops: [
-                        .init(color: isDark ? SLStudyPalette.darkSkyTop : SLStudyPalette.lightSkyTop, location: 0.0),
-                        .init(color: isDark ? SLStudyPalette.darkSkyMid : SLStudyPalette.lightSkyMid, location: 0.50),
-                        .init(color: isDark ? SLStudyPalette.darkSkyBottom : SLStudyPalette.lightSkyBottom, location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .opacity(expanded ? 1.0 : Double(u4 * 0.32))
-                .ignoresSafeArea()
-            }
-
-            // Stage 4: Left & right separating glass neighbor plates (indices 1, 2 on left; 4, 5 on right)
-            if u4 > 0.01 && !reduceMotion {
-                ForEach([-2, -1, 1, 2], id: \.self) { relOffset in
-                    let r = Double(abs(relOffset))
-                    let signD: Double = relOffset > 0 ? 1.0 : -1.0
-                    let rawX = SLGlassArchiveProjection.horizontalOffset(forDistance: r)
-                    let sepX = stageWidth * 0.5 + CGFloat(signD * rawX) * (stageWidth / 393.0) * u4
-                    let sepY = currentCenterY + (SLGlassArchiveProjection.centerY(forDistance: r) - 129.0) * u4
-                    let neighborScale = SLGlassArchiveProjection.scale(forDistance: r)
-                    let neighborAngle = SLGlassArchiveProjection.angleDegrees(forDistance: r)
-                    let neighborKind = SLStudyModuleKind(rawValue: min(7, max(0, session.lockedArchiveFocusIndex + relOffset))) ?? .practice
-                    let neighborTint = SLStudyPalette.moduleColor(neighborKind, for: scheme)
-                    let bleedAlpha: Double = abs(relOffset) == 1 ? 0.18 : 0.07
-
-                    morphNeighborGlassPlate(
-                        neighborTint: neighborTint,
-                        focalAccent: accent,
-                        bleedFromLeading: relOffset > 0,
-                        bleedAlpha: bleedAlpha,
-                        hairline: hairline,
-                        isDark: isDark
-                    )
-                    .scaleEffect(0.86 + (neighborScale - 0.86) * u4)
-                    .rotation3DEffect(
-                        .degrees(-neighborAngle),
-                        axis: (x: 0, y: 1, z: 0),
-                        perspective: SLGlassArchiveProjection.perspective
-                    )
-                    .rotation3DEffect(
-                        .degrees(SLGlassArchiveProjection.basePitchDegrees),
-                        axis: (x: 1, y: 0, z: 0),
-                        perspective: SLGlassArchiveProjection.perspective
-                    )
-                    .opacity(Double(u4))
-                    .position(x: sepX, y: sepY)
-                    .zIndex(100.0 - r)
-                }
-            }
-
-            // Stages 1 -> 4: Central pure-black capsule evolving into curved glass folder + 3 fanning sheets
-            morphCentralGlassFolder(
-                width: currentWidth,
-                height: currentHeight,
-                cornerRadius: currentCorner,
-                folderMorph: u3,
-                sliceEstablish: u4,
-                accent: accent,
-                hairline: hairline,
-                isDark: isDark
+            LinearGradient(
+                colors: [SLArchiveOpticalPalette.voidTop, SLArchiveOpticalPalette.voidMid, SLArchiveOpticalPalette.voidBottom],
+                startPoint: .top,
+                endPoint: .bottom
             )
-            .rotation3DEffect(
-                .degrees(-focalAngle),
-                axis: (x: 0, y: 1, z: 0),
-                perspective: SLGlassArchiveProjection.perspective
-            )
-            .rotation3DEffect(
-                .degrees(focalPitch),
-                axis: (x: 1, y: 0, z: 0),
-                perspective: SLGlassArchiveProjection.perspective
-            )
-            .position(x: currentCenterX, y: currentCenterY)
-            .zIndex(100.0)
+            .opacity(Double(state.backdropAlpha))
 
-            // Stage 4 -> 5: Emerging front-parallel floating label aligned with SLGlassArchiveView (-54, -16)
-            if u4 > 0.12 {
-                let labelProgress = min(1.0, (u4 - 0.12) / 0.88)
-                let widthRatio = stageWidth / 393.0
-                morphFloatingFocusCard(accent: accent, hairline: hairline, isDark: isDark)
-                    .scaleEffect(0.92 + 0.08 * labelProgress)
-                    .opacity(Double(labelProgress))
-                    .position(
-                        x: currentCenterX - 54.0 * widthRatio * labelProgress,
-                        y: currentCenterY - 16.0 * labelProgress
+            if !state.usedReducedMotionPath {
+                ZStack {
+                    shape.fill(Color.black.opacity(Double(max(0.25, state.blackBacking))))
+                    shape.fill(accent.opacity(Double(0.22 * state.curvatureWeight)))
+                    shape.strokeBorder(
+                        Color.white.opacity(Double(0.16 + 0.54 * state.curvatureWeight)),
+                        lineWidth: hairline
                     )
-                    .zIndex(120.0)
-            }
-
-            // Interactive drag prompt & 64pt horizontal space scrub pill while pulling (fades cleanly on commit)
-            if !expanded && p > 0.12 {
-                VStack {
-                    HStack(spacing: 8) {
-                        Text("专升本 · 玻璃档案")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.86))
-                        if destinations.count > 1 {
-                            destinationDots(destinations: destinations, activeID: "learn")
+                    if state.buttonGlyphOpacity > 0.01 {
+                        HStack(spacing: 9) {
+                            Image(systemName: icon)
+                                .font(.system(size: 18, weight: .medium))
+                            Text(title)
+                                .font(.system(size: 17, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
+                        .foregroundStyle(Color(red: 248.0 / 255.0, green: 248.0 / 255.0, blue: 246.0 / 255.0))
+                        .opacity(Double(state.buttonGlyphOpacity))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.black.opacity(0.42), in: Capsule(style: .continuous))
-                    .padding(.top, 64)
-
-                    Spacer()
-
-                    HStack(spacing: 6) {
-                        Image(systemName: session.reachedThreshold ? "sparkles" : "chevron.up")
-                            .font(.caption.weight(.semibold))
-                        Text(session.reachedThreshold ? "松手展开八模块玻璃档案" : "继续上推进入专升本")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(Color.white.opacity(0.88))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.48), in: Capsule(style: .continuous))
-                    .padding(.bottom, max(28, viewportSize.height - localRect.minY + 14))
                 }
-                .opacity(Double(min(1.0, (p - 0.12) / 0.22)))
-                .zIndex(140.0)
-            }
-        }
-        .opacity(session.overlayOpacity)
-    }
-
-    private func morphCentralGlassFolder(
-        width: CGFloat,
-        height: CGFloat,
-        cornerRadius: CGFloat,
-        folderMorph u3: CGFloat,
-        sliceEstablish u4: CGFloat,
-        accent: Color,
-        hairline: CGFloat,
-        isDark: Bool
-    ) -> some View {
-        let shape = SLCurvedArchiveShape(
-            cornerRadius: cornerRadius,
-            topArch: 3.0 * u3,
-            sideBow: 1.75 * u3
-        )
-        let blackRetention = Double(1.0 - min(1.0, u3 * 0.86 + u4 * 0.14))
-        let glassPresence = Double(u3)
-
-        return ZStack(alignment: .bottom) {
-            // High-occlusion opaque backing transitioning smoothly into tinted curved glass
-            shape
-                .fill(Color.black.opacity(max(isDark ? 0.42 : 0.14, blackRetention)))
-
-            if glassPresence > 0.01 {
-                shape
-                    .fill(
-                        (isDark ? SLStudyPalette.darkGlassBase : SLStudyPalette.lightGlassBase)
-                            .opacity((isDark ? 0.52 : 0.64) * glassPresence)
-                    )
-
-                // Stage 3: Three bottom-anchored inner paper sheets fanning out of top lip
-                ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.62 * glassPresence))
-                        .frame(width: min(width - 26, 146), height: min(height - 26, 180))
-                        .rotationEffect(.degrees(Double(-4.0 * u3)), anchor: .bottom)
-                        .offset(x: -10.0 * u3, y: -22.0 * u3)
-
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.76 * glassPresence))
-                        .frame(width: min(width - 24, 148), height: min(height - 24, 182))
-                        .rotationEffect(.degrees(Double(-2.0 * u3)), anchor: .bottom)
-                        .offset(x: -5.0 * u3, y: -14.0 * u3)
-
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.92 * glassPresence))
-                        .overlay(alignment: .topLeading) {
-                            Capsule(style: .continuous)
-                                .fill(accent.opacity(0.85 * glassPresence))
-                                .frame(width: 36, height: 3.5)
-                                .padding(14)
-                        }
-                        .frame(width: min(width - 22, 150), height: min(height - 22, 184))
-                        .offset(y: -7.0 * u3)
-                }
-                .padding(.bottom, 10 * u3)
-
-                // Front practice-emerald curved glass coat
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                accent.opacity((isDark ? 0.42 : 0.32) * glassPresence),
-                                accent.opacity((isDark ? 0.56 : 0.40) * glassPresence)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-            }
-
-            // Specular curved thick rim (fades smoothly from A1 pure-black 22% top highlight into 72%/88% curved glass rim)
-            shape
-                .strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: Color.white.opacity(0.22 + (isDark ? 0.50 : 0.66) * glassPresence), location: 0.0),
-                            .init(color: Color.white.opacity(0.16 + 0.18 * glassPresence), location: 0.48),
-                            .init(color: Color.white.opacity(0.08), location: 1.0)
-                        ],
-                        startPoint: .topTrailing,
-                        endPoint: .bottomLeading
-                    ),
-                    lineWidth: hairline + 0.6 * u3
-                )
-        }
-        .frame(width: width, height: height)
-    }
-
-    private func morphNeighborGlassPlate(
-        neighborTint: Color,
-        focalAccent: Color,
-        bleedFromLeading: Bool,
-        bleedAlpha: Double,
-        hairline: CGFloat,
-        isDark: Bool
-    ) -> some View {
-        let shape = SLCurvedArchiveShape(cornerRadius: SLArchiveSliceSurface.outerCornerRadius)
-        return ZStack {
-            shape
-                .fill((isDark ? SLStudyPalette.darkGlassBase : Color.white).opacity(isDark ? 0.34 : 0.48))
-            shape
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            focalAccent.opacity(bleedAlpha),
-                            neighborTint.opacity(0.08),
-                            .clear
-                        ],
-                        startPoint: bleedFromLeading ? .leading : .trailing,
-                        endPoint: bleedFromLeading ? .trailing : .leading
-                    )
-                )
-            shape
-                .strokeBorder(
-                    Color.white.opacity(isDark ? 0.62 : 0.82),
-                    lineWidth: hairline
-                )
-        }
-        .frame(
-            width: SLArchiveSliceSurface.sliceWidth,
-            height: SLArchiveSliceSurface.sliceHeight
-        )
-    }
-
-    private func morphFloatingFocusCard(accent: Color, hairline: CGFloat, isDark: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Circle().fill(accent).frame(width: 6.5, height: 6.5)
-                Text("刷题")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                Spacer(minLength: 4)
-                Text("04")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(accent)
-            }
-            Spacer(minLength: 0)
-            Text("04 / 08")
-                .font(.system(size: 30, weight: .medium).monospacedDigit())
-                .foregroundStyle(SLStudyPalette.ink(for: scheme))
-            Text("四科题库 · 游标记忆")
-                .font(.system(size: 12))
-                .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
-        .frame(width: 158, height: 106, alignment: .leading)
-        .background {
-            shape
-                .fill((isDark ? SLStudyPalette.darkGlassBase : Color.white).opacity(0.88))
-                .overlay { shape.fill(accent.opacity(isDark ? 0.16 : 0.10)) }
-                .overlay { shape.strokeBorder(SLStudyPalette.topHighlight(for: scheme), lineWidth: hairline) }
-        }
-    }
-
-    // MARK: - Preserved Frosted Pocket Preview for Non-Study Spaces
-
-    @ViewBuilder
-    private func nonStudyPocketBody(viewportSize: CGSize, localRect: CGRect) -> some View {
-        let p = session.progress
-        let f = session.exitFade
-        let expanded = session.isExpandedCommit
-
-        let dragLeft = localRect.minX + (20.0 - localRect.minX) * p
-        let dragRight = localRect.maxX + (max(localRect.maxX, viewportSize.width - 20.0) - localRect.maxX) * p
-        let dragWidth = max(localRect.width, dragRight - dragLeft)
-        let dragCenterX = (dragLeft + dragRight) * 0.5
-        let dragHeight = localRect.height + 138.0 * p + session.overstretch * 18.0
-
-        let targetWidth = expanded ? viewportSize.width : dragWidth
-        let targetHeight = expanded ? (viewportSize.height + 64.0) : dragHeight
-        let pocketBottom = expanded ? (viewportSize.height + 32.0) : localRect.maxY
-        let centerX = expanded ? (viewportSize.width * 0.5) : dragCenterX
-
-        let earRaise = expanded ? 0.0 : (SLPocketShape.earRaise * p)
-        let notchDepth = expanded ? 0.0 : (SLPocketShape.notchExtraDepth * p)
-        let startRadius = min(27.0, localRect.height * 0.5)
-        let botRadius = expanded ? 0.0 : (startRadius + (SLPocketShape.bottomCornerRadius - startRadius) * p)
-        let pocketShape = SLPocketShape(
-            earRaise: earRaise,
-            notchDepth: notchDepth,
-            bottomCornerRadius: botRadius
-        )
-        let pocketPresence = expanded ? 1.0 : min(1.0, Double(p / 0.08))
-        let mistOpacity = session.phase == .committing ? 0.26 : (0.26 * Double(f))
-
-        ZStack {
-            Self.cloudDarkMist
-                .opacity(mistOpacity)
-                .ignoresSafeArea()
-
-            ZStack(alignment: .bottom) {
-                pocketShape
-                    .fill(Self.pocketBacking)
-
-                SLFrostedPocketCanvas(
-                    material: .smokedObsidian,
-                    colorSources: previewColorSources,
-                    earRaise: earRaise,
-                    notchDepth: notchDepth,
-                    bottomCornerRadius: botRadius,
-                    lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled
-                )
-
-                if !expanded {
-                    pocketForegroundContent(progress: p, earRaise: earRaise)
-                        .clipShape(pocketShape)
-                }
-            }
-            .frame(width: targetWidth, height: targetHeight)
-            .opacity(pocketPresence)
-            .position(x: centerX, y: pocketBottom - targetHeight * 0.5)
-        }
-        .opacity(session.overlayOpacity)
-    }
-
-    @ViewBuilder
-    private func pocketForegroundContent(progress p: CGFloat, earRaise: CGFloat) -> some View {
-        let headerOpacity = Double(min(1, max(0, (p - 0.18) / 0.30)))
-        let detailOpacity = Double(min(1, max(0, (p - 0.34) / 0.42)))
-
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                destinationTopBadge
-                Spacer(minLength: 0)
-                destinationTrailingIndicator
-            }
-            .padding(.top, max(8, earRaise * 0.45 + 6))
-            .opacity(headerOpacity)
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 8) {
-                Image(systemName: promptIcon)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SLMistPalette.obsidianText)
-                Text(promptTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(SLMistPalette.obsidianText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
-            }
-            .opacity(headerOpacity)
-
-            previewSubtitleRow
-                .opacity(detailOpacity)
-        }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 15)
-    }
-
-    @ViewBuilder
-    private var destinationTopBadge: some View {
-        switch resolvedTarget {
-        case .studyHall:
-            Text("01 · 专升本")
-                .font(.caption2.monospacedDigit().weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.72))
-        case .space(let space, _, _):
-            Label(space.name, systemImage: space.icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
-                .lineLimit(1)
-        case .coreTools(let space, _):
-            Label(space.name, systemImage: space.icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.white.opacity(0.82))
-                .lineLimit(1)
-        }
-    }
-
-    @ViewBuilder
-    private var destinationTrailingIndicator: some View {
-        switch resolvedTarget {
-        case .studyHall(let destinations):
-            HStack(spacing: 8) {
-                if destinations.count > 1 {
-                    destinationDots(destinations: destinations, activeID: "learn")
-                }
-                SLCore500Glyph(size: 22, tint: SLMistPalette.obsidianText.opacity(0.86))
-            }
-        case .space(let space, _, let destinations):
-            if destinations.count > 1 {
-                destinationDots(destinations: destinations, activeID: space.id)
-            }
-        case .coreTools:
-            EmptyView()
-        }
-    }
-
-    private func destinationDots(destinations: [Space], activeID: String) -> some View {
-        HStack(spacing: 5) {
-            ForEach(destinations) { item in
-                let selected = item.id == activeID
-                Text(item.name)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? SLMistPalette.obsidianText : Color.white.opacity(0.46))
-                    .padding(.horizontal, selected ? 7 : 4)
-                    .padding(.vertical, 2)
-                    .background {
-                        if selected {
-                            Capsule().fill(Color.white.opacity(0.16))
-                        }
-                    }
-            }
-        }
-    }
-
-    private var promptIcon: String {
-        switch resolvedTarget {
-        case .studyHall:
-            return session.reachedThreshold ? "book.pages.fill" : "chevron.up"
-        case .space(let space, _, _):
-            return session.reachedThreshold ? space.icon : "chevron.up"
-        case .coreTools:
-            return session.reachedThreshold ? "square.grid.2x2.fill" : "chevron.up"
-        }
-    }
-
-    private var promptTitle: String {
-        switch resolvedTarget {
-        case .studyHall:
-            return session.reachedThreshold ? "松手进入专升本" : "继续上推打开专升本"
-        case .space(let space, _, _):
-            return session.reachedThreshold ? "松手进入\(space.name)" : "继续上推切换至\(space.name)"
-        case .coreTools:
-            return session.reachedThreshold ? "松手展开核心工具" : "继续上推展开核心工具"
-        }
-    }
-
-    @ViewBuilder
-    private var previewSubtitleRow: some View {
-        switch resolvedTarget {
-        case .studyHall:
-            Text("01 笔记 · 02 图谱 · 03 背卡 · 04 刷题")
-                .font(.caption2)
-                .foregroundStyle(Color.white.opacity(0.62))
-                .lineLimit(1)
-        case .space(_, let actions, _), .coreTools(_, let actions):
-            HStack(spacing: 6) {
-                ForEach(actions.prefix(3)) { action in
-                    HStack(spacing: 4) {
-                        Image(systemName: action.icon)
-                            .font(.system(size: 10, weight: .medium))
-                        Text(action.title)
-                            .font(.caption2.weight(.medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(Color.white.opacity(0.76))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3.5)
-                    .background(Color.white.opacity(0.11), in: Capsule())
-                }
+                .frame(width: state.width, height: state.height)
+                .position(state.center)
             }
         }
     }

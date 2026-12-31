@@ -12,12 +12,58 @@ struct Knowledge: View {
     @State private var search = ""
     @State private var tab: Int
     @State private var editor: Article?
+    @State private var expandedPocketSubjectID: Int? = nil
+    @State private var selectedArticleID: Int? = nil
 
     init(initialTab: Int = 0, initialSubject: Int = 0) {
         self.initialTab = initialTab
         self.initialSubject = initialSubject
         _tab = State(initialValue: initialTab)
         _subject = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
+    }
+
+    private var trimmedSearch: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredNotes: [Article] {
+        model.articles.filter { entry in
+            (subject == 0 || entry.subject_id == subject) &&
+            (search.isEmpty || (entry.title + entry.raw_text_md).localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    /// Groups real filtered notes by subject in canonical order for Reference B pockets (Spec 7.1).
+    /// Respects existing subject semantics without lumping all negative note IDs into a single subject.
+    private var notePocketGroups: [SLNotePocketGroup] {
+        guard tab == 0 && trimmedSearch.isEmpty else { return [] }
+        let items = filteredNotes
+        guard !items.isEmpty else { return [] }
+
+        var orderedSubjectIDs: [Int] = []
+        if subject == 0 {
+            for s in model.seed.subjects {
+                orderedSubjectIDs.append(s.id)
+            }
+            for entry in items where !orderedSubjectIDs.contains(entry.subject_id) {
+                orderedSubjectIDs.append(entry.subject_id)
+            }
+        } else {
+            orderedSubjectIDs = [subject]
+        }
+
+        return orderedSubjectIDs.compactMap { sid in
+            let bucket = items.filter { $0.subject_id == sid }
+            guard !bucket.isEmpty else { return nil }
+            let name = sid < 0 ? "自建" : model.seed.subject(sid)
+            return SLNotePocketGroup(
+                subjectID: sid,
+                title: name,
+                tone: SLNotePocketTone.tone(forSubjectID: sid),
+                totalCount: bucket.count,
+                previewArticles: Array(bucket.prefix(5))
+            )
+        }
     }
 
     var body: some View {
@@ -50,6 +96,16 @@ struct Knowledge: View {
 
                 switch tab {
                 case 0:
+                    let groups = notePocketGroups
+                    if !groups.isEmpty {
+                        SLNotePocketShelfView(
+                            groups: groups,
+                            expandedSubjectID: $expandedPocketSubjectID,
+                            onOpenArticle: { article in
+                                selectedArticleID = article.id
+                            }
+                        )
+                    }
                     notesList
                 case 1:
                     chaptersList
@@ -61,14 +117,43 @@ struct Knowledge: View {
             .padding(.vertical, 12)
         }
         .searchable(text: $search, prompt: "搜索知识点")
+        .navigationDestination(item: $selectedArticleID) { articleID in
+            if let article = model.articles.first(where: { $0.id == articleID }) {
+                articleDetailView(for: article)
+            }
+        }
+        .onChange(of: subject) { _, _ in expandedPocketSubjectID = nil }
+        .onChange(of: search) { _, _ in expandedPocketSubjectID = nil }
+        .onChange(of: tab) { _, _ in expandedPocketSubjectID = nil }
         .sheet(item: $editor) { ArticleEditor(note: $0) }
     }
 
-    private var notesList: some View {
-        let items = model.articles.filter { entry in
-            (subject == 0 || entry.subject_id == subject) &&
-            (search.isEmpty || (entry.title + entry.raw_text_md).localizedCaseInsensitiveContains(search))
+    private func articleDetailView(for entry: Article) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(entry.title)
+                    .font(.title2.bold())
+                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                SLStudyCard(cornerRadius: 22, padding: 18) {
+                    StudyText(entry.raw_text_md.replacingOccurrences(of: "## ", with: "").replacingOccurrences(of: "# ", with: ""))
+                }
+                if let node = entry.node_id { linked(node) }
+                if entry.id < 0 {
+                    Button { editor = entry } label: {
+                        SLStudyPill { Label("编辑笔记", systemImage: "pencil") }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(20)
         }
+        .slStudyBackdrop(.studioPaper)
+        .navigationTitle(model.seed.subject(entry.subject_id))
+        .accessibilityIdentifier("article-detail-view")
+    }
+
+    private var notesList: some View {
+        let items = filteredNotes
         return Group {
             if items.isEmpty {
                 ContentUnavailableView("没有匹配的笔记", systemImage: "doc.text")
@@ -78,27 +163,8 @@ struct Knowledge: View {
                     VStack(spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, entry in
                             if idx > 0 { SLStudyDivider(horizontalInset: 16) }
-                            NavigationLink {
-                                ScrollView {
-                                    VStack(alignment: .leading, spacing: 18) {
-                                        Text(entry.title)
-                                            .font(.title2.bold())
-                                            .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                                        SLStudyCard(cornerRadius: 22, padding: 18) {
-                                            StudyText(entry.raw_text_md.replacingOccurrences(of: "## ", with: "").replacingOccurrences(of: "# ", with: ""))
-                                        }
-                                        if let node = entry.node_id { linked(node) }
-                                        if entry.id < 0 {
-                                            Button { editor = entry } label: {
-                                                SLStudyPill { Label("编辑笔记", systemImage: "pencil") }
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                    .padding(20)
-                                }
-                                .slStudyBackdrop(.studioPaper)
-                                .navigationTitle(model.seed.subject(entry.subject_id))
+                            Button {
+                                selectedArticleID = entry.id
                             } label: {
                                 HStack(spacing: 12) {
                                     RoundedRectangle(cornerRadius: 2)
