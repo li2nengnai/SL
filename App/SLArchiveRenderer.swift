@@ -1307,7 +1307,7 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var parent: SLArchiveMetalStageView
-        let drawer = SLArchiveCoreDrawer()
+        fileprivate let drawer = SLArchiveCoreDrawer()
         weak var panRecognizer: SLHorizontalAxisPanGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
         var lastRenderedKey: String = ""
@@ -1486,7 +1486,7 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate {
         var parent: SLArchiveMorphMetalView
-        let drawer = SLArchiveCoreDrawer()
+        fileprivate let drawer = SLArchiveCoreDrawer()
         var lastKey: String = ""
 
         init(parent: SLArchiveMorphMetalView) {
@@ -2077,7 +2077,7 @@ struct SLPocketMetalView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var parent: SLPocketMetalView
-        let drawer = SLPocketCoreDrawer()
+        fileprivate let drawer = SLPocketCoreDrawer()
         weak var pullRecognizer: SLVerticalCardPullGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
         var activePullCardID: Int?
