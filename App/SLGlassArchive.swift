@@ -589,8 +589,8 @@ enum SLGlassArchiveProjection {
     static let sliceBaseHeight: CGFloat = 178.0
     static let sliceCornerRadius: CGFloat = 17.0
     static let focalLengthBase: CGFloat = 960.0
-    static let maxInspectZoom: CGFloat = 1.34
-    static let labelHeightRatio: CGFloat = 0.56
+    static let maxInspectZoom: CGFloat = 1.50
+    static let labelHeightRatio: CGFloat = 0.60
     static let perspective: CGFloat = 0.34
 
     struct SlicePose: Equatable {
@@ -611,7 +611,7 @@ enum SLGlassArchiveProjection {
     }
 
     struct InspectFit: Equatable {
-        let zoomScale: CGFloat          // 1.0 ... 1.34
+        let zoomScale: CGFloat
         let pivot: CGPoint
         let shift: CGSize
         static let identity = InspectFit(zoomScale: 1.0, pivot: .zero, shift: .zero)
@@ -647,12 +647,12 @@ enum SLGlassArchiveProjection {
         let light = min(1.0, max(0.0, (0.5 - r) / 0.28))
         let k = min(1.0, max(0.0, inspectProgress))
 
-        let x = a * (66 + 39 * Double(index) + 24 * tanh(d))
+        let x = a * (70 + 36 * Double(index) + 20 * tanh(d))
         let y = hStage * 0.5 + b * (2 + 4 * (1 - exp(-0.30 * d * d)))
         let z = -b * 20.0 * log(1.0 + d * d)
-        let phi = (21 + 12 * h) * tanh((1.5 - d) / 0.50)
+        let phi = (21 + 12 * h) * tanh((1.5 - d) / (0.82 - 0.32 * h))
         let yaw = -90.0 + phi + 16.0 * k * h
-        let pitch = -6.0 + 2.0 * k
+        let pitch = -4.0 - 2.0 * h * (1 - k)
         let f = Double(focalLengthBase) * b
 
         return SlicePose(
@@ -683,8 +683,8 @@ enum SLGlassArchiveProjection {
         let settle = min(1.0, max(0.0, browseSettle))
         // Ordered back (tier 2) -> mid (tier 1) -> front (tier 0)
         let rawConfigs: [(tier: Int, w: CGFloat, h: CGFloat, browseExp: CGFloat, inspectExp: CGFloat, dx: CGFloat, yaw: Double, roll: Double, zOff: CGFloat, p: Double)] = [
-            (2, 132, 157, 11.0, 29.0, -9.0, -6.0,  4.6, -1.6, pageProgress.x),
-            (1, 135, 159, 6.0, 19.0,  0.0,  0.0,  0.0,  0.0, pageProgress.y),
+            (2, 132, 157, 11.0, 36.0, -9.0, -6.0,  4.6, -1.6, pageProgress.x),
+            (1, 135, 159, 6.0, 23.0,  0.0,  0.0,  0.0,  0.0, pageProgress.y),
             (0, 138, 161, 1.0, 10.0,  7.0,  4.0, -3.6,  1.6, pageProgress.z),
         ]
         return rawConfigs.map { cfg in
@@ -736,7 +736,10 @@ enum SLGlassArchiveProjection {
         let cy = cos(yaw), sy = sin(yaw)
         let r1 = SIMD3<Double>(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z)
         let cx = cos(pitch), sx = sin(pitch)
-        let rot = SIMD3<Double>(r1.x, cx * r1.y - sx * r1.z, sx * r1.y + cx * r1.z)
+        let ry = cx * r1.y - sx * r1.z
+        let bank = -0.49 * max(0, cy) * sy
+        let cr = cos(bank), sr = sin(bank)
+        let rot = SIMD3<Double>(cr * r1.x - sr * ry, sr * r1.x + cr * ry, sx * r1.y + cx * r1.z)
 
         let f = Double(pose.focalLength)
         let denom = max(f * 0.15, f - Double(pose.centerZ) - rot.z)
@@ -749,7 +752,7 @@ enum SLGlassArchiveProjection {
         return CGPoint(x: zx, y: zy)
     }
 
-    /// Computes close-up inspect zoom (`<= 1.34x`) & recentering around focal slice + 3 fanned pages (Spec 5.2).
+    /// Fit the outer page tips as well as the glass during the camera move.
     static func inspectFit(
         focalIndex: Int,
         q: Double,
@@ -804,7 +807,6 @@ enum SLGlassArchiveProjection {
 
         let bboxW = max(1.0, maxX - minX)
         let bboxH = max(1.0, maxY - minY)
-        // Spec 5.2: >= 8pt top/bottom, >= 12pt left/right; zoom capped at 1.34x
         let availW = max(40.0, stageWidth - 24.0)
         let availH = max(40.0, stageHeight - 16.0)
         let targetZoom = min(maxInspectZoom, min(availW / bboxW, availH / bboxH))
@@ -819,13 +821,16 @@ enum SLGlassArchiveProjection {
         return InspectFit(zoomScale: zoom, pivot: pivot, shift: CGSize(width: shiftX, height: shiftY))
     }
 
-    /// Keep the label on the left of the viewport while the stack travels behind it.
-    static func floatingLabelRect(stageWidth: CGFloat, stageHeight: CGFloat, inspectProgress: Double) -> CGRect {
+    /// Let the lens follow the illuminated edge without snapping when the nearest index changes.
+    static func floatingLabelRect(stageWidth: CGFloat, stageHeight: CGFloat, inspectProgress: Double,
+                                  q: Double = Double(SLStudyHallSnapshot.defaultFocusIndex)) -> CGRect {
         let k = CGFloat(min(1, max(0, inspectProgress)))
         let width = min(stageWidth * (0.46 + 0.17 * k), (stageHeight - 16) * 1.2)
         let height = width * labelHeightRatio
-        let top = max(8, (stageHeight * 0.5 - height - 14) * (1 - k) + 12 * k)
-        return CGRect(x: max(10, stageWidth * 0.035), y: top, width: width, height: height)
+        let top = max(8, (stageHeight * 0.5 - height + 1) * (1 - k) + stageHeight * 0.19 * k)
+        let travel = CGFloat(max(0, q - 3)) * stageWidth * 0.088 * (1 - k)
+        let x = min(stageWidth - width - 10, max(10, stageWidth * 0.035) + travel)
+        return CGRect(x: x, y: top, width: width, height: height)
     }
 
     /// Projected 2D quad corners of a slice reusing exact rendering vertices (Spec 5.2).
@@ -1028,11 +1033,11 @@ final class SLArchiveFocusController: ObservableObject {
     static let velocityProjectionMax: Double = 2.2
     static let dragStepAt393: Double = 76.0
 
-    static let inspectCameraOmega: Double = 20.0
-    static let inspectCameraZeta: Double = 0.94
-    static let pageFanOmega: Double = 21.0
-    static let pageFanZeta: Double = 0.78
-    static let pageStaggerDelays: SIMD3<Double> = SIMD3<Double>(0.0, 0.028, 0.056)
+    static let inspectCameraOmega: Double = 17.0
+    static let inspectCameraZeta: Double = 0.89
+    static let pageFanOmega: Double = 18.0
+    static let pageFanZeta: Double = 0.75
+    static let pageStaggerDelays: SIMD3<Double> = SIMD3<Double>(0.045, 0.09, 0.135)
 
     let motionState: SLArchiveMotionState
 
@@ -1259,7 +1264,7 @@ final class SLArchiveFocusController: ObservableObject {
             target: target
         )
         inspectStartTime = now
-        // Stagger: open back->mid->front (0, 28, 56ms), collapse front->mid->back (56, 28, 0ms) (Spec 5.5)
+        // Let the camera start moving before the first page. Reverse the order on the way back.
         for i in 0..<3 {
             pageSprings[i] = SLArchiveSpring(
                 omega: Self.pageFanOmega,
@@ -1268,7 +1273,7 @@ final class SLArchiveFocusController: ObservableObject {
                 initialVelocity: pageVelocities[i],
                 target: target
             )
-            pageStartTimes[i] = now + Self.pageStaggerDelays[inspecting ? i : 2 - i]
+            pageStartTimes[i] = now + (inspecting ? Self.pageStaggerDelays[i] : Double(2 - i) * 0.024)
         }
         startDisplayLinkIfNeeded()
     }
@@ -1836,7 +1841,7 @@ struct SLGlassArchiveView: View {
 
     private var archiveTint: Color { SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource) }
 
-    /// Single source of truth for readable text: always reads `focusController.committedIndex`.
+    /// Accessibility and activation use the settled item even as the optical preview changes.
     private var committedItem: SLGlassArchiveItem {
         guard !items.isEmpty else { return SLGlassArchiveItem.fallbackPlaceholder }
         let idx = min(max(0, focusController.committedIndex), items.count - 1)
@@ -1864,7 +1869,8 @@ struct SLGlassArchiveView: View {
                 let floatingRect = SLGlassArchiveProjection.floatingLabelRect(
                     stageWidth: stageWidth,
                     stageHeight: stageHeight,
-                    inspectProgress: motionState.inspectProgress
+                    inspectProgress: motionState.inspectProgress,
+                    q: motionState.continuousQ
                 )
 
                 ZStack {
@@ -1876,7 +1882,6 @@ struct SLGlassArchiveView: View {
                             inspectProgress: motionState.inspectProgress,
                             pageProgress: motionState.pageProgress,
                             browsePageSettle: motionState.browsePageSettle,
-                            textOpacity: focusController.textOpacity,
                             showFloatingLabel: !placeLabelBelowStage,
                             isInspecting: isInspecting,
                             isRenderingActive: isRenderingActive && scenePhase == .active,

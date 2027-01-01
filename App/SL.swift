@@ -374,7 +374,22 @@ struct Home: View {
                 }, close: closePanel, editingTool: $panelEditingTool)
                 .environmentObject(remoteClient)
                 .environment(\.colorScheme, selected == .options && skyInk.light && !isStudyHallVisible ? .dark : scheme)
-                .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .background {
+                    if isStudyHallVisible {
+                        // Shield the panel's glass, including its header, from the paused Metal drawable.
+                        ZStack {
+                            scheme == .dark ? SLPalette.charcoal : SLPalette.paper
+                            RadialGradient(colors: [SLPalette.mistCyan(for: scheme).opacity(0.18), .clear],
+                                           center: .topTrailing, startRadius: 0, endRadius: 420)
+                            RadialGradient(colors: [SLArchiveOpticalPalette.lightColor(.practice).opacity(0.09), .clear],
+                                           center: .bottomLeading, startRadius: 0, endRadius: 340)
+                        }
+                        .ignoresSafeArea()
+                    }
+                }
+                .transition(isStudyHallVisible
+                            ? (reduce ? AnyTransition.identity : .move(edge: .bottom))
+                            : (reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity)))
                 .zIndex(20)
             }
 

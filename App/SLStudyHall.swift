@@ -537,8 +537,24 @@ private struct SLArchiveRuler: View {
         .padding(.vertical, 8)
         .background {
             let shape = RoundedRectangle(cornerRadius: 21, style: .continuous)
-            shape.fill(LinearGradient(colors: [.white.opacity(0.086), .white.opacity(0.039)],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+            let lightX = CGFloat(motion.continuousQ + 0.5) / CGFloat(items.count)
+            ZStack {
+                Color(white: 0.105)
+                SLPocketShape()
+                    .fill(LinearGradient(colors: [.white.opacity(0.058), .white.opacity(0.014)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .scaleEffect(x: -1, y: 1)
+                    .offset(y: 13)
+                RadialGradient(colors: [accent.opacity(0.11), .clear],
+                               center: UnitPoint(x: lightX, y: 1.05), startRadius: 0, endRadius: 115)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.72),
+                    .init(color: .white.opacity(0.055), location: 0.79),
+                    .init(color: .clear, location: 0.81)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .offset(x: (lightX - 0.5) * 90)
+            }
+            .clipShape(shape)
             shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.18), .white.opacity(0.04)],
                                               startPoint: .topLeading, endPoint: .bottomTrailing),
                                lineWidth: 0.6)
@@ -561,10 +577,14 @@ private struct SLArchiveRuler: View {
                         let major = tick % 8 == 4
                         let tickX = CGFloat(tick) * interval / 8
                         let weight = max(0, 1 - abs(tickX - x) / interval)
-                        let height: CGFloat = (major ? 9 : tick % 4 == 0 ? 5 : 3) + weight * 3
+                        let height: CGFloat = (major ? 8 : tick % 4 == 0 ? 5 : 3) + weight * 3
                         let mark = CGRect(x: tickX - 0.4, y: 17 - height, width: 0.8, height: height)
                         let alpha = (major ? 0.62 : 0.25) + Double(weight) * 0.24
                         context.fill(Path(mark), with: .color(.white.opacity(alpha)))
+                        if major {
+                            let dot = CGRect(x: tickX - 1.25, y: 1, width: 2.5, height: 2.5)
+                            context.fill(Path(ellipseIn: dot), with: .color(accent.opacity(0.22 + 0.56 * Double(weight))))
+                        }
                     }
                 }
                 Capsule().fill(accent).frame(width: 1.8, height: 15)
@@ -768,8 +788,8 @@ private struct SLArchiveDetailCanvas: View {
         let dark = SLArchiveOpticalPalette.darkColor(SLGlassArchiveProjection.lightSource)
         return ZStack {
             if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
-            dark.opacity(reduceTransparency ? 1 : 0.76)
-            LinearGradient(colors: [accent.opacity(0.47), accent.opacity(0.18), .black.opacity(0.23)],
+            dark.opacity(reduceTransparency ? 1 : 0.62)
+            LinearGradient(colors: [accent.opacity(0.50), accent.opacity(0.24), .black.opacity(0.27)],
                            startPoint: .topTrailing, endPoint: .bottomLeading)
             if !reduceTransparency {
                 RadialGradient(colors: [Color(red: 0.63, green: 1, blue: 0.82).opacity(0.27),
@@ -777,10 +797,13 @@ private struct SLArchiveDetailCanvas: View {
                                center: UnitPoint(x: 0.57 + 0.21 * drift, y: 0.025),
                                startRadius: 0, endRadius: 242)
                 LinearGradient(stops: [
-                    .init(color: .clear, location: 0.14),
-                    .init(color: .white.opacity(0.087), location: 0.29),
-                    .init(color: .clear, location: 0.38)
+                    .init(color: .clear, location: 0.08),
+                    .init(color: .white.opacity(0.13), location: 0.27),
+                    .init(color: .clear, location: 0.39),
+                    .init(color: .white.opacity(0.055), location: 0.63),
+                    .init(color: .clear, location: 0.73)
                 ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .offset(x: drift * 70)
             }
         }
         .clipShape(edge)
@@ -799,18 +822,25 @@ private struct SLArchiveDetailCanvas: View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         return GeometryReader { geo in
             let w = geo.size.width
+            let top = geo.frame(in: .named("sl-hall-scroll")).minY
+            let visible = minimumHeight + SLArchiveRuler.compactHeight + 30 - top
+            let rise = reduceMotion ? CGFloat(1) : SLStudyLaunchGeometry.smoothstep(
+                edge0: 0, edge1: 2.7 * reveal, x: visible
+            )
             ZStack(alignment: .topLeading) {
                 SLArchiveOpticalPalette.darkColor(SLGlassArchiveProjection.lightSource)
                 RadialGradient(colors: [accent.opacity(0.78), accent.opacity(0.18), .clear],
-                               center: UnitPoint(x: 0.47 + 0.18 * drift, y: 0.18),
+                               center: UnitPoint(x: 0.36 + 0.21 * rise + 0.18 * drift, y: 0.18),
                                startRadius: 0, endRadius: w * 0.59)
                 ForEach(0..<3, id: \.self) { layer in
                     let t = CGFloat(layer)
                     let source = snapshot.items[(item.index + snapshot.items.count + layer - 2) % snapshot.items.count]
-                    let shift = w * (0.08 + t * 0.16) - drift * (7 + t * 10)
+                    let opened = SLStudyLaunchGeometry.smoothstep(edge0: t * 0.09, edge1: 0.82 + t * 0.09, x: rise)
+                    let shift = w * (0.24 + (t - 1) * 0.16 * opened) - drift * (7 + t * 10)
+                    let elevation = reveal * (0.37 - 0.11 * t + 0.52 * (1 - opened))
                     insert(source, layer: layer, width: w * 0.52, height: reveal + 36)
-                        .rotationEffect(.degrees(Double(layer - 2) * 4.6))
-                        .offset(x: shift, y: reveal * (0.37 - 0.11 * t))
+                        .rotationEffect(.degrees(Double(layer - 2) * 4.6 * Double(opened)))
+                        .offset(x: shift, y: elevation)
                 }
             }
             .frame(width: w, height: geo.size.height)
@@ -840,16 +870,23 @@ private struct SLArchiveDetailCanvas: View {
                 .font(.caption.weight(.semibold))
                 Text(layer == 2 ? source.shortBadge : source.code)
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(.white.opacity(0.85))
+                if layer == 2 {
+                    Text(source.floatingCaption)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.70))
+                }
             }
             .lineLimit(1).minimumScaleFactor(0.72)
             .foregroundStyle(.white)
             .padding(14)
             .frame(width: width, height: height, alignment: .topLeading)
             .background {
-                sheet.fill(Color(red: 0.035, green: 0.30, blue: 0.22).opacity(reduceTransparency ? 1 : 0.56))
-                sheet.fill(LinearGradient(colors: [.white.opacity(0.24 + light), .white.opacity(0.085 + light), .clear],
+                sheet.fill(Color(red: 0.025, green: 0.25, blue: 0.17).opacity(reduceTransparency ? 1 : 0.68))
+                sheet.fill(LinearGradient(colors: [.white.opacity(0.24 + light), .white.opacity(0.04), .white.opacity(0.085 + light)],
                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+                sheet.fill(RadialGradient(colors: [.mint.opacity(0.19), .clear],
+                                          center: .topTrailing, startRadius: 0, endRadius: width))
                 sheet.strokeBorder(LinearGradient(colors: [.white.opacity(0.86), .white.opacity(0.25)],
                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
                                    lineWidth: 0.85)

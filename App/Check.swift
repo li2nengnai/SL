@@ -260,7 +260,7 @@ extension Learning {
         precondition(SLStudyHall.overflowRoutes.count == 7)
         precondition(SLStudyHallSnapshot.subjectFilterOptions.map(\.id) == [0, 1, 2, 3, 4])
         precondition(hallSnap.items.compactMap(\.fixedSubjectID) == [3, 4])
-        let expectedCenterX393: [CGFloat] = [42.1, 81.9, 125.7, 183, 240.3, 284.1, 323.9, 363]
+        let expectedCenterX393: [CGFloat] = [50.1, 86.7, 126.8, 178, 229.2, 269.3, 305.9, 342]
         var lastX: CGFloat = -1000
         for idx in 0..<8 {
             let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
@@ -295,7 +295,10 @@ extension Learning {
                     for u in [-1.0, 1.0] {
                         let top = SLGlassArchiveProjection.projectLocalPoint(u: u, v: 0.8, pose: pose)
                         let foot = SLGlassArchiveProjection.projectLocalPoint(u: u, v: -0.8, pose: pose)
-                        precondition(abs(top.x - foot.x) < 1 && top.x > 4 && top.x < 389)
+                        precondition(min(top.x, foot.x) > 4 && max(top.x, foot.x) < 389)
+                        if pose.focusWeight == 1 {
+                            precondition((25...40).contains(foot.x - top.x))
+                        }
                     }
                 }
             }
@@ -304,7 +307,10 @@ extension Learning {
         let inspectLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 1)
         precondition(abs(browseLabel.width / 393 - 0.46) < 1e-6)
         precondition(abs(inspectLabel.width / 393 - 0.63) < 1e-6 && inspectLabel.minX == browseLabel.minX)
-        precondition(abs(browseLabel.height / browseLabel.width - 0.56) < 1e-6)
+        precondition(inspectLabel.minY >= 60 && inspectLabel.maxY < 230)
+        precondition(abs(browseLabel.height / browseLabel.width - 0.60) < 1e-6)
+        let lastLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 0, q: 7)
+        precondition(lastLabel.minX > browseLabel.minX && lastLabel.maxX < 393)
 
         let poseInspect = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0, inspectProgress: 1.0)
         precondition(abs(poseInspect.yawDegrees - (poseFocal.yawDegrees + 16.0)) < 1e-6)
@@ -323,10 +329,12 @@ extension Learning {
         precondition(browsePages.count == 3)
         precondition(browsePages.map(\.exposePt) == [11, 6, 1])
         let inspectPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1, 1, 1))
-        precondition(abs(inspectPages[0].exposePt - 29.0) < 1e-6 && abs(inspectPages[1].exposePt - 19.0) < 1e-6 && abs(inspectPages[2].exposePt - 10.0) < 1e-6)
+        precondition(inspectPages.map(\.exposePt) == [36, 23, 10])
         precondition(inspectPages.allSatisfy { $0.tipBendPt <= 4.5 + 1e-6 })
         let overshootPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1.35, 1.35, 1.35))
-        precondition(overshootPages[0].exposePt <= 31.0 + 1e-6 && overshootPages[1].exposePt <= 21.0 + 1e-6 && overshootPages[2].exposePt <= 12.0 + 1e-6)
+        for (peak, target) in zip(overshootPages, inspectPages) {
+            precondition(peak.exposePt <= target.exposePt + 2)
+        }
 
         // R4 optical absorption & module theme palette sanity
         let practiceSigma = SLArchiveOpticalPalette.absorptionSigmaA(for: .practice, focusWeight: 1.0)
@@ -490,9 +498,12 @@ extension Learning {
         focusCtrl.endDrag(velocityX: 0, stageWidth: 393, reduceMotion: true, now: simTime)
         precondition(focusCtrl.committedIndex == 1 && focusCtrl.isSettled && abs(focusCtrl.textOpacity - 1.0) < 1e-6)
 
-        // R4: Staggered 3-layer page inspect springs (0/28/56ms delays) open & collapse cleanly without leaking timers
+        // The camera moves first, then the three sheets lift in sequence.
         focusCtrl.setInspectTarget(true, reduceMotion: false, now: simTime)
         focusCtrl.advanceClock(to: simTime + 0.020, reduceMotion: false)
+        precondition(focusCtrl.motionState.inspectProgress > 0 && focusCtrl.motionState.pageProgress == .zero)
+        simTime += 0.070
+        focusCtrl.advanceClock(to: simTime, reduceMotion: false)
         precondition(focusCtrl.motionState.pageProgress.x > 0.01 && focusCtrl.motionState.pageProgress.y == 0.0 && focusCtrl.motionState.pageProgress.z == 0.0)
         for _ in 0..<120 {
             simTime += (1.0 / 120.0)
@@ -561,7 +572,7 @@ extension Learning {
         var pocketClock: CFTimeInterval = 30.0
         pocketCtrl.setExpanded(true, reduceMotion: false, now: pocketClock)
         precondition(pocketCtrl.isExpanded && pocketCtrl.isAnimating)
-        // At +30ms: card 0 has started expanding (>0), while card 4 (delayed 96ms) has not moved yet
+        // The first card is already moving before the next spring starts.
         pocketCtrl.advanceClock(to: pocketClock + 0.030)
         precondition((pocketCtrl.cardStates[sampleNotes[0].id]?.expand ?? 0) > 0.05)
         precondition((pocketCtrl.cardStates[sampleNotes[4].id]?.expand ?? 1) < 1e-6)
@@ -585,6 +596,12 @@ extension Learning {
         // Tap card once -> lifts; second tap on same card -> opens; pull below threshold rebounds with <= 3pt overshoot
         precondition(!pocketCtrl.tapCard(articleID: topCard.articleID, reduceMotion: false, now: pocketClock))
         precondition(pocketCtrl.liftedArticleID == topCard.articleID)
+        pocketClock += 0.24
+        pocketCtrl.advanceClock(to: pocketClock)
+        let liftedStack = pocketCtrl.buildRenderCards(articles: sampleNotes, pocketWidthPt: pocketW)
+        precondition(liftedStack[4].liftAboveBottomPt > topCard.liftAboveBottomPt + 55)
+        precondition(liftedStack[3].xOffsetPt < expandedCards[3].xOffsetPt)
+        precondition(liftedStack[4].liftProgress > 0.9)
         precondition(pocketCtrl.tapCard(articleID: topCard.articleID, reduceMotion: false, now: pocketClock))
         pocketCtrl.beginPull(articleID: topCard.articleID)
         pocketCtrl.updatePull(articleID: topCard.articleID, rawUpwardPt: 36.0, upwardVelocity: 240.0)
