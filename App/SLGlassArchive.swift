@@ -561,6 +561,8 @@ enum SLGlassArchiveProjection {
     static let referenceStageWidth: CGFloat = 393.0
     static let referenceStageHeight: CGFloat = 252.0
     static let stageHeight: CGFloat = 272.0
+    // All modules move through one emerald light in the archive.
+    static let lightSource = SLStudyModuleKind.practice
     static let sliceBaseWidth: CGFloat = 152.0
     static let sliceBaseHeight: CGFloat = 178.0
     static let sliceCornerRadius: CGFloat = 12.0
@@ -574,7 +576,7 @@ enum SLGlassArchiveProjection {
         let absDistance: Double
         let scaleA: CGFloat             // a = W / 393
         let scaleB: CGFloat             // b = min(a, H / 252)
-        let focusWeight: CGFloat        // h = exp(-1.45 * d^2)
+        let focusWeight: CGFloat
         let centerX: CGFloat            // X = a * (102 + 27q + 35d + 19*tanh(d))
         let centerY: CGFloat            // Y = H/2 + b * (5 + 8*(1 - exp(-0.30*d^2)))
         let centerZ: CGFloat            // Z = -b * 20 * ln(1 + d^2)
@@ -619,6 +621,8 @@ enum SLGlassArchiveProjection {
         let d = Double(index) - q
         let r = abs(d)
         let h = exp(-1.45 * d * d)
+        // The camera moves several leaves, but the light must never color two faces at once.
+        let light = min(1.0, max(0.0, (0.5 - r) / 0.28))
         let k = min(1.0, max(0.0, inspectProgress))
 
         let x = a * (102.0 + 27.0 * q + 35.0 * d + 19.0 * tanh(d))
@@ -635,7 +639,7 @@ enum SLGlassArchiveProjection {
             absDistance: r,
             scaleA: CGFloat(a),
             scaleB: CGFloat(b),
-            focusWeight: CGFloat(h),
+            focusWeight: d > -0.5 && d <= 0.5 ? CGFloat(0.12 + 0.88 * light * light * (3 - 2 * light)) : 0,
             centerX: CGFloat(x),
             centerY: CGFloat(y),
             centerZ: CGFloat(z),
@@ -657,9 +661,9 @@ enum SLGlassArchiveProjection {
         let settle = min(1.0, max(0.0, browseSettle))
         // Ordered back (tier 2) -> mid (tier 1) -> front (tier 0)
         let rawConfigs: [(tier: Int, w: CGFloat, h: CGFloat, browseExp: CGFloat, inspectExp: CGFloat, dx: CGFloat, yaw: Double, roll: Double, zOff: CGFloat, p: Double)] = [
-            (2, 132, 157, 4.0, 29.0, -10.0, -8.0, -4.0, -1.6, pageProgress.x),
-            (1, 135, 159, 2.0, 19.0,  -4.0, -3.0, -1.5,  0.0, pageProgress.y),
-            (0, 138, 161, 0.0, 10.0,   3.0,  3.0,  1.5,  1.6, pageProgress.z),
+            (2, 132, 157, 4.0, 29.0, -9.0, -6.0,  4.6, -1.6, pageProgress.x),
+            (1, 135, 159, 2.0, 19.0,  0.0,  0.0,  0.0,  0.0, pageProgress.y),
+            (0, 138, 161, 0.0, 10.0,  7.0,  4.0, -3.6,  1.6, pageProgress.z),
         ]
         return rawConfigs.map { cfg in
             let restExp: CGFloat = -4.0
@@ -669,14 +673,15 @@ enum SLGlassArchiveProjection {
             // Spec 6.1: max overshoot <= 2pt above inspect target and never below rest (-4pt)
             let clampedExp = min(cfg.inspectExp + 2.0, max(restExp, rawInspectExp))
             let pClamped = min(1.12, max(0.0, cfg.p))
+            let spread = 0.16 * settle + (1.0 - 0.16 * settle) * pClamped
             return InnerPageSpec(
                 tier: cfg.tier,
                 width: cfg.w * b,
                 height: cfg.h * b,
                 exposePt: clampedExp * b,
-                shiftXPt: cfg.dx * CGFloat(pClamped) * b,
-                localYawDegrees: cfg.yaw * pClamped,
-                rollDegrees: cfg.roll * pClamped,
+                shiftXPt: cfg.dx * CGFloat(spread) * b,
+                localYawDegrees: cfg.yaw * spread,
+                rollDegrees: cfg.roll * spread,
                 localZOffsetPt: cfg.zOff * b,
                 tipBendPt: min(4.5, CGFloat(1.2 + 3.3 * min(1.0, pClamped))) * b
             )
@@ -693,7 +698,9 @@ enum SLGlassArchiveProjection {
         let b = Double(pose.scaleB)
         let lx = 76.0 * b * u
         let ly = b * (89.0 * v - 3.2 * (1.0 - u * u))
-        let lz = b * (6.4 * u * u + 1.8 * u * v + 1.2 * v * v)
+        let facing = abs(cos(pose.yawDegrees * .pi / 180))
+        let t = min(1, max(0, (facing - 0.05) / 0.27))
+        let lz = b * t * t * (3 - 2 * t) * (6.4 * u * u + 1.8 * u * v + 1.2 * v * v)
         return projectRotated(localPoint: SIMD3<Double>(lx, ly, lz), pose: pose, inspectFit: inspectFit)
     }
 
@@ -757,12 +764,17 @@ enum SLGlassArchiveProjection {
         let specs = innerPageSpecs(scaleB: focalPose.scaleB, browseSettle: 1.0, pageProgress: pageProgress)
         let pocketHalfH = Double(sliceBaseHeight * 0.5 * focalPose.scaleB)
         for spec in specs {
-            let topLocalY = pocketHalfH + Double(spec.exposePt)
+            let roll = spec.rollDegrees * .pi / 180
+            let yaw = spec.localYawDegrees * .pi / 180
+            let height = Double(spec.height)
+            let bend = Double(spec.tipBendPt)
             for sx in [-1.0, 1.0] {
+                let x = sx * Double(spec.width) * 0.5
+                let rx = cos(roll) * x - sin(roll) * height
                 let pt = SIMD3<Double>(
-                    sx * Double(spec.width * 0.5) + Double(spec.shiftXPt),
-                    topLocalY,
-                    Double(spec.tipBendPt + spec.localZOffsetPt)
+                    cos(yaw) * rx + sin(yaw) * bend + Double(spec.shiftXPt),
+                    pocketHalfH + Double(spec.exposePt) + sin(roll) * x + (cos(roll) - 1) * height,
+                    -sin(yaw) * rx + cos(yaw) * bend + Double(spec.localZOffsetPt)
                 )
                 include(projectRotated(localPoint: pt, pose: focalPose, inspectFit: .identity))
             }
@@ -781,7 +793,7 @@ enum SLGlassArchiveProjection {
         let zoomedCenterX = pivot.x + (bboxCenterX - pivot.x) * zoom
         let zoomedCenterY = pivot.y + (bboxCenterY - pivot.y) * zoom
         let shiftX = (stageWidth * 0.5 - zoomedCenterX) * CGFloat(clampedK)
-        let shiftY = (stageHeight * 0.46 - zoomedCenterY) * CGFloat(clampedK)
+        let shiftY = (stageHeight * 0.5 - zoomedCenterY) * CGFloat(clampedK)
         return InspectFit(zoomScale: zoom, pivot: pivot, shift: CGSize(width: shiftX, height: shiftY))
     }
 
@@ -799,9 +811,10 @@ enum SLGlassArchiveProjection {
         let height: CGFloat = 86.0 + (108.0 - 86.0) * clampedK
         let focalPose = pose(index: focalIndex, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: Double(clampedK))
         let focalX = inspectFit.pivot.x + (focalPose.centerX - inspectFit.pivot.x) * inspectFit.zoomScale + inspectFit.shift.width
-        let left = min(max(16.0, focalX - 123.0), max(16.0, stageWidth - width - 16.0))
-        let firstAvoid: CGFloat = focalIndex == 0 ? -12.0 : 0.0
-        let centerY = max(height * 0.5 + 8.0, min(stageHeight - height * 0.5 - 8.0, focalPose.centerY - 21.0 + firstAvoid))
+        let left = min(max(12, focalX - width * 0.82), max(12, stageWidth - width - 12))
+        let focalY = focalPose.centerY + inspectFit.shift.height
+        let centerY = min(stageHeight - height * 0.5 - 8,
+                          max(height * 0.5 + 8, focalY - 45 - 8 * clampedK))
         return CGRect(x: left, y: centerY - height * 0.5, width: width, height: height)
     }
 
@@ -905,8 +918,8 @@ enum SLGlassArchiveProjection {
 // MARK: - 3. Single-Writer Analytic Spring, Focus Controller & UIKit Stage Gesture Bridge (R2)
 
 struct SLArchiveSpring: Equatable {
-    static let horizontalSnapOmega: Double = 25.0
-    static let horizontalSnapZeta: Double = 0.94
+    static let horizontalSnapOmega: Double = 26.0
+    static let horizontalSnapZeta: Double = 0.88
 
     let omega: Double
     let zeta: Double
@@ -948,14 +961,14 @@ struct SLArchiveSpring: Equatable {
     }
 }
 
-/// High-frequency continuous stage state observed exclusively by the 3D archive stage & Metal renderer.
-/// Isolates 120Hz motion (`q`, inspect `k`, 3-page staggered fan) from detail text and header layout.
+/// The stage and its detail card share the display-link position without rebuilding the header.
 @MainActor
 final class SLArchiveMotionState: ObservableObject {
     @Published var continuousQ: Double
     @Published var inspectProgress: Double = 0.0
     @Published var pageProgress: SIMD3<Double> = SIMD3<Double>(0, 0, 0)
     @Published var browsePageSettle: Double = 1.0
+
 
     init(initialQ: Double) {
         self.continuousQ = initialQ
@@ -1090,7 +1103,6 @@ final class SLArchiveFocusController: ObservableObject {
         isSettled = false
         dragStartQ = motionState.continuousQ
         currentVelocityQ = 0
-        motionState.browsePageSettle = 0.0
     }
 
     func updateDrag(translationX: CGFloat, velocityX: CGFloat, stageWidth: CGFloat) {
@@ -1102,6 +1114,7 @@ final class SLArchiveFocusController: ObservableObject {
         motionState.continuousQ = nextQ
         currentVelocityQ = -Double(velocityX) / denom
         textOpacity = Self.dragTextOpacity(continuousQ: nextQ, committedIndex: committedIndex)
+        motionState.browsePageSettle = textOpacity
     }
 
     func endDrag(
@@ -1161,6 +1174,10 @@ final class SLArchiveFocusController: ObservableObject {
         stopDisplayLink()
         if isDragging {
             isDragging = false
+            motionState.continuousQ = Double(committedIndex)
+            motionState.browsePageSettle = 1
+            isSettled = true
+            textOpacity = 1
         }
         if let spring = activeSpring {
             activeSpring = nil
@@ -1233,7 +1250,6 @@ final class SLArchiveFocusController: ObservableObject {
         )
         inspectStartTime = now
         // Stagger: open back->mid->front (0, 28, 56ms), collapse front->mid->back (56, 28, 0ms) (Spec 5.5)
-        let delays: [Double] = inspecting ? [0.0, 0.028, 0.056] : [0.056, 0.028, 0.0]
         for i in 0..<3 {
             pageSprings[i] = SLArchiveSpring(
                 omega: Self.pageFanOmega,
@@ -1242,7 +1258,7 @@ final class SLArchiveFocusController: ObservableObject {
                 initialVelocity: pageVelocities[i],
                 target: target
             )
-            pageStartTimes[i] = now + delays[i]
+            pageStartTimes[i] = now + Self.pageStaggerDelays[inspecting ? i : 2 - i]
         }
         startDisplayLinkIfNeeded()
     }
@@ -1257,7 +1273,8 @@ final class SLArchiveFocusController: ObservableObject {
             pageVelocities[i] = 0
         }
         motionState.inspectProgress = clamped
-        motionState.pageProgress = SIMD3<Double>(clamped, clamped, clamped)
+        let stagger = 0.16 * clamped * (1 - clamped)
+        motionState.pageProgress = SIMD3(clamped + stagger, clamped, clamped - stagger)
     }
 
     func snapForInspect(reduceMotion: Bool = false) {
@@ -1278,6 +1295,7 @@ final class SLArchiveFocusController: ObservableObject {
             activeSpring = nil
             motionState.continuousQ = Double(target)
             currentVelocityQ = 0
+            motionState.browsePageSettle = 1
             commitSettledTarget(target, at: now, reduceMotion: true)
             return
         }
@@ -1285,7 +1303,7 @@ final class SLArchiveFocusController: ObservableObject {
             omega: SLArchiveSpring.horizontalSnapOmega,
             zeta: SLArchiveSpring.horizontalSnapZeta,
             initialPosition: motionState.continuousQ,
-            initialVelocity: initialVelocity,
+            initialVelocity: max(-16, min(16, initialVelocity)),
             target: Double(target)
         )
         springStartTime = now
@@ -1305,7 +1323,9 @@ final class SLArchiveFocusController: ObservableObject {
             let sample = spring.sample(at: elapsed)
             motionState.continuousQ = sample.position
             currentVelocityQ = sample.velocity
-            motionState.browsePageSettle = 0.0
+            motionState.browsePageSettle = min(motionState.browsePageSettle, Self.dragTextOpacity(
+                continuousQ: sample.position, committedIndex: committedIndex
+            ))
 
             if targetIndex == committedIndex {
                 textOpacity = Self.dragTextOpacity(continuousQ: sample.position, committedIndex: committedIndex)
@@ -1327,8 +1347,8 @@ final class SLArchiveFocusController: ObservableObject {
                 motionState.continuousQ = Double(settledTarget)
                 currentVelocityQ = 0
                 commitSettledTarget(settledTarget, at: timestamp, reduceMotion: reduceMotion)
-                if !reduceMotion {
-                    browseSettleStartTime = timestamp
+                if !reduceMotion && motionState.browsePageSettle < 1 {
+                    browseSettleStartTime = timestamp - 0.18 * motionState.browsePageSettle
                     keepRunning = true
                 } else {
                     motionState.browsePageSettle = 1.0
@@ -1577,7 +1597,7 @@ private struct SLArchiveStageGestureBridge: UIViewRepresentable {
             case .changed:
                 parent.onPanChanged(translation.x, velocity.x)
             case .ended, .cancelled, .failed:
-                parent.onPanEnded(velocity.x)
+                parent.onPanEnded(recognizer.state == .ended ? velocity.x : 0)
             default:
                 break
             }
@@ -1699,7 +1719,6 @@ struct SLArchiveFloatingFocusLabel: View {
                 }
             }
         }
-        .opacity(textOpacity)
         .padding(.horizontal, isInspecting ? 14 : 11)
         .padding(.vertical, isInspecting ? 11 : 9)
         .frame(
@@ -1717,6 +1736,7 @@ struct SLArchiveFloatingFocusLabel: View {
                 reduceTransparency: reduceTransparency
             )
         )
+        .opacity(textOpacity)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("archive-focus-label")
         .accessibilityLabel("\(item.code) \(item.title)，\(item.heroNumber) \(item.heroUnit)，\(item.floatingCaption)")
@@ -1818,19 +1838,7 @@ struct SLGlassArchiveView: View {
         SLArchiveMetalContext.shared.isAvailable && !reduceTransparency
     }
 
-    /// Continuous RGB-interpolated theme color driven by `motionState.continuousQ`.
-    private var interpolatedFocalColor: Color {
-        guard !items.isEmpty else { return SLArchiveOpticalPalette.lightColor(.practice) }
-        let clampedQ = min(Double(items.count - 1), max(0.0, motionState.continuousQ))
-        let lower = min(max(0, Int(floor(clampedQ))), items.count - 1)
-        let upper = min(max(0, lower + 1), items.count - 1)
-        let fraction = clampedQ - Double(lower)
-        return SLArchiveOpticalPalette.interpolatedLightColor(
-            from: items[lower].kind,
-            to: items[upper].kind,
-            fraction: fraction
-        )
-    }
+    private var archiveTint: Color { SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource) }
 
     /// Single source of truth for readable text: always reads `focusController.committedIndex`.
     private var committedItem: SLGlassArchiveItem {
@@ -1892,16 +1900,7 @@ struct SLGlassArchiveView: View {
                                 focusController.endDrag(velocityX: vx, stageWidth: stageWidth, reduceMotion: reduceMotion)
                             },
                             onTap: { location in
-                                guard !isInspecting else { return }
-                                guard let tapped = SLGlassArchiveProjection.hitTest(
-                                    point: location,
-                                    count: items.count,
-                                    q: motionState.continuousQ,
-                                    stageWidth: stageWidth,
-                                    stageHeight: stageHeight,
-                                    inspectProgress: motionState.inspectProgress
-                                ) else { return }
-                                handleSliceTap(tapped)
+                                handleStageTap(location, stageWidth: stageWidth, labelRect: floatingRect)
                             }
                         )
                         .zIndex(10)
@@ -1925,7 +1924,7 @@ struct SLGlassArchiveView: View {
                         if !placeLabelBelowStage && !isInspecting {
                             SLArchiveFloatingFocusLabel(
                                 item: committedItem,
-                                interpolatedTint: interpolatedFocalColor,
+                                interpolatedTint: archiveTint,
                                 textOpacity: focusController.textOpacity,
                                 isInspecting: false,
                                 placedBelowStage: false
@@ -1947,16 +1946,7 @@ struct SLGlassArchiveView: View {
                                 focusController.endDrag(velocityX: vx, stageWidth: stageWidth, reduceMotion: reduceMotion)
                             },
                             onTap: { location in
-                                guard !isInspecting else { return }
-                                guard let tapped = SLGlassArchiveProjection.hitTest(
-                                    point: location,
-                                    count: items.count,
-                                    q: motionState.continuousQ,
-                                    stageWidth: stageWidth,
-                                    stageHeight: stageHeight,
-                                    inspectProgress: motionState.inspectProgress
-                                ) else { return }
-                                handleSliceTap(tapped)
+                                handleStageTap(location, stageWidth: stageWidth, labelRect: floatingRect)
                             }
                         )
                         .allowsHitTesting(!isInspecting)
@@ -2005,6 +1995,18 @@ struct SLGlassArchiveView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: stageHeight)
+            .overlay(alignment: .bottom) {
+                if isInspecting && !placeLabelBelowStage {
+                    GeometryReader { geometry in
+                        inspectDockBar(item: committedItem, tint: archiveTint, stageWidth: geometry.size.width)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .frame(height: 56)
+                    .offset(y: 57)
+                    .transition(.opacity)
+                }
+            }
+            .zIndex(1)
             .padding(.horizontal, scheme == .dark ? 0 : 12)
 
             if placeLabelBelowStage {
@@ -2018,7 +2020,7 @@ struct SLGlassArchiveView: View {
                 } label: {
                     SLArchiveFloatingFocusLabel(
                         item: committedItem,
-                        interpolatedTint: interpolatedFocalColor,
+                        interpolatedTint: archiveTint,
                         textOpacity: focusController.textOpacity,
                         isInspecting: isInspecting,
                         placedBelowStage: true
@@ -2100,6 +2102,10 @@ struct SLGlassArchiveView: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("archive-focus-label")
                     .accessibilityLabel("\(committedItem.code) \(committedItem.title)，\(committedItem.heroNumber) \(committedItem.heroUnit)，\(committedItem.floatingCaption)")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction {
+                        if isInspecting { commitOpenCurrentModule() } else { enterInspectMode() }
+                    }
             }
         }
         .frame(width: stageWidth, height: stageHeight)
@@ -2129,7 +2135,7 @@ struct SLGlassArchiveView: View {
                 Ellipse()
                     .fill(
                         RadialGradient(
-                            colors: [interpolatedFocalColor.opacity(0.16), .clear],
+                            colors: [archiveTint.opacity(0.16), .clear],
                             center: .center,
                             startRadius: 4,
                             endRadius: stageWidth * 0.28
@@ -2146,7 +2152,7 @@ struct SLGlassArchiveView: View {
         stageWidth: CGFloat,
         inspectFit: SLGlassArchiveProjection.InspectFit
     ) -> some View {
-        let focalTint = interpolatedFocalColor
+        let focalTint = archiveTint
         let committedIdx = focusController.committedIndex
         ZStack {
             ForEach(items) { item in
@@ -2158,17 +2164,20 @@ struct SLGlassArchiveView: View {
                     inspectProgress: motionState.inspectProgress
                 )
                 let isFocal = item.index == committedIdx
-                let sliceOpacity: Double = isInspecting ? (isFocal ? 1.0 : 0.55) : 1.0
+                let sliceOpacity = isFocal ? 1.0 : 1.0 - 0.33 * motionState.inspectProgress
 
                 SLArchiveSliceSurface(
                     item: item,
                     signedDistance: pose.signedDistance,
                     focusWeight: pose.focusWeight,
                     activeFocalColor: focalTint,
-                    settleMultiplier: 1.0,
+                    settleMultiplier: CGFloat(motionState.browsePageSettle),
                     inspectProgress: isFocal ? CGFloat(motionState.inspectProgress) : 0,
                     lowPower: lowPower
                 )
+                .saturation(0)
+                .colorMultiply(Color(red: 1 - 0.84 * Double(pose.focusWeight),
+                                     green: 1, blue: 1 - 0.45 * Double(pose.focusWeight)))
                 .scaleEffect(pose.scaleB * 0.86)
                 .slArchiveZoomSource(id: item.route, in: zoomNamespace, enabled: !reduceMotion)
                 .opacity(sliceOpacity)
@@ -2198,7 +2207,8 @@ struct SLGlassArchiveView: View {
                 .zIndex(pose.zIndex)
             }
         }
-        .scaleEffect(inspectFit.zoomScale, anchor: .center)
+        .scaleEffect(inspectFit.zoomScale, anchor: UnitPoint(x: inspectFit.pivot.x / stageWidth,
+                                                            y: inspectFit.pivot.y / stageHeight))
         .offset(inspectFit.shift)
         .frame(width: stageWidth, height: stageHeight)
     }
@@ -2208,7 +2218,7 @@ struct SLGlassArchiveView: View {
     @ViewBuilder
     private func inspectInteractiveLayer(stageWidth: CGFloat, floatingRect: CGRect) -> some View {
         let item = committedItem
-        let tint = interpolatedFocalColor
+        let tint = archiveTint
 
         ZStack {
             // Blank stage area tap dismisses Inspect State back to Browse State
@@ -2244,13 +2254,10 @@ struct SLGlassArchiveView: View {
                             commitOpenCurrentModule()
                         }
                     }
+                } else {
+                    inspectDockBar(item: item, tint: archiveTint, stageWidth: stageWidth)
+                        .position(x: stageWidth * 0.5, y: stageHeight - 32)
                 }
-
-                inspectDockBar(item: item, tint: tint, stageWidth: stageWidth)
-                    .position(
-                        x: stageWidth * 0.5,
-                        y: max(64.0, stageHeight - 32.0)
-                    )
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("archive-inspect")
@@ -2310,10 +2317,11 @@ struct SLGlassArchiveView: View {
                     Image(systemName: "arrow.up.right")
                         .font(.caption2.weight(.bold))
                 }
-                .foregroundStyle(Color(red: 16.0 / 255.0, green: 19.0 / 255.0, blue: 23.0 / 255.0))
+                .foregroundStyle(Color.white)
                 .padding(.horizontal, 16)
                 .frame(minWidth: 78, minHeight: 44)
-                .background(Color.white, in: Capsule(style: .continuous))
+                .background(tint.opacity(0.19), in: Capsule())
+                .overlay { Capsule().strokeBorder(tint.opacity(0.52), lineWidth: 0.6) }
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(SLObsidianPressStyle())
@@ -2342,13 +2350,13 @@ struct SLGlassArchiveView: View {
                     pinchStartInspectK = motionState.inspectProgress
                 }
                 let startK = pinchStartInspectK ?? (isInspecting ? 1.0 : 0.0)
-                let nextK = min(1.0, max(0.0, startK + (value.magnification - 1.0) / 0.34))
+                let nextK = min(1.0, max(0.0, startK + Double(value.magnification - 1.0) / 0.34))
                 focusController.setInteractiveInspectProgress(nextK)
             }
             .onEnded { value in
-                let startK = pinchStartInspectK ?? (isInspecting ? 1.0 : 0.0)
+                guard let startK = pinchStartInspectK else { return }
                 pinchStartInspectK = nil
-                let finalK = min(1.0, max(0.0, startK + (value.magnification - 1.0) / 0.34))
+                let finalK = min(1.0, max(0.0, startK + Double(value.magnification - 1.0) / 0.34))
                 if finalK >= 0.5 {
                     enterInspectMode()
                 } else {
@@ -2364,16 +2372,20 @@ struct SLGlassArchiveView: View {
         if !isInspecting {
             let impact = UIImpactFeedbackGenerator(style: .light)
             impact.impactOccurred()
+        } else {
+            focusController.setInspectTarget(true, reduceMotion: reduceMotion)
+            return
         }
-        focusController.setInspectTarget(true, reduceMotion: reduceMotion)
         withAnimation(inspectTransitionAnimation) {
             isInspecting = true
         }
     }
 
     private func exitInspectMode() {
-        focusController.setInspectTarget(false, reduceMotion: reduceMotion)
-        guard isInspecting else { return }
+        guard isInspecting else {
+            focusController.setInspectTarget(false, reduceMotion: reduceMotion)
+            return
+        }
         withAnimation(inspectTransitionAnimation) {
             isInspecting = false
         }
@@ -2398,6 +2410,23 @@ struct SLGlassArchiveView: View {
             }
         }
         onOpenRoute(route)
+    }
+
+    private func handleStageTap(_ location: CGPoint, stageWidth: CGFloat, labelRect: CGRect) {
+        guard !isInspecting else { return }
+        if !placeLabelBelowStage && focusController.isSettled && labelRect.contains(location) {
+            enterInspectMode()
+            return
+        }
+        guard let tapped = SLGlassArchiveProjection.hitTest(
+            point: location,
+            count: items.count,
+            q: motionState.continuousQ,
+            stageWidth: stageWidth,
+            stageHeight: stageHeight,
+            inspectProgress: motionState.inspectProgress
+        ) else { return }
+        handleSliceTap(tapped)
     }
 
     private func handleSliceTap(_ targetIndex: Int) {

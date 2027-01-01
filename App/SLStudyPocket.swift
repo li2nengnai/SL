@@ -25,7 +25,7 @@ enum SLNotePocketTone: String, Equatable, CaseIterable {
 
     var sRGB: (Double, Double, Double) {
         switch self {
-        case .peach:    return (244.0 / 255.0, 197.0 / 255.0, 196.0 / 255.0)
+        case .peach:    return (252.0 / 255.0, 213.0 / 255.0, 210.0 / 255.0)
         case .pearl:    return (242.0 / 255.0, 240.0 / 255.0, 250.0 / 255.0)
         case .wineDark: return (50.0 / 255.0, 21.0 / 255.0, 33.0 / 255.0)
         }
@@ -60,15 +60,15 @@ enum SLNotePocketTone: String, Equatable, CaseIterable {
 
 enum SLNotePocketGeometry {
     static let referenceCanvasWidth: CGFloat = 357.0
-    static let referenceExpandedHeight: CGFloat = 342.0
-    static let referenceCollapsedHeight: CGFloat = 152.0
+    static let referenceExpandedHeight: CGFloat = 300
+    static let referenceCollapsedHeight: CGFloat = 184
     static let referencePocketWidth: CGFloat = 276.0
 
     static let earRaiseRatio: CGFloat = 0.065
     static let lipTransitionStart: CGFloat = 0.39
     static let lipTransitionEnd: CGFloat = 0.55
     static let lipCornerRatio: CGFloat = 0.065
-    static let wallHeightRatio: CGFloat = 0.46
+    static let wallHeightRatio: CGFloat = 0.51
     static let bottomCornerRatio: CGFloat = 0.075
     static let backWallExtraRatio: CGFloat = 0.11
 
@@ -80,7 +80,7 @@ enum SLNotePocketGeometry {
     static let expandZeta: Double = 0.76
     static let collapseOmega: Double = 23.0
     static let collapseZeta: Double = 0.88
-    static let pullLiftOmega: Double = 25.0
+    static let pullLiftOmega: Double = 17.5
     static let pullLiftZeta: Double = 0.86
     static let reboundOmega: Double = 22.0
     static let reboundZeta: Double = 0.80
@@ -89,8 +89,8 @@ enum SLNotePocketGeometry {
     static let maxReboundOvershootPt: CGFloat = 3.0
 
     static let tapLiftPt: CGFloat = 42.0
-    static let tapCenterXRetainRatio: CGFloat = 0.55 // Recovers 45% toward center
-    static let tapAngleRetainRatio: Double = 0.32
+    static let tapCenterXRetainRatio: CGFloat = 0.16
+    static let tapAngleRetainRatio: Double = 0.08
     static let tapLiftScale: CGFloat = 1.045
     static let pullLinearThresholdPt: CGFloat = 68.0
     static let pullRubberGainPt: CGFloat = 14.0
@@ -146,7 +146,7 @@ enum SLNotePocketGeometry {
         let frac: Double = (n == 1) ? 0.5 : (Double(i) / Double(n - 1))
 
         // Rest: exposed 18–27pt, horizontal <= ±5pt, angle <= ±2°
-        let restExpose = CGFloat(18.0 + 9.0 * frac) * scale
+        let restExpose = CGFloat(23.0 + 11.0 * frac) * scale
         let restX = CGFloat(5.0 * t) * scale
         let restAngle = 2.0 * t
 
@@ -207,10 +207,8 @@ enum SLNotePocketGeometry {
         pocketBottomCenter: CGPoint
     ) -> Int? {
         // Occluded region inside/below the front pocket lip NEVER passes through to cards
-        let inPocketHorizontal = point.x >= pocketOriginLT.x && point.x <= (pocketOriginLT.x + pocketWidth)
-        if inPocketHorizontal {
-            let d = signedDistanceToLip(point: point, pocketOriginLT: pocketOriginLT, pocketWidth: pocketWidth)
-            if d >= 0 { return nil }
+        if signedDistanceToLip(point: point, pocketOriginLT: pocketOriginLT, pocketWidth: pocketWidth) >= 0 {
+            return nil
         }
 
         let frontToBack = cards.sorted { $0.zOrder > $1.zOrder }
@@ -292,6 +290,7 @@ struct SLPocketShape: InsettableShape {
 
 // MARK: - 2. Procedural 3-Layer Editorial Note Cover Renderer (Spec 7.1 — Zero Fake Bars)
 
+@MainActor
 enum SLNoteCoverRenderer {
     /// Generates a rich 3-layer cover (`large color field + structural motif + local bright highlight + crisp title`)
     /// uniquely seeded per `(articleID, subjectID, title)` or renders a diagnostic left/right split cover for Spec 7.3 checks.
@@ -324,191 +323,152 @@ enum SLNoteCoverRenderer {
 
             let seed = abs(articleID &* 2654435761 ^ (subjectID &* 97))
             let phase = CGFloat(seed % 100) / 100.0
-            let variant = seed % 5
-
-            switch subjectID {
-            case 1:
-                drawPoliticsCover(in: cg, rect: rect, phase: phase, variant: variant)
-            case 2:
-                drawEnglishCover(in: cg, rect: rect, phase: phase, variant: variant)
-            case 3:
-                drawMathCover(in: cg, rect: rect, phase: phase, variant: variant)
-            case 4:
-                drawITCover(in: cg, rect: rect, phase: phase, variant: variant)
+            let slot = Int(indexBadge) ?? 1
+            cg.saveGState()
+            cg.scaleBy(x: rect.width / 194, y: rect.height / 139)
+            let art = CGRect(x: 0, y: 0, width: 194, height: 139)
+            switch (subjectID, slot) {
+            case (4, _):
+                drawNight(in: cg, rect: art, phase: phase, rain: slot.isMultiple(of: 2) || slot == 5)
+            case (1, 5), (2, 3), (2, 5):
+                drawIris(in: cg, rect: art, phase: phase)
+            case (3, 3...), (2, 4):
+                drawWaves(in: cg, rect: art, phase: phase)
+            case (1, 2...), (2, 2):
+                drawMountains(in: cg, rect: art, phase: phase)
             default:
-                drawCustomCover(in: cg, rect: rect, phase: phase, variant: variant)
+                drawCustomCover(in: cg, rect: art, phase: phase)
             }
+            cg.restoreGState()
 
             drawCoverTypography(
                 in: cg,
                 rect: rect,
-                subjectID: subjectID,
                 title: title,
                 indexBadge: indexBadge
             )
         }
     }
 
-    // 政治: 珊瑚与朱红构成图 (Large color fields + geometric rules + warm luminous spot)
-    private static func drawPoliticsCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
-        let palette: [(UIColor, UIColor, UIColor)] = [
-            (UIColor(red: 0.92, green: 0.42, blue: 0.34, alpha: 1), UIColor(red: 0.74, green: 0.19, blue: 0.16, alpha: 1), UIColor(red: 0.98, green: 0.78, blue: 0.64, alpha: 1)),
-            (UIColor(red: 0.85, green: 0.28, blue: 0.24, alpha: 1), UIColor(red: 0.58, green: 0.14, blue: 0.16, alpha: 1), UIColor(red: 0.99, green: 0.66, blue: 0.50, alpha: 1)),
-            (UIColor(red: 0.95, green: 0.52, blue: 0.40, alpha: 1), UIColor(red: 0.78, green: 0.24, blue: 0.20, alpha: 1), UIColor(red: 0.99, green: 0.87, blue: 0.74, alpha: 1)),
-            (UIColor(red: 0.79, green: 0.25, blue: 0.22, alpha: 1), UIColor(red: 0.94, green: 0.48, blue: 0.38, alpha: 1), UIColor(red: 1.00, green: 0.74, blue: 0.58, alpha: 1)),
-            (UIColor(red: 0.89, green: 0.36, blue: 0.30, alpha: 1), UIColor(red: 0.64, green: 0.17, blue: 0.18, alpha: 1), UIColor(red: 0.98, green: 0.82, blue: 0.68, alpha: 1)),
-        ]
-        let (c1, c2, glow) = palette[variant % palette.count]
-        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
-
-        // Structural geometric blocks
-        cg.setFillColor(UIColor(red: 0.99, green: 0.93, blue: 0.86, alpha: 0.22).cgColor)
-        let splitX = rect.width * (0.42 + 0.24 * phase)
-        cg.fill(CGRect(x: splitX, y: 0, width: rect.width - splitX, height: rect.height * 0.58))
-        cg.setFillColor(c2.withAlphaComponent(0.55).cgColor)
-        cg.fillEllipse(in: CGRect(x: rect.width * (0.10 + 0.35 * phase), y: rect.height * 0.22, width: rect.width * 0.56, height: rect.width * 0.56))
-
-        // Fine editorial grid detail
-        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.18).cgColor)
-        cg.setLineWidth(0.75)
-        for i in 1...5 {
-            let y = rect.height * CGFloat(i) / 6.0
-            cg.move(to: CGPoint(x: 10, y: y))
-            cg.addLine(to: CGPoint(x: rect.width - 10, y: y))
+    private static func drawMountains(in cg: CGContext, rect: CGRect, phase: CGFloat) {
+        let dusk = UIColor(red: 0.99, green: 0.66, blue: 0.48, alpha: 1)
+        let night = UIColor(red: 0.17, green: 0.11, blue: 0.21, alpha: 1)
+        drawLinearFill(cg, rect: rect, top: night, bottom: dusk)
+        let sun = CGPoint(x: 50 + 94 * phase, y: 43)
+        drawRadialSpot(cg, center: sun, radius: 102, color: dusk, alpha: 1)
+        cg.setFillColor(UIColor(red: 1, green: 0.91, blue: 0.72, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: sun.x - 9, y: sun.y - 9, width: 18, height: 18))
+        for i in 0..<6 {
+            let layer = CGFloat(i)
+            cg.move(to: CGPoint(x: 0, y: rect.maxY))
+            for step in 0...194 {
+                let x = CGFloat(step)
+                let u = 0.044 * x + layer * 1.7 + phase * 4
+                let ridge = 13 * sin(u) + 3 * cos(3.2 * u) + sin(13 * u)
+                cg.addLine(to: CGPoint(x: x, y: 59 + layer * 11 + ridge))
+            }
+            cg.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            cg.setFillColor(night.withAlphaComponent(0.30 + 0.12 * layer).cgColor)
+            cg.fillPath()
         }
-        cg.strokePath()
-
-        // Local bright specular spot
-        drawRadialSpot(cg, center: CGPoint(x: rect.width * (0.24 + 0.52 * phase), y: rect.height * 0.26), radius: rect.width * 0.44, color: glow, alpha: 0.72)
     }
 
-    // 英语: 紫蓝花瓣与活字 (Botanical layered petals + typographic watermark + lilac spot)
-    private static func drawEnglishCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
-        let palette: [(UIColor, UIColor, UIColor)] = [
-            (UIColor(red: 0.37, green: 0.32, blue: 0.82, alpha: 1), UIColor(red: 0.24, green: 0.16, blue: 0.52, alpha: 1), UIColor(red: 0.74, green: 0.82, blue: 1.00, alpha: 1)),
-            (UIColor(red: 0.54, green: 0.28, blue: 0.68, alpha: 1), UIColor(red: 0.25, green: 0.22, blue: 0.58, alpha: 1), UIColor(red: 0.90, green: 0.70, blue: 0.98, alpha: 1)),
-            (UIColor(red: 0.30, green: 0.44, blue: 0.86, alpha: 1), UIColor(red: 0.34, green: 0.18, blue: 0.54, alpha: 1), UIColor(red: 0.76, green: 0.88, blue: 1.00, alpha: 1)),
-            (UIColor(red: 0.46, green: 0.26, blue: 0.74, alpha: 1), UIColor(red: 0.19, green: 0.24, blue: 0.56, alpha: 1), UIColor(red: 0.84, green: 0.76, blue: 1.00, alpha: 1)),
-            (UIColor(red: 0.41, green: 0.38, blue: 0.88, alpha: 1), UIColor(red: 0.46, green: 0.18, blue: 0.46, alpha: 1), UIColor(red: 0.95, green: 0.78, blue: 0.95, alpha: 1)),
-        ]
-        let (c1, c2, glow) = palette[variant % palette.count]
-        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
-
-        // Layered botanical petals
-        let cx = rect.width * (0.62 - 0.24 * phase)
-        let cy = rect.height * 0.46
-        for k in 0..<5 {
+    private static func drawIris(in cg: CGContext, rect: CGRect, phase: CGFloat) {
+        let indigo = UIColor(red: 0.12, green: 0.08, blue: 0.32, alpha: 1)
+        let lavender = UIColor(red: 0.77, green: 0.70, blue: 0.92, alpha: 1)
+        drawLinearFill(cg, rect: rect, top: lavender, bottom: indigo)
+        cg.translateBy(x: 115 + 30 * phase, y: 76)
+        for petal in 0..<7 {
             cg.saveGState()
-            cg.translateBy(x: cx, y: cy)
-            cg.rotate(by: CGFloat(k) * 0.62 + phase * 1.4)
-            let petalColor = (k % 2 == 0)
-                ? UIColor(red: 0.76, green: 0.70, blue: 1.0, alpha: 0.32)
-                : UIColor(red: 0.92, green: 0.58, blue: 0.86, alpha: 0.28)
-            cg.setFillColor(petalColor.cgColor)
-            cg.fillEllipse(in: CGRect(x: -rect.width * 0.12, y: -rect.height * 0.44, width: rect.width * 0.28, height: rect.height * 0.58))
+            cg.rotate(by: CGFloat(petal) * 0.90 + phase)
+            let len: CGFloat = petal.isMultiple(of: 2) ? 83 : 57
+            cg.move(to: .zero)
+            cg.addCurve(to: CGPoint(x: -22, y: -len), control1: CGPoint(x: -2, y: -35),
+                        control2: CGPoint(x: -48, y: -48))
+            cg.addCurve(to: CGPoint(x: 27, y: -len + 10), control1: CGPoint(x: 2, y: -len + 9),
+                        control2: CGPoint(x: 16, y: -len - 18))
+            cg.addCurve(to: .zero, control1: CGPoint(x: 38, y: -34), control2: CGPoint(x: 8, y: -39))
+            cg.clip()
+            cg.setFillColor(indigo.cgColor)
+            cg.fill(CGRect(x: -50, y: -104, width: 100, height: 105))
+            drawRadialSpot(cg, center: CGPoint(x: -15, y: -49), radius: 44, color: lavender, alpha: 0.67)
+            cg.setLineWidth(0.38)
+            for vein in -22...22 {
+                let x = CGFloat(vein)
+                cg.move(to: .zero)
+                cg.addCurve(to: CGPoint(x: x * 2, y: -len - 6), control1: CGPoint(x: x * 0.35, y: -36),
+                            control2: CGPoint(x: x * 2 + 9, y: -38))
+            }
+            cg.setStrokeColor(lavender.withAlphaComponent(0.54).cgColor)
+            cg.strokePath()
             cg.restoreGState()
         }
-
-        // Large serif typographic detail watermark
-        let letters = ["Aa", "En", "Syntax", "Lex", "Prose"]
-        let glyph = letters[variant % letters.count] as NSString
-        let font = UIFont(name: "Georgia-Italic", size: 54) ?? UIFont.italicSystemFont(ofSize: 54)
-        glyph.draw(
-            at: CGPoint(x: rect.width * 0.44, y: rect.height * 0.14),
-            withAttributes: [.font: font, .foregroundColor: UIColor.white.withAlphaComponent(0.16)]
-        )
-
-        drawRadialSpot(cg, center: CGPoint(x: rect.width * (0.72 - 0.40 * phase), y: rect.height * 0.24), radius: rect.width * 0.42, color: glow, alpha: 0.65)
+        drawRadialSpot(cg, center: .zero, radius: 24, color: UIColor(red: 1, green: 0.80, blue: 0.35, alpha: 1), alpha: 1)
     }
 
-    // 高数一: 靛蓝等高线和细密曲面 (Indigo topographic rings + parametric ruled mesh + sky-cyan highlight)
-    private static func drawMathCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
-        let palette: [(UIColor, UIColor, UIColor)] = [
-            (UIColor(red: 0.14, green: 0.24, blue: 0.56, alpha: 1), UIColor(red: 0.08, green: 0.12, blue: 0.34, alpha: 1), UIColor(red: 0.48, green: 0.78, blue: 1.00, alpha: 1)),
-            (UIColor(red: 0.20, green: 0.36, blue: 0.72, alpha: 1), UIColor(red: 0.10, green: 0.16, blue: 0.42, alpha: 1), UIColor(red: 0.58, green: 0.86, blue: 0.99, alpha: 1)),
-            (UIColor(red: 0.16, green: 0.30, blue: 0.66, alpha: 1), UIColor(red: 0.16, green: 0.14, blue: 0.44, alpha: 1), UIColor(red: 0.62, green: 0.76, blue: 1.00, alpha: 1)),
-            (UIColor(red: 0.12, green: 0.34, blue: 0.60, alpha: 1), UIColor(red: 0.07, green: 0.15, blue: 0.36, alpha: 1), UIColor(red: 0.44, green: 0.88, blue: 0.96, alpha: 1)),
-            (UIColor(red: 0.24, green: 0.28, blue: 0.68, alpha: 1), UIColor(red: 0.10, green: 0.13, blue: 0.36, alpha: 1), UIColor(red: 0.64, green: 0.82, blue: 1.00, alpha: 1)),
-        ]
-        let (c1, c2, glow) = palette[variant % palette.count]
-        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
-
-        // Concentric topographic contour rings
-        let origin = CGPoint(x: rect.width * (0.28 + 0.44 * phase), y: rect.height * 0.42)
-        cg.setStrokeColor(glow.withAlphaComponent(0.32).cgColor)
-        cg.setLineWidth(1.0)
-        for ring in 1...7 {
-            let rx = CGFloat(ring) * 16.0
-            let ry = CGFloat(ring) * 10.5
-            cg.strokeEllipse(in: CGRect(x: origin.x - rx, y: origin.y - ry, width: rx * 2, height: ry * 2))
-        }
-
-        // Parametric surface wave curves
-        cg.setStrokeColor(UIColor.white.withAlphaComponent(0.24).cgColor)
-        cg.setLineWidth(0.9)
-        for row in 0..<5 {
-            let baseY = rect.height * (0.22 + CGFloat(row) * 0.14)
-            cg.beginPath()
-            for step in 0...28 {
-                let u = CGFloat(step) / 28.0
-                let x = rect.width * u
-                let y = baseY + sin(u * .pi * 2.4 + phase * 5.0 + CGFloat(row) * 0.5) * 9.0
-                if step == 0 { cg.move(to: CGPoint(x: x, y: y)) }
-                else { cg.addLine(to: CGPoint(x: x, y: y)) }
+    private static func drawWaves(in cg: CGContext, rect: CGRect, phase: CGFloat) {
+        let ivory = UIColor(red: 1, green: 0.9, blue: 0.72, alpha: 1)
+        let navy = UIColor(red: 0.045, green: 0.16, blue: 0.30, alpha: 1)
+        drawLinearFill(cg, rect: rect, top: ivory, bottom: UIColor(red: 0.77, green: 0.16, blue: 0.08, alpha: 1))
+        cg.setFillColor(UIColor(red: 0.82, green: 0.19, blue: 0.10, alpha: 1).cgColor)
+        cg.fillEllipse(in: CGRect(x: 119, y: 18, width: 55, height: 55))
+        for row in 0..<52 {
+            let k = CGFloat(row)
+            for step in 0...97 {
+                let x = CGFloat(step) * 2
+                let a = x * 0.043 + k * 0.055 + phase
+                let crest = 20 * cos(a) + 7 * sin(2 * a + 0.4)
+                let point = CGPoint(x: x, y: 59 + k * 2.1 + crest)
+                if step == 0 { cg.move(to: point) } else { cg.addLine(to: point) }
             }
+            let foam = row % 12 < 2
+            cg.setStrokeColor((foam ? ivory : navy).cgColor)
+            cg.setLineWidth(foam ? 1.7 : 3.5)
             cg.strokePath()
         }
-
-        drawRadialSpot(cg, center: origin, radius: rect.width * 0.38, color: glow, alpha: 0.58)
     }
 
-    // 信息: 深靛底与琥珀信号 (Midnight-indigo field + amber/vermilion waveform signals + warm beacon)
-    private static func drawITCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
-        let palette: [(UIColor, UIColor, UIColor)] = [
-            (UIColor(red: 0.08, green: 0.11, blue: 0.23, alpha: 1), UIColor(red: 0.05, green: 0.07, blue: 0.14, alpha: 1), UIColor(red: 0.98, green: 0.62, blue: 0.18, alpha: 1)),
-            (UIColor(red: 0.10, green: 0.16, blue: 0.28, alpha: 1), UIColor(red: 0.06, green: 0.08, blue: 0.16, alpha: 1), UIColor(red: 0.96, green: 0.44, blue: 0.22, alpha: 1)),
-            (UIColor(red: 0.07, green: 0.14, blue: 0.24, alpha: 1), UIColor(red: 0.04, green: 0.07, blue: 0.14, alpha: 1), UIColor(red: 1.00, green: 0.72, blue: 0.24, alpha: 1)),
-            (UIColor(red: 0.12, green: 0.13, blue: 0.26, alpha: 1), UIColor(red: 0.06, green: 0.06, blue: 0.15, alpha: 1), UIColor(red: 0.95, green: 0.50, blue: 0.18, alpha: 1)),
-            (UIColor(red: 0.09, green: 0.15, blue: 0.26, alpha: 1), UIColor(red: 0.05, green: 0.08, blue: 0.15, alpha: 1), UIColor(red: 0.99, green: 0.66, blue: 0.22, alpha: 1)),
-        ]
-        let (c1, c2, amber) = palette[variant % palette.count]
-        drawLinearFill(cg, rect: rect, top: c1, bottom: c2)
-
-        // Glowing amber signal bands & register bits
-        let beacon = CGPoint(x: rect.width * (0.25 + 0.50 * phase), y: rect.height * 0.34)
-        drawRadialSpot(cg, center: beacon, radius: rect.width * 0.48, color: amber, alpha: 0.80)
-
-        cg.setStrokeColor(amber.withAlphaComponent(0.75).cgColor)
-        cg.setLineWidth(1.6)
-        cg.beginPath()
-        let midY = rect.height * 0.46
-        for step in 0...16 {
-            let x = 10 + (rect.width - 20) * CGFloat(step) / 16.0
-            let high = ((step + variant) % 3 == 0)
-            let y = high ? (midY - 14) : (midY + 8)
-            if step == 0 {
-                cg.move(to: CGPoint(x: x, y: y))
+    private static func drawNight(in cg: CGContext, rect: CGRect, phase: CGFloat, rain: Bool) {
+        let ink = UIColor(red: 0.05, green: 0.042, blue: 0.083, alpha: 1)
+        let amber = UIColor(red: 1, green: 0.49, blue: 0.13, alpha: 1)
+        let red = UIColor(red: 0.94, green: 0.064, blue: 0.22, alpha: 1)
+        let blue = UIColor(red: 0.18, green: 0.77, blue: 0.86, alpha: 1)
+        drawLinearFill(cg, rect: rect, top: UIColor(red: 0.06, green: 0.13, blue: 0.19, alpha: 1), bottom: ink)
+        for i in 0..<10 {
+            let x = CGFloat(i) * 21 + 5 * sin(CGFloat(i) * 8 + phase)
+            let y = 50 + 15 * cos(CGFloat(i) + phase * 5)
+            let color = rain ? (i % 3 == 0 ? blue : red) : amber
+            drawRadialSpot(cg, center: CGPoint(x: x, y: y), radius: 29, color: color, alpha: 0.64)
+            cg.setFillColor(color.cgColor)
+            if rain {
+                cg.fillEllipse(in: CGRect(x: x - 3, y: y - 3, width: 6, height: 6))
             } else {
-                let prevX = 10 + (rect.width - 20) * CGFloat(step - 1) / 16.0
-                cg.addLine(to: CGPoint(x: prevX, y: y))
-                cg.addLine(to: CGPoint(x: x, y: y))
+                for slat in 0..<4 {
+                    cg.fill(CGRect(x: x + CGFloat(slat * 3), y: y - 6, width: 2, height: 19))
+                }
+            }
+            for j in 0..<40 {
+                let k = CGFloat(j)
+                let ripple = sin(k * 8.7 + x)
+                let width = 1 + abs(ripple) * 7
+                cg.setFillColor(color.withAlphaComponent(0.36 + 0.32 * ripple).cgColor)
+                cg.fill(CGRect(x: x + ripple * 3, y: 81 + k * 1.4, width: width, height: 0.85))
             }
         }
-        cg.strokePath()
-
-        // Fine cyan signal grid
-        cg.setStrokeColor(UIColor(red: 0.30, green: 0.82, blue: 0.98, alpha: 0.22).cgColor)
-        cg.setLineWidth(0.75)
-        for col in 1...6 {
-            let x = rect.width * CGFloat(col) / 7.0
-            cg.move(to: CGPoint(x: x, y: 8))
-            cg.addLine(to: CGPoint(x: x, y: rect.height - 8))
+        if rain {
+            cg.setLineWidth(0.42)
+            for i in 0..<130 {
+                let x = CGFloat(i) * 1.6
+                let y = 60 + 68 * cos(x * 21)
+                cg.move(to: CGPoint(x: x, y: y))
+                cg.addLine(to: CGPoint(x: x - 6, y: y + 44))
+            }
+            cg.setStrokeColor(UIColor.white.withAlphaComponent(0.29).cgColor)
+            cg.strokePath()
         }
-        cg.strokePath()
     }
 
-    // 自建笔记封面
-    private static func drawCustomCover(in cg: CGContext, rect: CGRect, phase: CGFloat, variant: Int) {
+    private static func drawCustomCover(in cg: CGContext, rect: CGRect, phase: CGFloat) {
         let c1 = UIColor(red: 0.34, green: 0.56, blue: 0.48, alpha: 1)
         let c2 = UIColor(red: 0.18, green: 0.34, blue: 0.32, alpha: 1)
         let glow = UIColor(red: 0.95, green: 0.84, blue: 0.58, alpha: 1)
@@ -536,41 +496,30 @@ enum SLNoteCoverRenderer {
     private static func drawCoverTypography(
         in cg: CGContext,
         rect: CGRect,
-        subjectID: Int,
         title: String,
         indexBadge: String
     ) {
         // Subtle top legibility scrim so white cover title stays readable over bright spots
-        let scrimColors = [UIColor.black.withAlphaComponent(0.32).cgColor, UIColor.black.withAlphaComponent(0.0).cgColor] as CFArray
+        let scrimColors = [UIColor.black.withAlphaComponent(0.54).cgColor, UIColor.black.withAlphaComponent(0.0).cgColor] as CFArray
         if let scrim = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: scrimColors, locations: [0, 1]) {
             cg.drawLinearGradient(scrim, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: rect.height * 0.56), options: [])
         }
 
-        let subjectTag: String = {
-            switch subjectID {
-            case 1: return "政治"
-            case 2: return "英语"
-            case 3: return "高数一"
-            case 4: return "信息"
-            default: return "自建"
-            }
-        }()
-
         let badgeAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold),
+            .font: UIFont.monospacedSystemFont(ofSize: 9, weight: .medium),
             .foregroundColor: UIColor.white.withAlphaComponent(0.92)
         ]
-        ("\(indexBadge) · \(subjectTag)" as NSString).draw(at: CGPoint(x: 11, y: 9), withAttributes: badgeAttrs)
+        (indexBadge as NSString).draw(at: CGPoint(x: rect.maxX - 24, y: 10), withAttributes: badgeAttrs)
 
         let titleParagraph = NSMutableParagraphStyle()
         titleParagraph.lineBreakMode = .byTruncatingTail
         titleParagraph.lineSpacing = 1.5
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 13.5, weight: .semibold),
+            .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
             .foregroundColor: UIColor.white,
             .paragraphStyle: titleParagraph
         ]
-        let titleRect = CGRect(x: 11, y: 26, width: rect.width - 22, height: 38)
+        let titleRect = CGRect(x: 10, y: 8, width: rect.width - 43, height: 32)
         (title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
     }
 }
@@ -962,19 +911,21 @@ final class SLNotePocketController: ObservableObject {
             let pullPt = CGFloat(st.pullPt)
 
             // Base foot elevation so card top peeks `restExposePt` above front lip at rest, rising smoothly by `fanLiftPt`
-            let restFootAboveBottom = (wallH - lipMidY + pose.restExposePt) - cardH
+            let restFootAboveBottom = max(3 * scale, wallH - lipMidY + pose.restExposePt - cardH)
             let fanFootAboveBottom = restFootAboveBottom + pose.fanLiftPt * expT
             let tapLiftAdd = SLNotePocketGeometry.tapLiftPt * scale * liftT
 
+            let centering = max(liftT, SLStudyLaunchGeometry.smoothstep(edge0: 0, edge1: SLNotePocketGeometry.pullLinearThresholdPt, x: pullPt))
             let rawX = pose.restOffsetXPt + (pose.fanOffsetXPt - pose.restOffsetXPt) * expT
-            let finalX = rawX * (1.0 - (1.0 - SLNotePocketGeometry.tapCenterXRetainRatio) * liftT)
+            let finalX = rawX * (1 - (1 - SLNotePocketGeometry.tapCenterXRetainRatio) * centering)
 
             let rawAngleDeg = pose.restAngleDeg + (pose.fanAngleDeg - pose.restAngleDeg) * Double(expT)
-            let finalAngleDeg = rawAngleDeg * (1.0 - (1.0 - SLNotePocketGeometry.tapAngleRetainRatio) * Double(liftT))
+            let finalAngleDeg = rawAngleDeg * (1 - (1 - SLNotePocketGeometry.tapAngleRetainRatio) * Double(centering))
 
             let finalScale = 1.0 + (SLNotePocketGeometry.tapLiftScale - 1.0) * liftT
             let bendPt = min(SLNotePocketGeometry.maxPullBendPt * scale, max(0, pullPt / SLNotePocketGeometry.pullLinearThresholdPt) * SLNotePocketGeometry.maxPullBendPt * scale)
-            let zOrder = st.zPromoted ? (20.0 + Double(idx)) : Double(idx)
+            let rank = pullingArticleID == article.id ? 60 : (liftedArticleID == article.id ? 40 : (st.zPromoted ? 20 : 0))
+            let zOrder = Double(rank + idx)
 
             return SLPocketRenderCardInput(
                 articleID: article.id,
@@ -1025,14 +976,16 @@ struct SLNotePocketGroup: Identifiable, Equatable {
     let tone: SLNotePocketTone
     let totalCount: Int
     let previewArticles: [Article]
+    var isTopic: Bool = false
 
+    var countLabel: String { "\(totalCount) " + (isTopic ? "个专题" : "篇笔记") }
     var id: Int { subjectID }
 
     static func == (lhs: SLNotePocketGroup, rhs: SLNotePocketGroup) -> Bool {
         lhs.subjectID == rhs.subjectID &&
             lhs.title == rhs.title &&
             lhs.tone == rhs.tone &&
-            lhs.totalCount == rhs.totalCount &&
+        lhs.totalCount == rhs.totalCount && lhs.isTopic == rhs.isTopic &&
             lhs.previewArticles.map(\.id) == rhs.previewArticles.map(\.id) &&
             lhs.previewArticles.map(\.title) == rhs.previewArticles.map(\.title)
     }
@@ -1043,8 +996,6 @@ struct SLNotePocketShelfView: View {
     @Binding var expandedSubjectID: Int?
     let onOpenArticle: (Article) -> Void
 
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     var body: some View {
@@ -1055,27 +1006,14 @@ struct SLNotePocketShelfView: View {
                     isExpanded: expandedSubjectID == group.subjectID,
                     lowPower: lowPower,
                     onToggleExpand: {
-                        withAnimation(reduceMotion ? .easeInOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.88)) {
-                            if expandedSubjectID == group.subjectID {
-                                expandedSubjectID = nil
-                            } else {
-                                expandedSubjectID = group.subjectID
-                            }
-                        }
+                        expandedSubjectID = expandedSubjectID == group.subjectID ? nil : group.subjectID
                     },
                     onOpenArticle: onOpenArticle
                 )
+                .zIndex(expandedSubjectID == group.subjectID ? 1 : 0)
             }
         }
         .padding(.vertical, 6)
-        .background {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(
-                    scheme == .dark
-                        ? Color(red: 18.0 / 255.0, green: 17.0 / 255.0, blue: 22.0 / 255.0) // #121116
-                        : Color(red: 247.0 / 255.0, green: 244.0 / 255.0, blue: 240.0 / 255.0) // #F7F4F0
-                )
-        }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -1156,7 +1094,12 @@ private struct SLNotePocketUnitView: View {
         let scale = min(1.0, canvasW / SLNotePocketGeometry.referenceCanvasWidth)
         let pocketW = SLNotePocketGeometry.referencePocketWidth * scale
         let wallH = pocketW * SLNotePocketGeometry.wallHeightRatio
-        let targetH = (isExpanded ? SLNotePocketGeometry.referenceExpandedHeight : SLNotePocketGeometry.referenceCollapsedHeight) * scale
+        // Keep one drawable size and a fixed bottom origin for the whole spring, including reversal.
+        let collapsedH = SLNotePocketGeometry.referenceCollapsedHeight * scale
+        let expandedH = SLNotePocketGeometry.referenceExpandedHeight * scale
+        let expansion = min(1, controller.cardStates.values.map(\.expand).max() ?? 0)
+        let layoutH = collapsedH + (expandedH - collapsedH) * CGFloat(expansion)
+        let targetH = (liveMetalMounted || isExpanded) ? expandedH + 90 : collapsedH
         let bottomPad: CGFloat = 10.0 * scale
         let pocketBottomCenter = CGPoint(x: canvasW * 0.5, y: targetH - bottomPad)
         let pocketOriginLT = CGPoint(x: pocketBottomCenter.x - pocketW * 0.5, y: pocketBottomCenter.y - wallH)
@@ -1236,8 +1179,10 @@ private struct SLNotePocketUnitView: View {
             }
 
             // Pocket label & full note count rendered crisp above frosted wall (never enters blur input, Spec 7.2)
-            pocketFrontLabelOverlay(pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad)
-                .allowsHitTesting(false)
+            if liftedArticle == nil {
+                pocketFrontLabelOverlay(pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad)
+                    .allowsHitTesting(false)
+            }
 
             // Explicit "打开" action pill when a single card is tapped & lifted (Spec 7.4)
             if isExpanded, let liftedArticle {
@@ -1255,18 +1200,17 @@ private struct SLNotePocketUnitView: View {
                             .padding(.vertical, 3)
                             .background(Color.white.opacity(0.22), in: Capsule(style: .continuous))
                     }
-                    .foregroundStyle(Color.white)
-                    .padding(.leading, 12)
-                    .padding(.trailing, 8)
-                    .frame(minHeight: 36)
-                    .background(Color.black.opacity(0.78), in: Capsule(style: .continuous))
-                    .frame(minHeight: 44)
+                    .foregroundStyle(group.tone.primaryInk)
+                    .padding(.horizontal, 14)
+                    .frame(width: pocketW - 32, height: 44)
+                    .background(.white.opacity(0.16), in: Capsule())
+                    .overlay { Capsule().strokeBorder(group.tone.secondaryInk.opacity(0.28), lineWidth: 0.6) }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.bottom, wallH + bottomPad + 6)
+                .padding(.bottom, bottomPad + 12)
                 .accessibilityIdentifier("pocket-open-card")
-                .accessibilityLabel("打开笔记：\(liftedArticle.title)")
+                .accessibilityLabel("打开\(liftedArticle.title)")
                 .transition(.opacity)
             }
 
@@ -1286,7 +1230,7 @@ private struct SLNotePocketUnitView: View {
                         }
                         .buttonStyle(.plain)
                         .position(x: min(max(22, tapPt.x), canvasW - 22), y: min(max(22, tapPt.y), targetH - 22))
-                        .accessibilityLabel("\(group.title)笔记：\(card.title)")
+                        .accessibilityLabel("\(group.title)，\(card.title)")
                         .accessibilityIdentifier("pocket-note-\(card.articleID)")
                     }
                 }
@@ -1297,12 +1241,15 @@ private struct SLNotePocketUnitView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: targetH)
+        .shadow(color: .black.opacity(0.18), radius: 7 * scale, y: 5 * scale)
+        .frame(height: layoutH, alignment: .bottom)
+        .contentShape(Rectangle())
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
             if w > 120 { measuredWidth = w }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-pocket-\(group.subjectID)")
-        .accessibilityLabel("\(group.title)磨砂笔记袋，共 \(group.totalCount) 篇笔记，\(isExpanded ? "已展开" : "已收起")")
+        .accessibilityLabel("\(group.title)，共\(group.countLabel)，\(isExpanded ? "已展开" : "已收起")")
     }
 
     @ViewBuilder
@@ -1337,22 +1284,31 @@ private struct SLNotePocketUnitView: View {
     }
 
     private func pocketFrontLabelOverlay(pocketWidth: CGFloat, wallHeight: CGFloat, bottomPad: CGFloat) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2.5) {
+        let control = Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(group.tone.color)
+            .frame(width: 38, height: 38)
+            .background(group.tone.primaryInk, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: 3, y: 2)
+        return HStack(alignment: .bottom, spacing: 8) {
+            if group.tone.isDark {
+                control
+                Spacer(minLength: 6)
+            }
+            VStack(alignment: group.tone.isDark ? .trailing : .leading, spacing: 2.5) {
                 Text(group.title)
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(group.tone.primaryInk)
                     .lineLimit(1)
-                Text("\(group.totalCount) 篇笔记")
+                Text(group.countLabel)
                     .font(.caption.monospacedDigit().weight(.medium))
                     .foregroundStyle(group.tone.secondaryInk)
                     .lineLimit(1)
             }
-            Spacer(minLength: 6)
-            Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(group.tone.secondaryInk)
-                .padding(.bottom, 3)
+            if !group.tone.isDark {
+                Spacer(minLength: 6)
+                control
+            }
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 14)
@@ -1414,25 +1370,38 @@ private struct SLNotePocketUnitView: View {
                 .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - (wallHeight + pocketWidth * SLNotePocketGeometry.backWallExtraRatio) * 0.5)
 
             // Real rendered cover images positioned identically to Metal
-            ForEach(sorted, id: \.articleID) { card in
-                let cover = SLNoteCoverRenderer.renderUIImage(
-                    articleID: card.articleID,
-                    subjectID: card.subjectID,
-                    title: card.title,
-                    indexBadge: card.indexBadge,
-                    sizePt: CGSize(width: card.widthPt, height: card.heightPt),
-                    scale: displayScale
-                )
-                Image(uiImage: cover)
-                    .resizable()
-                    .frame(width: card.widthPt, height: card.heightPt)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .scaleEffect(card.scale, anchor: .bottom)
-                    .rotationEffect(.radians(card.angleRadians), anchor: .bottom)
-                    .position(
-                        x: pocketBottomCenter.x + card.xOffsetPt,
-                        y: pocketBottomCenter.y - card.liftAboveBottomPt - card.heightPt * 0.5
+            ZStack {
+                ForEach(sorted, id: \.articleID) { card in
+                    let cover = SLNoteCoverRenderer.renderUIImage(
+                        articleID: card.articleID,
+                        subjectID: card.subjectID,
+                        title: card.title,
+                        indexBadge: card.indexBadge,
+                        sizePt: CGSize(width: card.widthPt, height: card.heightPt),
+                        scale: displayScale
                     )
+                    Image(uiImage: cover)
+                        .resizable()
+                        .frame(width: card.widthPt, height: card.heightPt)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .scaleEffect(card.scale, anchor: .bottom)
+                        .rotationEffect(.radians(card.angleRadians), anchor: .bottom)
+                        .position(
+                            x: pocketBottomCenter.x + card.xOffsetPt,
+                            y: pocketBottomCenter.y - card.liftAboveBottomPt - card.heightPt * 0.5
+                        )
+                }
+            }
+            .frame(width: canvasSize.width, height: canvasSize.height)
+            .mask {
+                ZStack {
+                    Rectangle()
+                        .frame(height: pocketOriginLT.y)
+                        .position(x: pocketBottomCenter.x, y: pocketOriginLT.y * 0.5)
+                    RoundedRectangle(cornerRadius: pocketWidth * SLNotePocketGeometry.bottomCornerRatio)
+                        .frame(width: pocketWidth, height: wallHeight + 40)
+                        .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - (wallHeight + 40) * 0.5)
+                }
             }
 
             // Opaque / high-contrast front pocket shell (Reduce Transparency & non-Metal safe fallback)
@@ -1470,7 +1439,7 @@ private struct SLNotePocketUnitView: View {
                             Text(group.title)
                                 .font(.headline)
                                 .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                            Text("\(group.totalCount) 篇笔记")
+                            Text(group.countLabel)
                                 .font(.subheadline)
                                 .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                         }

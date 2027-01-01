@@ -137,11 +137,11 @@ struct SLStudyHall: View {
     /// First-screen stage height budgeted from actual container height `U` (Spec 3.3):
     /// guarantees the summary detail CTA sits >= 12pt above the bottom `safeAreaInset` bar without clipping.
     private func fittedStageHeight(forAvailableHeight availableHeight: CGFloat, hasUnfinishedExam: Bool) -> CGFloat {
-        let preferred: CGFloat = isPermanentMode ? 252.0 : 286.0
+        let preferred: CGFloat = isPermanentMode ? 282 : 312
         guard availableHeight > 320 else { return 208.0 }
         let headerBudget: CGFloat = hasUnfinishedExam ? 104.0 : 62.0
         let controlAndSpacing: CGFloat = 52.0
-        let detailAndSpacing: CGFloat = 196.0
+        let detailAndSpacing: CGFloat = 246
         let bottomBreathing: CGFloat = 16.0
         let residual = availableHeight - headerBudget - controlAndSpacing - detailAndSpacing - bottomBreathing
         return min(preferred, max(208.0, residual))
@@ -171,6 +171,7 @@ struct SLStudyHall: View {
                 }
             } else if inspectScrollStartK != nil {
                 inspectScrollStartK = nil
+                focusController.setInspectTarget(true, reduceMotion: reduceMotion)
             }
         } else if inspectScrollStartK != nil {
             inspectScrollStartK = nil
@@ -182,7 +183,7 @@ struct SLStudyHall: View {
         let clampedFocus = min(max(0, focusController.committedIndex), max(0, snap.items.count - 1))
         let focusedItem = snap.items[clampedFocus]
         let isSameRouteAsMainAction = isPermanentMode && permanentMainActionRoute == focusedItem.route
-        let stageRenderEnabled = isRenderingActive && !morphOverlayMode && !stageScrolledOffscreen
+        let stageRenderEnabled = isRenderingActive && !stageScrolledOffscreen
 
         GeometryReader { containerGeo in
             let availableHeight = containerGeo.size.height
@@ -235,6 +236,7 @@ struct SLStudyHall: View {
                                 )
                                 .opacity(morphOverlayMode ? 0.0 : 1.0)
                                 .allowsHitTesting(!morphOverlayMode)
+                                .zIndex(isInspectingBinding.wrappedValue ? 1 : 0)
 
                                 SLArchiveCompactControlBar(
                                     items: snap.items,
@@ -250,9 +252,9 @@ struct SLStudyHall: View {
                                 .accessibilityHidden(isInspectingBinding.wrappedValue || morphOverlayMode)
 
                                 SLArchiveLinkedDetailCard(
-                                    item: focusedItem,
+                                    items: snap.items,
+                                    motion: focusController.motionState,
                                     subjectFilterTitle: snap.subjectFilterTitle,
-                                    textOpacity: focusController.textOpacity,
                                     isSettled: focusController.isSettled,
                                     showDetailInsteadOfOpen: isSameRouteAsMainAction,
                                     lowPower: lowPower,
@@ -293,10 +295,9 @@ struct SLStudyHall: View {
                     }
                     .scrollTargetLayout()
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, isPermanentMode ? 2 : 6)
                 }
                 .coordinateSpace(name: "sl-hall-scroll")
-                .scrollTargetBehavior(.viewAligned)
+                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollDisabled(scrollLocked || morphOverlayMode)
                 .onChange(of: scrollToTopTrigger) { _, _ in
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
@@ -507,7 +508,7 @@ struct SLStudyHall: View {
         textOpacity: Double,
         isSettled: Bool
     ) -> some View {
-        let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
+        let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
         return SLStudyCard(cornerRadius: 24, padding: 18) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 8) {
@@ -536,9 +537,11 @@ struct SLStudyHall: View {
                         Image(systemName: "arrow.up.right")
                             .font(.caption.weight(.bold))
                     }
-                    .foregroundStyle(SLStudyPalette.primaryText(for: scheme))
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(SLStudyPalette.primaryFill(for: scheme), in: Capsule(style: .continuous))
+                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 44)
+                    .background(accent.opacity(0.16), in: Capsule())
+                    .overlay { Capsule().strokeBorder(accent.opacity(0.4), lineWidth: 0.6) }
                     .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(SLObsidianPressStyle())
@@ -554,7 +557,7 @@ struct SLStudyHall: View {
     private func accessibilityEightModuleList(items: [SLGlassArchiveItem], focusedIndex: Int) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(items) { item in
-                let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
+                let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
                 Button {
                     focusController.selectTarget(item.index, reduceMotion: true)
                     onNavigate(item.route)
@@ -625,7 +628,7 @@ private struct SLArchiveCompactControlBar: View {
 
     var body: some View {
         let item = currentItem
-        let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
+        let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
         let hairline = 1.0 / max(1.0, displayScale)
         let totalText = String(format: "%02d", items.count)
 
@@ -773,18 +776,22 @@ private struct SLControlCenterCapsuleModifier: ViewModifier {
 // MARK: - 3. First-Screen Single-Metric Linked Detail Summary Card (Zero Ghosting, Fixed Compact Height)
 
 private struct SLArchiveLinkedDetailCard: View {
-    let item: SLGlassArchiveItem
+    let items: [SLGlassArchiveItem]
+    @ObservedObject var motion: SLArchiveMotionState
     let subjectFilterTitle: String
-    let textOpacity: Double
     let isSettled: Bool
     let showDetailInsteadOfOpen: Bool
     let lowPower: Bool
     let onOpen: () -> Void
     let onShowDetail: () -> Void
 
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var item: SLGlassArchiveItem {
+        items[min(items.count - 1, max(0, Int(motion.continuousQ.rounded())))]
+    }
 
     private var compactPreviewLine: String {
         switch item.detailPayload {
@@ -820,150 +827,146 @@ private struct SLArchiveLinkedDetailCard: View {
     }
 
     var body: some View {
-        let isDark = scheme == .dark
-        let accent = SLStudyPalette.moduleColor(item.kind, for: scheme)
-        let hairline = 1.0 / max(1.0, displayScale)
-        let outerShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
+        let drift = CGFloat(motion.continuousQ - Double(item.index))
+        let glide: CGFloat = reduceMotion ? 0 : CGFloat(sin(motion.continuousQ * 2 * .pi)) * 0.32
+        let fade = SLStudyLaunchGeometry.smoothstep(edge0: 0.20, edge1: 0.50, x: abs(drift))
+        let hairline = 1 / max(1, displayScale)
 
-        VStack(alignment: .leading, spacing: 11) {
-            // Single-layer text group: switches atomically with disabled transaction, fades in 90ms after settle (zero overlap)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.title)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                        .lineLimit(1)
-
-                    Spacer(minLength: 6)
-
-                    Text(subjectFilterTitle)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                        .lineLimit(1)
-                }
-
-                // Unique detail sentence (does not repeat the floating label's hero number)
-                Text(item.detailLine)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Text(item.code)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(accent)
+                Text(item.title)
+                    .font(.title2.weight(.semibold))
                     .lineLimit(1)
-                    .truncationMode(.tail)
-
-                // Compact 1-line real module preview + 4pt module-theme progress indicator
-                Text(compactPreviewLine)
-                    .font(.system(size: 13, weight: .regular).monospacedDigit())
-                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                GeometryReader { barGeo in
-                    let clamped = CGFloat(min(1.0, max(0.0, item.progressFraction)))
-                    ZStack(alignment: .leading) {
-                        Capsule(style: .continuous)
-                            .fill(SLStudyPalette.dividerColor(for: scheme))
-                            .frame(height: 4)
-
-                        if clamped > 0.005 {
-                            Capsule(style: .continuous)
-                                .fill(accent)
-                                .frame(width: max(8.0, barGeo.size.width * clamped), height: 4)
-                        }
-                    }
-                }
-                .frame(height: 4)
+                    .minimumScaleFactor(0.78)
+                Spacer(minLength: 4)
+                Text(subjectFilterTitle)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .padding(.top, 10)
             }
-            .opacity(textOpacity)
 
-            if showDetailInsteadOfOpen {
-                Button(action: onShowDetail) {
-                    HStack(spacing: 6) {
-                        Text("查看明细")
-                            .font(.subheadline.weight(.semibold))
-                        Image(systemName: "arrow.down")
-                            .font(.caption.weight(.bold))
-                    }
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(
-                        (isDark ? Color.white.opacity(0.11) : SLStudyPalette.lightPrimaryInk.opacity(0.08)),
-                        in: Capsule(style: .continuous)
-                    )
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(accent.opacity(0.35), lineWidth: hairline)
-                    }
-                    .contentShape(Capsule(style: .continuous))
+            Text(item.detailLine)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+            Text(compactPreviewLine)
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.78))
+                .lineLimit(1)
+
+            HStack(spacing: 22) {
+                GeometryReader { bar in
+                    let progress = CGFloat(min(1, max(0, item.progressFraction)))
+                    Capsule().fill(.white.opacity(0.16))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(accent)
+                                .frame(width: bar.size.width * progress)
+                                .shadow(color: accent.opacity(0.6), radius: lowPower ? 0 : 4)
+                        }
                 }
-                .buttonStyle(.plain)
-                .disabled(!isSettled)
-                .opacity(textOpacity)
-                .accessibilityIdentifier("archive-show-detail")
-            } else {
-                Button(action: onOpen) {
+                .frame(height: 3)
+                Button(action: showDetailInsteadOfOpen ? onShowDetail : onOpen) {
                     HStack(spacing: 8) {
-                        Text(item.ctaTitle)
+                        Text(showDetailInsteadOfOpen ? "查看明细" : item.ctaTitle)
                             .font(.subheadline.weight(.semibold))
-                        Image(systemName: "arrow.up.right")
+                            .lineLimit(1)
+                        Image(systemName: showDetailInsteadOfOpen ? "arrow.down" : "arrow.up.right")
                             .font(.caption.weight(.bold))
                     }
-                    .foregroundStyle(SLStudyPalette.primaryText(for: scheme))
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(SLStudyPalette.primaryFill(for: scheme), in: Capsule(style: .continuous))
-                    .contentShape(Capsule(style: .continuous))
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(.white.opacity(0.11), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.38), lineWidth: hairline) }
+                    .contentShape(Capsule())
                 }
+                .layoutPriority(1)
                 .buttonStyle(SLObsidianPressStyle())
                 .disabled(!isSettled)
-                .opacity(textOpacity)
-                .accessibilityIdentifier("archive-open-focused")
+                .accessibilityIdentifier(showDetailInsteadOfOpen ? "archive-show-detail" : "archive-open-focused")
             }
+            .padding(.top, 4)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
-        .frame(maxWidth: .infinity, minHeight: 176, alignment: .topLeading)
+        .foregroundStyle(.white)
+        .opacity(1 - Double(fade))
+        .offset(x: reduceMotion ? 0 : -drift * 32)
+        .padding(.horizontal, 20)
+        .padding(.top, 24)
+        .padding(.bottom, 15)
+        .frame(maxWidth: .infinity, minHeight: 176, alignment: .leading)
         .background {
-            outerShape
-                .fill(
-                    reduceTransparency
-                        ? SLStudyPalette.neutralGlass(for: scheme)
-                        : (isDark
-                            ? SLStudyPalette.darkPanelFill(reduceTransparency: false)
-                            : SLStudyPalette.lightPanelFill(reduceTransparency: false))
-                )
-                .overlay {
-                    outerShape.fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: accent.opacity(reduceTransparency ? 0.08 : (isDark ? 0.14 : 0.09)), location: 0.0),
-                                .init(color: .clear, location: 0.72)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
-                .overlay {
-                    outerShape.strokeBorder(
-                        LinearGradient(
-                            stops: [
-                                .init(color: SLStudyPalette.topHighlight(for: scheme), location: 0.0),
-                                .init(color: accent.opacity(0.32), location: 0.40),
-                                .init(color: SLStudyPalette.dividerColor(for: scheme), location: 1.0)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: max(hairline, reduceTransparency ? 1.0 : hairline)
-                    )
-                }
-                .shadow(
-                    color: lowPower ? .clear : SLStudyPalette.ambientShadow(for: scheme),
-                    radius: lowPower ? 0 : 14,
-                    x: 0,
-                    y: lowPower ? 0 : 8
-                )
+            folderFront(accent: accent, drift: glide)
         }
+        .padding(.top, 48)
+        .background {
+            folderBack(accent: accent, drift: glide)
+        }
+        .shadow(color: accent.opacity(lowPower ? 0 : 0.10), radius: 16, y: 7)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("archive-detail")
+    }
+
+    private func folderFront(accent: Color, drift: CGFloat) -> some View {
+        let edge = SLPocketShape()
+        return ZStack {
+            Color(red: 0.035, green: 0.27, blue: 0.17).opacity(reduceTransparency ? 1 : 0.78)
+            LinearGradient(colors: [accent.opacity(0.26), accent.opacity(0.07), .black.opacity(0.21)],
+                           startPoint: .topTrailing, endPoint: .bottomLeading)
+            if !reduceTransparency {
+                RadialGradient(colors: [accent.opacity(0.29), .clear],
+                               center: UnitPoint(x: 0.68 + 0.23 * drift, y: 0.05),
+                               startRadius: 1, endRadius: 170)
+            }
+        }
+        .clipShape(edge)
+        .overlay {
+            edge.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.64), accent.opacity(0.33), .white.opacity(0.16)],
+                               startPoint: .topTrailing, endPoint: .bottomLeading),
+                lineWidth: 1 / max(1, displayScale)
+            )
+        }
+        .scaleEffect(x: -1, y: 1)
+        .shadow(color: .black.opacity(0.16), radius: 4, y: -1)
+    }
+
+    private func folderBack(accent: Color, drift: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        return GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .topLeading) {
+                Color(red: 0.044, green: 0.20, blue: 0.145)
+                LinearGradient(colors: [accent.opacity(0.13), .clear],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                ForEach(0..<3, id: \.self) { layer in
+                    let t = CGFloat(layer)
+                    let shift = w * (0.13 + t * 0.13) - drift * (8 + t * 11)
+                    let sheet = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    sheet.fill(LinearGradient(colors: [.white.opacity(0.23), .white.opacity(0.045)],
+                                              startPoint: .topLeading, endPoint: .trailing))
+                        .overlay { sheet.strokeBorder(.white.opacity(0.36), lineWidth: 0.65) }
+                        .overlay(alignment: .topLeading) {
+                            HStack(spacing: 4) {
+                                Capsule().frame(width: 14, height: 2)
+                                Capsule().frame(width: 6, height: 2)
+                                Spacer()
+                                Circle().frame(width: 6, height: 6)
+                            }
+                            .foregroundStyle(.white.opacity(0.68))
+                            .padding(13)
+                        }
+                        .frame(width: w * 0.51, height: 106)
+                        .rotationEffect(.degrees(Double(layer - 2) * 6))
+                        .offset(x: shift, y: 32 - t * 9)
+                }
+            }
+            .frame(width: w, height: geo.size.height)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.17), lineWidth: 0.6) }
+        }
     }
 }
 

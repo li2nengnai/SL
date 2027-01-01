@@ -202,8 +202,26 @@ struct Home: View {
         guard launchController.isMorphActive else { return 0 }
         return SLStudyLaunchGeometry.smoothstep(edge0: 0.08, edge1: 0.42, x: launchController.morphProgress)
     }
-    private var shouldHideSourceMainAction: Bool {
-        launchController.isMorphActive && launchController.hasPresentedMorphFrame
+    private var meadowHandoff: CGFloat {
+        guard launchController.isMorphActive, launchController.hasPresentedMorphFrame else { return 0 }
+        return SLStudyLaunchGeometry.smoothstep(edge0: 0.02, edge1: 0.16, x: launchController.morphProgress)
+    }
+
+    private var meadowOffset: CGSize {
+        guard launchController.isMorphActive, !reduce, meadowHandoff < 1 else { return .zero }
+        let stage = localHallStageRect
+        let pose = SLGlassArchiveProjection.pose(
+            index: learnHallFocusedIndex, q: Double(learnHallFocusedIndex),
+            stageWidth: stage.width, stageHeight: stage.height
+        )
+        let button = localMainActionRect
+        let state = SLStudyLaunchMorphMath.evaluate(
+            progress: launchController.morphProgress, buttonRect: button,
+            targetCenter: CGPoint(x: stage.minX + pose.centerX, y: stage.minY + pose.centerY),
+            stageScaleB: pose.scaleB, viewportHeight: rootViewportSize.height, reduceMotion: false
+        )
+        guard !state.usedReducedMotionPath else { return .zero }
+        return CGSize(width: state.center.x - button.midX, height: state.center.y - button.midY)
     }
     private var rootViewportSize: CGSize {
         if rootGlobalFrame.width > 100 && rootGlobalFrame.height > 100 {
@@ -324,6 +342,7 @@ struct Home: View {
                         launchController.markMorphFramePresented()
                     }
                 )
+                .opacity(Double(meadowHandoff))
                 .zIndex(12)
             }
 
@@ -333,7 +352,9 @@ struct Home: View {
                     morphTopBarOpacity: hallPreLayoutOnly ? 0.0 : morphTopBarOpacity,
                     morphDetailOpacity: hallPreLayoutOnly ? 0.0 : morphDetailOpacity,
                     morphDetailOffsetY: morphDetailOffsetY,
-                    isRenderingActive: isStudyHallVisible && !homeForegroundHidden && !showUniversalPanel && !isStudyNavActive && !remote && !studio && study == nil && !graph
+                    isRenderingActive: (isStudyHallVisible || (morphActive && morphP > 0.90))
+                        && !homeForegroundHidden && !showUniversalPanel && !isStudyNavActive
+                        && !remote && !studio && study == nil && !graph
                 )
                 .opacity(hallPreLayoutOnly ? 0.0 : 1.0)
                 .allowsHitTesting(isStudyHallVisible && !homeForegroundHidden && !showUniversalPanel)
@@ -1313,7 +1334,10 @@ struct Home: View {
                         .padding(.horizontal, 20)
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
-                        .modifier(SLPureBlackMainActionSurface(systemScheme: scheme, mainActionFrame: $mainActionFrame))
+                        .modifier(SLMeadowAction(editing: editing))
+                        .offset(meadowOffset)
+                        .frame(height: 54)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { mainActionFrame = $0 }
                         .contentShape(Capsule(style: .continuous))
                     }
                     .buttonStyle(
@@ -1321,7 +1345,7 @@ struct Home: View {
                             suppressed: studyLaunch.phase == .locked || studyLaunch.phase == .committing || launchController.isMorphActive || showUniversalPanel
                         )
                     )
-                    .opacity(shouldHideSourceMainAction ? 0 : 1)
+                    .opacity(1 - Double(meadowHandoff * meadowHandoff))
                     .accessibilityIdentifier("main-action")
                     .accessibilityAction(named: Text("切换空间")) {
                         guard !editing else { return }

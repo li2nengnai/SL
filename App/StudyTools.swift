@@ -33,11 +33,25 @@ struct Knowledge: View {
         }
     }
 
-    /// Groups real filtered notes by subject in canonical order for Reference B pockets (Spec 7.1).
-    /// Respects existing subject semantics without lumping all negative note IDs into a single subject.
-    private var notePocketGroups: [SLNotePocketGroup] {
-        guard tab == 0 && trimmedSearch.isEmpty else { return [] }
-        let items = filteredNotes
+    private var filteredTopics: [Topic] {
+        model.seed.knowledge_nodes.filter { topic in
+            (subject == 0 || topic.subject_id == subject) &&
+            (search.isEmpty || topic.title.localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    // Topic previews are read-only. Their IDs belong to the knowledge graph, not the note store.
+    private var pocketEntries: [Article] {
+        guard tab == 1 else { return filteredNotes }
+        return filteredTopics.map {
+            Article(id: $0.id, subject_id: $0.subject_id, title: $0.title,
+                    raw_text_md: $0.summary_md, node_id: $0.id)
+        }
+    }
+
+    private var pocketGroups: [SLNotePocketGroup] {
+        guard tab != 2 && trimmedSearch.isEmpty else { return [] }
+        let items = pocketEntries
         guard !items.isEmpty else { return [] }
 
         var orderedSubjectIDs: [Int] = []
@@ -61,7 +75,8 @@ struct Knowledge: View {
                 title: name,
                 tone: SLNotePocketTone.tone(forSubjectID: sid),
                 totalCount: bucket.count,
-                previewArticles: Array(bucket.prefix(5))
+                previewArticles: Array(bucket.prefix(5)),
+                isTopic: tab == 1
             )
         }
     }
@@ -94,18 +109,18 @@ struct Knowledge: View {
                     }
                 }
 
+                let groups = pocketGroups
+                if !groups.isEmpty {
+                    SLNotePocketShelfView(
+                        groups: groups,
+                        expandedSubjectID: $expandedPocketSubjectID,
+                        onOpenArticle: { selectedArticleID = $0.id }
+                    )
+                    .id(tab)
+                }
+
                 switch tab {
                 case 0:
-                    let groups = notePocketGroups
-                    if !groups.isEmpty {
-                        SLNotePocketShelfView(
-                            groups: groups,
-                            expandedSubjectID: $expandedPocketSubjectID,
-                            onOpenArticle: { article in
-                                selectedArticleID = article.id
-                            }
-                        )
-                    }
                     notesList
                 case 1:
                     chaptersList
@@ -118,7 +133,7 @@ struct Knowledge: View {
         }
         .searchable(text: $search, prompt: "搜索知识点")
         .navigationDestination(item: $selectedArticleID) { articleID in
-            if let article = model.articles.first(where: { $0.id == articleID }) {
+            if let article = pocketEntries.first(where: { $0.id == articleID }) {
                 articleDetailView(for: article)
             }
         }
@@ -138,7 +153,7 @@ struct Knowledge: View {
                     StudyText(entry.raw_text_md.replacingOccurrences(of: "## ", with: "").replacingOccurrences(of: "# ", with: ""))
                 }
                 if let node = entry.node_id { linked(node) }
-                if entry.id < 0 {
+                if tab == 0 && entry.id < 0 {
                     Button { editor = entry } label: {
                         SLStudyPill { Label("编辑笔记", systemImage: "pencil") }
                     }
@@ -197,10 +212,7 @@ struct Knowledge: View {
     }
 
     private var chaptersList: some View {
-        let topics = model.seed.knowledge_nodes.filter { topic in
-            (subject == 0 || topic.subject_id == subject) &&
-            (search.isEmpty || topic.title.localizedCaseInsensitiveContains(search))
-        }
+        let topics = filteredTopics
         return SLStudyCard(cornerRadius: 24, padding: 0) {
             VStack(spacing: 0) {
                 ForEach(Array(topics.enumerated()), id: \.element.id) { idx, topic in

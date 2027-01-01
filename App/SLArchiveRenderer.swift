@@ -23,8 +23,7 @@ private struct SLArchiveSliceUniformsGPU {
     var shapeParams: SIMD4<Float>
     var opticalParams: SIMD4<Float>
     var sigmaAAndSign: SIMD4<Float>
-    var themeLight: SIMD4<Float>
-    var themeDark: SIMD4<Float>
+    var depthAndPass: SIMD4<Float>
     var originAndViewport: SIMD4<Float>
 }
 
@@ -51,8 +50,7 @@ private struct SLArchiveLabelUniformsGPU {
 }
 
 private struct SLArchiveMeshVertexGPU {
-    var uvAndSide: SIMD4<Float>
-    var wallMeta: SIMD4<Float>
+    var uv: SIMD4<Float>
 }
 
 // MARK: - 2. Shared Metal Device, Compiled Pipelines & Static Curved Meshes (Main SL Target Only)
@@ -80,14 +78,6 @@ final class SLArchiveMetalContext {
     let frontMeshIndices: MTLBuffer?
     let frontMeshIndexCount: Int
 
-    let backMeshVerts: MTLBuffer?
-    let backMeshIndices: MTLBuffer?
-    let backMeshIndexCount: Int
-
-    let sideWallVerts: MTLBuffer?
-    let sideWallIndices: MTLBuffer?
-    let sideWallIndexCount: Int
-
     let pageMeshVerts: MTLBuffer?
     let pageMeshIndices: MTLBuffer?
     let pageMeshIndexCount: Int
@@ -104,10 +94,8 @@ final class SLArchiveMetalContext {
             glassPipeline != nil &&
             labelPipeline != nil &&
             presentPipeline != nil &&
-            frontMeshVerts != nil &&
-            backMeshVerts != nil &&
-            sideWallVerts != nil &&
-            pageMeshVerts != nil &&
+        frontMeshVerts != nil && frontMeshIndices != nil &&
+        pageMeshVerts != nil && pageMeshIndices != nil &&
             fallback1x1Texture != nil
     }
 
@@ -123,6 +111,15 @@ final class SLArchiveMetalContext {
     }
 
     private init() {
+        assert(MemoryLayout<SIMD4<Float>>.alignment == 16)
+        assert(MemoryLayout<SLArchiveGlobalUniformsGPU>.stride == 112)
+        assert(MemoryLayout<SLArchiveSliceUniformsGPU>.stride == 112)
+        assert(MemoryLayout<SLArchivePageUniformsGPU>.stride == 112)
+        assert(MemoryLayout<SLArchiveBlurUniformsGPU>.stride == 32)
+        assert(MemoryLayout<SLArchiveLabelUniformsGPU>.stride == 64)
+        assert(MemoryLayout<SLArchiveMeshVertexGPU>.stride == 16)
+        assert(MemoryLayout<SLPocketGlobalUniformsGPU>.stride == 64)
+        assert(MemoryLayout<SLPocketCardUniformsGPU>.stride == 80)
         guard let dev = MTLCreateSystemDefaultDevice(),
               let queue = dev.makeCommandQueue(),
               let library = dev.makeDefaultLibrary() else {
@@ -141,12 +138,6 @@ final class SLArchiveMetalContext {
             self.frontMeshVerts = nil
             self.frontMeshIndices = nil
             self.frontMeshIndexCount = 0
-            self.backMeshVerts = nil
-            self.backMeshIndices = nil
-            self.backMeshIndexCount = 0
-            self.sideWallVerts = nil
-            self.sideWallIndices = nil
-            self.sideWallIndexCount = 0
             self.pageMeshVerts = nil
             self.pageMeshIndices = nil
             self.pageMeshIndexCount = 0
@@ -194,25 +185,12 @@ final class SLArchiveMetalContext {
         self.pocketCardPipeline = makePipeline(vertex: "slPocket_cardVertex", fragment: "slPocket_cardFragment", pixelFormat: .rgba16Float, blending: true)
         self.pocketCompositePipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slPocket_compositeFragment", pixelFormat: .bgra8Unorm_srgb, blending: false)
 
-        // 24x12 front & back curved glass meshes (Spec 5.3)
-        let front = Self.buildGridMesh(device: dev, cols: 24, rows: 12, sideSign: 1.0)
+        let front = Self.buildGridMesh(device: dev, cols: 48, rows: 24)
         self.frontMeshVerts = front.verts
         self.frontMeshIndices = front.indices
         self.frontMeshIndexCount = front.indexCount
 
-        let back = Self.buildGridMesh(device: dev, cols: 24, rows: 12, sideSign: -1.0)
-        self.backMeshVerts = back.verts
-        self.backMeshIndices = back.indices
-        self.backMeshIndexCount = back.indexCount
-
-        // Rounded perimeter thick glass side wall (72 segments)
-        let wall = Self.buildSideWallMesh(device: dev, segments: 72)
-        self.sideWallVerts = wall.verts
-        self.sideWallIndices = wall.indices
-        self.sideWallIndexCount = wall.indexCount
-
-        // 12x12 curved inner page mesh
-        let page = Self.buildGridMesh(device: dev, cols: 12, rows: 12, sideSign: 1.0)
+        let page = Self.buildGridMesh(device: dev, cols: 16, rows: 16)
         self.pageMeshVerts = page.verts
         self.pageMeshIndices = page.indices
         self.pageMeshIndexCount = page.indexCount
@@ -229,8 +207,7 @@ final class SLArchiveMetalContext {
     private static func buildGridMesh(
         device: MTLDevice,
         cols: Int,
-        rows: Int,
-        sideSign: Float
+        rows: Int
     ) -> (verts: MTLBuffer?, indices: MTLBuffer?, indexCount: Int) {
         var verts: [SLArchiveMeshVertexGPU] = []
         verts.reserveCapacity((cols + 1) * (rows + 1))
@@ -238,12 +215,7 @@ final class SLArchiveMetalContext {
             let v = -1.0 + 2.0 * Float(r) / Float(rows)
             for c in 0...cols {
                 let u = -1.0 + 2.0 * Float(c) / Float(cols)
-                verts.append(
-                    SLArchiveMeshVertexGPU(
-                        uvAndSide: SIMD4<Float>(u, v, sideSign, 0),
-                        wallMeta: SIMD4<Float>(sideSign, 0, 0, 0)
-                    )
-                )
+                verts.append(SLArchiveMeshVertexGPU(uv: SIMD4<Float>(u, v, 0, 0)))
             }
         }
         var indices: [UInt16] = []
@@ -257,31 +229,6 @@ final class SLArchiveMetalContext {
                 let i3 = UInt16((r + 1) * stride + c + 1)
                 indices.append(contentsOf: [i0, i1, i2, i1, i3, i2])
             }
-        }
-        let vBuf = device.makeBuffer(bytes: verts, length: MemoryLayout<SLArchiveMeshVertexGPU>.stride * verts.count, options: .storageModeShared)
-        let iBuf = device.makeBuffer(bytes: indices, length: MemoryLayout<UInt16>.stride * indices.count, options: .storageModeShared)
-        return (vBuf, iBuf, indices.count)
-    }
-
-    private static func buildSideWallMesh(
-        device: MTLDevice,
-        segments: Int
-    ) -> (verts: MTLBuffer?, indices: MTLBuffer?, indexCount: Int) {
-        var verts: [SLArchiveMeshVertexGPU] = []
-        verts.reserveCapacity((segments + 1) * 2)
-        for i in 0...segments {
-            let t = Float(i) / Float(segments)
-            verts.append(SLArchiveMeshVertexGPU(uvAndSide: SIMD4<Float>(0, 0, 0, t), wallMeta: SIMD4<Float>(1.0, 0, 0, 0)))
-            verts.append(SLArchiveMeshVertexGPU(uvAndSide: SIMD4<Float>(0, 0, 0, t), wallMeta: SIMD4<Float>(-1.0, 0, 0, 0)))
-        }
-        var indices: [UInt16] = []
-        indices.reserveCapacity(segments * 6)
-        for i in 0..<segments {
-            let f0 = UInt16(i * 2)
-            let b0 = UInt16(i * 2 + 1)
-            let f1 = UInt16((i + 1) * 2)
-            let b1 = UInt16((i + 1) * 2 + 1)
-            indices.append(contentsOf: [f0, b0, f1, b0, b1, f1])
         }
         let vBuf = device.makeBuffer(bytes: verts, length: MemoryLayout<SLArchiveMeshVertexGPU>.stride * verts.count, options: .storageModeShared)
         let iBuf = device.makeBuffer(bytes: indices, length: MemoryLayout<UInt16>.stride * indices.count, options: .storageModeShared)
@@ -311,10 +258,10 @@ private final class SLArchiveGlyphTextureCache {
             return cachedLabelTexture
         }
 
-        let accent = SLArchiveOpticalPalette.lightSRGB(item.kind)
+        let accent = SLArchiveOpticalPalette.lightSRGB(SLGlassArchiveProjection.lightSource)
         let accentUI = UIColor(red: accent.0, green: accent.1, blue: accent.2, alpha: 1.0)
-        let inkUI = UIColor(red: 16.0 / 255.0, green: 19.0 / 255.0, blue: 23.0 / 255.0, alpha: 1.0)
-        let secondaryUI = UIColor(red: 36.0 / 255.0, green: 42.0 / 255.0, blue: 52.0 / 255.0, alpha: 0.86)
+        let inkUI = UIColor.white
+        let secondaryUI = UIColor.white.withAlphaComponent(0.82)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1.0, scale)
@@ -330,12 +277,13 @@ private final class SLArchiveGlyphTextureCache {
             ctx.cgContext.fillEllipse(in: CGRect(x: padX, y: padY + (isInspecting ? 6 : 5), width: dotSize, height: dotSize))
 
             // Module title (Spec 5.5: 14pt browse / 16pt inspect)
-            let titleFont = UIFont.systemFont(ofSize: isInspecting ? 16 : 14, weight: .semibold)
+            let titleWidth = sizePt.width - padX * 2 - dotSize - 30
+            let titleSize = min(isInspecting ? 16.0 : 14.0, titleWidth / CGFloat(max(1, item.title.count)))
             let titleAttrs: [NSAttributedString.Key: Any] = [
-                .font: titleFont,
+                .font: UIFont.systemFont(ofSize: titleSize, weight: .semibold),
                 .foregroundColor: inkUI
             ]
-            let titleRect = CGRect(x: padX + dotSize + 5, y: padY, width: sizePt.width - padX * 2 - dotSize - 32, height: 22)
+            let titleRect = CGRect(x: padX + dotSize + 5, y: padY, width: titleWidth + 1, height: 22)
             (item.title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
 
             // Module code (top-right)
@@ -351,14 +299,14 @@ private final class SLArchiveGlyphTextureCache {
             )
 
             // Hero number (Spec 5.5: monospaced 29pt browse / 35pt inspect) + short unit (12pt)
-            let numFontSize: CGFloat = {
-                let base: CGFloat = isInspecting ? 35 : 29
-                return item.heroNumber.count >= 5 ? (base - 6) : base
-            }()
-            let numFont = UIFont.monospacedDigitSystemFont(ofSize: numFontSize, weight: .medium)
             let unitFont = UIFont.systemFont(ofSize: isInspecting ? 13 : 12, weight: .medium)
+            let unitStr = NSAttributedString(string: item.heroUnit.isEmpty ? "" : " \(item.heroUnit)",
+                                             attributes: [.font: unitFont, .foregroundColor: secondaryUI])
+            let base = UIFont.monospacedDigitSystemFont(ofSize: isInspecting ? 36 : 30, weight: .medium)
+            let width = (item.heroNumber as NSString).size(withAttributes: [.font: base]).width
+            let available = sizePt.width - 2 * padX - unitStr.size().width
+            let numFont = base.withSize(base.pointSize * min(1, available / max(1, width)))
             let numStr = NSAttributedString(string: item.heroNumber, attributes: [.font: numFont, .foregroundColor: inkUI])
-            let unitStr = NSAttributedString(string: item.heroUnit.isEmpty ? "" : " \(item.heroUnit)", attributes: [.font: unitFont, .foregroundColor: secondaryUI])
             let numSize = numStr.size()
             let baselineY = sizePt.height - padY - numSize.height + 2
             numStr.draw(at: CGPoint(x: padX, y: baselineY))
@@ -489,13 +437,11 @@ private final class SLArchiveWorkingTextures {
     var colorB: MTLTexture?
     var blurTemp: MTLTexture?
     var blurOut: MTLTexture?
-    var spillA: MTLTexture?
-    var spillB: MTLTexture?
 
     func ensureAllocated(device: MTLDevice, widthPx: Int, heightPx: Int) -> Bool {
         let w = max(16, widthPx)
         let h = max(16, heightPx)
-        if w == self.widthPx && h == self.heightPx && colorA != nil && colorB != nil && blurTemp != nil && blurOut != nil && spillA != nil && spillB != nil {
+        if w == self.widthPx && h == self.heightPx && colorA != nil && colorB != nil && blurTemp != nil && blurOut != nil {
             return true
         }
 
@@ -510,10 +456,8 @@ private final class SLArchiveWorkingTextures {
         let sh = max(16, h / 4)
         guard let a = makeTex(w, h),
               let b = makeTex(w, h),
-              let bt = makeTex(w, h),
-              let bo = makeTex(w, h),
-              let sa = makeTex(sw, sh),
-              let sb = makeTex(sw, sh) else {
+              let bt = makeTex(sw, sh),
+              let bo = makeTex(sw, sh) else {
             return false
         }
         self.widthPx = w
@@ -522,8 +466,6 @@ private final class SLArchiveWorkingTextures {
         self.colorB = b
         self.blurTemp = bt
         self.blurOut = bo
-        self.spillA = sa
-        self.spillB = sb
         return true
     }
 
@@ -534,8 +476,6 @@ private final class SLArchiveWorkingTextures {
         colorB = nil
         blurTemp = nil
         blurOut = nil
-        spillA = nil
-        spillB = nil
     }
 }
 
@@ -559,7 +499,7 @@ struct SLArchiveRenderFrame {
     let morphButtonTitle: String
     let morphButtonIcon: String
     let useAtomicTransaction: Bool
-    let onFramePresented: (() -> Void)?
+    let onFramePresented: (@MainActor () -> Void)?
 }
 
 @MainActor
@@ -587,10 +527,6 @@ private final class SLArchiveCoreDrawer {
               let presentPipe = ctx.presentPipeline,
               let frontVerts = ctx.frontMeshVerts,
               let frontIdx = ctx.frontMeshIndices,
-              let backVerts = ctx.backMeshVerts,
-              let backIdx = ctx.backMeshIndices,
-              let wallVerts = ctx.sideWallVerts,
-              let wallIdx = ctx.sideWallIndices,
               let pageVerts = ctx.pageMeshVerts,
               let pageIdx = ctx.pageMeshIndices,
               let fallbackTex = ctx.fallback1x1Texture else {
@@ -601,20 +537,14 @@ private final class SLArchiveCoreDrawer {
         let drawableH = Int(mtkView.drawableSize.height)
         guard drawableW >= 16, drawableH >= 16, !frame.items.isEmpty else { return }
 
-        // Non-blocking 3-in-flight guard (Spec 8.2: never block main thread waiting on GPU)
-        if !frame.useAtomicTransaction {
-            guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
-        } else {
-            _ = inFlightSemaphore.wait(timeout: .now() + .milliseconds(25))
-        }
+        let deadline: DispatchTime = frame.useAtomicTransaction ? .now() + .milliseconds(25) : .now()
+        guard inFlightSemaphore.wait(timeout: deadline) == .success else { return }
 
         guard working.ensureAllocated(device: device, widthPx: drawableW, heightPx: drawableH),
               let colorA = working.colorA,
               let colorB = working.colorB,
               let blurTemp = working.blurTemp,
               let blurOut = working.blurOut,
-              let spillA = working.spillA,
-              let spillB = working.spillB,
               let drawable = mtkView.currentDrawable,
               let commandBuffer = queue.makeCommandBuffer() else {
             inFlightSemaphore.signal()
@@ -633,7 +563,7 @@ private final class SLArchiveCoreDrawer {
         let stageOrigin = frame.stageRectInViewport.origin
         let scale = max(1.0, frame.scale)
 
-        let clampedFocusIdx = min(max(0, frame.committedIndex), frame.items.count - 1)
+        let clampedFocusIdx = min(max(0, Int(frame.continuousQ.rounded())), frame.items.count - 1)
         let poses = (0..<frame.items.count).map { idx in
             SLGlassArchiveProjection.pose(
                 index: idx,
@@ -652,21 +582,9 @@ private final class SLArchiveCoreDrawer {
             pageProgress: frame.pageProgress
         )
 
-        // Blend focal light color continuously across adjacent slices when q is between integers (Spec 5.3)
-        let clampedQ = min(Double(frame.items.count - 1), max(0.0, frame.continuousQ))
-        let lowIdx = min(max(0, Int(floor(clampedQ))), frame.items.count - 1)
-        let highIdx = min(max(0, lowIdx + 1), frame.items.count - 1)
-        let frac = Float(clampedQ - Double(lowIdx))
-        let focalLightLin = simd_mix(
-            SLArchiveOpticalPalette.linearLightRGB(frame.items[lowIdx].kind),
-            SLArchiveOpticalPalette.linearLightRGB(frame.items[highIdx].kind),
-            SIMD3<Float>(repeating: frac)
-        )
-        let focalDarkLin = simd_mix(
-            SLArchiveOpticalPalette.linearDarkRGB(frame.items[lowIdx].kind),
-            SLArchiveOpticalPalette.linearDarkRGB(frame.items[highIdx].kind),
-            SIMD3<Float>(repeating: frac)
-        )
+        let source = SLGlassArchiveProjection.lightSource
+        let focalLightLin = SLArchiveOpticalPalette.linearLightRGB(source)
+        let focalDarkLin = SLArchiveOpticalPalette.linearDarkRGB(source)
 
         let focalPose = poses[clampedFocusIdx]
         let morph = frame.morph
@@ -675,7 +593,8 @@ private final class SLArchiveCoreDrawer {
             if let morph {
                 return SIMD2<Float>(Float(morph.center.x), Float(morph.center.y))
             }
-            return SIMD2<Float>(Float(stageOrigin.x + focalPose.centerX), Float(stageOrigin.y + focalPose.centerY))
+            return SIMD2<Float>(Float(stageOrigin.x + focalPose.centerX + inspectFit.shift.width),
+                                Float(stageOrigin.y + focalPose.centerY + inspectFit.shift.height))
         }()
 
         // Clamp valid optical UV bounds inside stage rect so refraction never samples outside active optical field
@@ -693,9 +612,9 @@ private final class SLArchiveCoreDrawer {
             opticalBounds: SIMD4<Float>(minValidUV.x, minValidUV.y, maxValidUV.x, maxValidUV.y),
             inspectTransform: SIMD4<Float>(Float(inspectFit.zoomScale), Float(inspectFit.shift.width), Float(inspectFit.shift.height), backdropAlpha),
             inspectPivotAndBlur: SIMD4<Float>(Float(inspectFit.pivot.x), Float(inspectFit.pivot.y), morph.map { Float($0.curvatureWeight) } ?? 1.0, frame.lowPower ? 1.0 : 0.0),
-            focalLightColor: SIMD4<Float>(focalLightLin.x, focalLightLin.y, focalLightLin.z, 1.0),
+            focalLightColor: SIMD4<Float>(focalLightLin, Float(focalPose.focusWeight)),
             focalDarkColor: SIMD4<Float>(focalDarkLin.x, focalDarkLin.y, focalDarkLin.z, 1.0),
-            focalCenterAndRad: SIMD4<Float>(focalScreenPt.x, focalScreenPt.y, Float(stageW * 0.28), Float(stageH * 0.11))
+            focalCenterAndRad: SIMD4<Float>(focalScreenPt.x, focalScreenPt.y, Float(stageW * 0.22), Float(stageH * 0.41))
         )
 
         // MARK: Pass 1 — Dark Optical Stage Backdrop -> colorA
@@ -708,201 +627,76 @@ private final class SLArchiveCoreDrawer {
             uniformSize: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride
         )
 
-        // MARK: Pass 2 — 1/4-Res Real Inner-Page Spill Radiation -> spillA (Gaussian 9pt + 26pt)
-        let spillIndices: [Int] = (lowIdx == highIdx) ? [lowIdx] : [lowIdx, highIdx]
-        let spillActive = (morph.map { $0.curvatureWeight > 0.08 } ?? true)
-        if spillActive {
-            let spillPass = MTLRenderPassDescriptor()
-            spillPass.colorAttachments[0].texture = spillA
-            spillPass.colorAttachments[0].loadAction = .clear
-            spillPass.colorAttachments[0].storeAction = .store
-            spillPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: spillPass) {
-                enc.setRenderPipelineState(pagePipe)
-                enc.setVertexBuffer(pageVerts, offset: 0, index: 0)
-                enc.setVertexBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 1)
-                for sIdx in spillIndices {
-                    let sPose = poses[sIdx]
-                    let weight = Float(sPose.focusWeight) * (morph.map { Float($0.curvatureWeight) } ?? 1.0)
-                    guard weight > 0.02 else { continue }
-                    let specs = SLGlassArchiveProjection.innerPageSpecs(
-                        scaleB: sPose.scaleB,
-                        browseSettle: frame.browsePageSettle,
-                        pageProgress: frame.pageProgress
-                    )
-                    for spec in specs {
-                        var pu = makePageUniforms(
-                            pose: sPose,
-                            spec: spec,
-                            module: frame.items[sIdx].kind,
-                            alpha: weight,
-                            stageOrigin: stageOrigin,
-                            totalViewport: CGSize(width: totalW, height: totalH),
-                            morph: (sIdx == clampedFocusIdx) ? morph : nil
-                        )
-                        enc.setVertexBytes(&pu, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 2)
-                        enc.setFragmentBytes(&pu, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 0)
-                        enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.pageMeshIndexCount, indexType: .uint16, indexBuffer: pageIdx, indexBufferOffset: 0)
-                    }
-                }
-                enc.endEncoding()
-            }
-
-            // Separable Gaussian 9pt (always) + 26pt (normal power) on 1/4-res spill texture
-            let spillScale = Float(spillA.width) / Float(max(1.0, totalW))
-            encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: spillA, scratch: spillB, blurPipeline: blurPipe, sigmaPt: 9.0, pxPerPt: spillScale, gain: 1.05)
-            if !frame.lowPower {
-                encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: spillA, scratch: spillB, blurPipeline: blurPipe, sigmaPt: 26.0, pxPerPt: spillScale, gain: 0.92)
-            }
-        } else {
-            let clearPass = MTLRenderPassDescriptor()
-            clearPass.colorAttachments[0].texture = spillA
-            clearPass.colorAttachments[0].loadAction = .clear
-            clearPass.colorAttachments[0].storeAction = .store
-            clearPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-            commandBuffer.makeRenderCommandEncoder(descriptor: clearPass)?.endEncoding()
-        }
-
-        // MARK: Pass 3 — Depth-Sorted Slices (Ping-Pong Optical Refraction, Zero Read/Write Hazard)
-        var currentSrc = colorA
-        var currentDst = colorB
-
-        // Deterministic back-to-front sort: deeper centerZ first, tie-broken smoothly by distance & stable index (Spec 5.4)
-        let sortedIndices = (0..<frame.items.count).sorted { a, b in
-            let pa = poses[a], pb = poses[b]
-            if abs(pa.centerZ - pb.centerZ) > 0.25 {
-                return pa.centerZ < pb.centerZ
-            }
-            if abs(pa.absDistance - pb.absDistance) > 0.01 {
-                return pa.absDistance > pb.absDistance
-            }
-            return a < b
-        }
-
-        for idx in sortedIndices {
-            let pose = poses[idx]
-            let isMorphFocal = (morph != nil && idx == clampedFocusIdx)
-            let isNearOptical = pose.absDistance <= 1.65 || isMorphFocal
-
-            var sliceAlpha: Float = 1.0
-            if let morph, !isMorphFocal {
-                sliceAlpha = Float(morph.neighborOpacity)
-                if sliceAlpha <= 0.005 { continue }
-            }
-
-            let sliceUniformBase = makeSliceUniforms(
-                pose: pose,
-                item: frame.items[idx],
-                isMorphFocal: isMorphFocal,
-                focalPose: focalPose,
-                morph: morph,
-                sliceAlpha: sliceAlpha,
-                stageOrigin: stageOrigin,
-                totalViewport: CGSize(width: totalW, height: totalH)
+        // One rear image for the entire stack. Only the nearest sheet contains colored inserts.
+        let viewport = CGSize(width: totalW, height: totalH)
+        let sorted = poses.sorted { $0.absDistance > $1.absDistance }
+        let slices = sorted.compactMap { pose -> SLArchiveSliceUniformsGPU? in
+            let isFocus = pose.index == clampedFocusIdx
+            let opacity: Float = isFocus ? 1 : Float(morph?.neighborOpacity ?? 1)
+            guard opacity > 0.001 else { return nil }
+            return makeSliceUniforms(
+                pose: pose, isMorphFocal: isFocus,
+                focalPose: focalPose, morph: morph, sliceAlpha: opacity,
+                stageOrigin: stageOrigin, totalViewport: viewport
             )
-
-            // Step 3a: Draw slice's back glass plate + inner paper pages into currentSrc
-            let backPass = MTLRenderPassDescriptor()
-            backPass.colorAttachments[0].texture = currentSrc
-            backPass.colorAttachments[0].loadAction = .load
-            backPass.colorAttachments[0].storeAction = .store
-            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: backPass) {
-                // Back glass plate (only when curvature > 0.05)
-                if sliceUniformBase.shapeParams.z > 0.05 {
-                    var backU = sliceUniformBase
-                    backU.themeLight.w = 0.0 // passMode 0 = backPlate
-                    enc.setRenderPipelineState(glassPipe)
-                    enc.setVertexBuffer(backVerts, offset: 0, index: 0)
-                    enc.setVertexBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 1)
-                    enc.setVertexBytes(&backU, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 2)
-                    enc.setFragmentBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 0)
-                    enc.setFragmentBytes(&backU, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 1)
-                    enc.setFragmentTexture(fallbackTex, index: 0)
-                    enc.setFragmentTexture(fallbackTex, index: 1)
-                    enc.setFragmentTexture(spillA, index: 2)
-                    enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.backMeshIndexCount, indexType: .uint16, indexBuffer: backIdx, indexBufferOffset: 0)
-                }
-
-                // Inner pages: focal & immediate neighbors get full 3-tier curved pages; far slices get 1 thin sheet (Spec 5.2)
-                let pageReveal: Float = isMorphFocal ? Float(morph?.curvatureWeight ?? 1.0) : sliceAlpha
-                if pageReveal > 0.04 {
-                    enc.setRenderPipelineState(pagePipe)
-                    enc.setVertexBuffer(pageVerts, offset: 0, index: 0)
-                    enc.setVertexBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 1)
-                    let specs = SLGlassArchiveProjection.innerPageSpecs(
-                        scaleB: pose.scaleB,
-                        browseSettle: isNearOptical ? frame.browsePageSettle : 0.25,
-                        pageProgress: (idx == clampedFocusIdx) ? frame.pageProgress : SIMD3<Double>(0, 0, 0)
-                    )
-                    // Draw back -> mid -> front
-                    let tiersToDraw = isNearOptical ? specs : Array(specs.prefix(1))
-                    for spec in tiersToDraw {
-                        var pu = makePageUniforms(
-                            pose: pose,
-                            spec: spec,
-                            module: frame.items[idx].kind,
-                            alpha: pageReveal,
-                            stageOrigin: stageOrigin,
-                            totalViewport: CGSize(width: totalW, height: totalH),
-                            morph: isMorphFocal ? morph : nil
-                        )
-                        enc.setVertexBytes(&pu, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 2)
-                        enc.setFragmentBytes(&pu, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 0)
-                        enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.pageMeshIndexCount, indexType: .uint16, indexBuffer: pageIdx, indexBufferOffset: 0)
-                    }
-                }
-                enc.endEncoding()
-            }
-
-            // Step 3b: Prepare read-only behind + 1.3pt inner-fog texture for near/focal slices
-            let fogTex: MTLTexture
-            if isNearOptical && !frame.lowPower && sliceUniformBase.shapeParams.z > 0.08 {
-                encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: blurOut, copyPipeline: copyPipe)
-                encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: blurOut, scratch: blurTemp, blurPipeline: blurPipe, sigmaPt: 1.3, pxPerPt: Float(scale), gain: 1.0)
-                fogTex = blurOut
-            } else {
-                fogTex = currentSrc
-            }
-
-            // Step 3c: Copy currentSrc -> currentDst, then render front curved glass + side wall into currentDst sampling currentSrc!
-            encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: currentDst, copyPipeline: copyPipe)
-
-            let frontPass = MTLRenderPassDescriptor()
-            frontPass.colorAttachments[0].texture = currentDst
-            frontPass.colorAttachments[0].loadAction = .load
-            frontPass.colorAttachments[0].storeAction = .store
-            if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: frontPass) {
-                enc.setRenderPipelineState(glassPipe)
-                enc.setVertexBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 1)
-                enc.setFragmentBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 0)
-                enc.setFragmentTexture(currentSrc, index: 0)
-                enc.setFragmentTexture(fogTex, index: 1)
-                enc.setFragmentTexture(spillA, index: 2)
-
-                // Rounded thick glass side wall
-                if sliceUniformBase.shapeParams.z > 0.05 {
-                    var wallU = sliceUniformBase
-                    wallU.themeLight.w = 2.0 // sideWall
-                    enc.setVertexBuffer(wallVerts, offset: 0, index: 0)
-                    enc.setVertexBytes(&wallU, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 2)
-                    enc.setFragmentBytes(&wallU, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 1)
-                    enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.sideWallIndexCount, indexType: .uint16, indexBuffer: wallIdx, indexBufferOffset: 0)
-                }
-
-                // Front curved glass plate (refracts real currentSrc + fogTex + spillA)
-                var frontU = sliceUniformBase
-                frontU.themeLight.w = 1.0 // frontGlass
-                enc.setVertexBuffer(frontVerts, offset: 0, index: 0)
-                enc.setVertexBytes(&frontU, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 2)
-                enc.setFragmentBytes(&frontU, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 1)
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.frontMeshIndexCount, indexType: .uint16, indexBuffer: frontIdx, indexBufferOffset: 0)
-
-                enc.endEncoding()
-            }
-
-            // Swap ping-pong buffers (currentSrc now holds completed scene with this slice)
-            swap(&currentSrc, &currentDst)
         }
+
+        func drawGlass(into target: MTLTexture, behind: MTLTexture, blurred: MTLTexture, rear: Bool) {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .load
+            pass.colorAttachments[0].storeAction = .store
+            guard let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+            defer { enc.endEncoding() }
+            enc.setRenderPipelineState(glassPipe)
+            enc.setVertexBuffer(frontVerts, offset: 0, index: 0)
+            enc.setVertexBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 1)
+            enc.setFragmentBytes(&globalUniforms, length: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride, index: 0)
+            enc.setFragmentTexture(behind, index: 0)
+            enc.setFragmentTexture(blurred, index: 1)
+            for var slice in slices {
+                slice.depthAndPass.y = rear ? 0 : 1
+                enc.setVertexBytes(&slice, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 2)
+                enc.setFragmentBytes(&slice, length: MemoryLayout<SLArchiveSliceUniformsGPU>.stride, index: 1)
+                enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.frontMeshIndexCount,
+                                          indexType: .uint16, indexBuffer: frontIdx, indexBufferOffset: 0)
+            }
+
+            let paperOpacity = morph.map {
+                SLStudyLaunchGeometry.smoothstep(edge0: 0.62, edge1: 0.8, x: $0.progress)
+            } ?? 1
+            let reveal = Float(focalPose.focusWeight * paperOpacity)
+            guard rear, reveal > 0.001 else { return }
+            enc.setRenderPipelineState(pagePipe)
+            enc.setVertexBuffer(pageVerts, offset: 0, index: 0)
+            let pages = SLGlassArchiveProjection.innerPageSpecs(
+                scaleB: focalPose.scaleB, browseSettle: frame.browsePageSettle,
+                pageProgress: frame.pageProgress
+            )
+            for page in pages {
+                var paper = makePageUniforms(
+                    pose: focalPose, spec: page, module: source, alpha: reveal,
+                    stageOrigin: stageOrigin, totalViewport: viewport, morph: morph
+                )
+                enc.setVertexBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 2)
+                enc.setFragmentBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 0)
+                enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.pageMeshIndexCount,
+                                          indexType: .uint16, indexBuffer: pageIdx, indexBufferOffset: 0)
+            }
+        }
+
+        drawGlass(into: colorA, behind: fallbackTex, blurred: fallbackTex, rear: true)
+        let blurScale = Float(blurOut.width) / Float(totalW)
+        let frost = !frame.lowPower && (morph?.curvatureWeight ?? 1) > 0.05
+        if frost {
+            encodeCopyPass(commandBuffer: commandBuffer, src: colorA, dst: blurOut, copyPipeline: copyPipe)
+            encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: blurOut, scratch: blurTemp,
+                                blurPipeline: blurPipe, sigmaPt: 1.7, pxPerPt: blurScale, gain: 1)
+        }
+        encodeCopyPass(commandBuffer: commandBuffer, src: colorA, dst: colorB, copyPipeline: copyPipe)
+        drawGlass(into: colorB, behind: colorA, blurred: frost ? blurOut : colorA, rear: false)
+        var currentSrc = colorB
+        var currentDst = colorA
 
         // MARK: Pass 4 — Front-Parallel Floating Glass Label OR Rising Button Glyph Inside Same Drawable
         if let morph, morph.buttonGlyphOpacity > 0.01 {
@@ -924,7 +718,7 @@ private final class SLArchiveCoreDrawer {
             }
         }
 
-        let labelCardOpacity: Float = morph.map { Float($0.labelOpacity) } ?? 1.0
+        let labelCardOpacity = Float(morph?.labelOpacity ?? 1) * Float(frame.textOpacity)
         if frame.showFloatingLabel && labelCardOpacity > 0.01 {
             let labelRectInStage = SLGlassArchiveProjection.floatingLabelRect(
                 focalIndex: clampedFocusIdx,
@@ -936,26 +730,27 @@ private final class SLArchiveCoreDrawer {
             )
             let labelRectFull = labelRectInStage.offsetBy(dx: stageOrigin.x, dy: stageOrigin.y)
 
-            // Blur array behind floating label at sigma = 3.5pt (Spec 5.5) into blurOut (never read/write same texture!)
             encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: blurOut, copyPipeline: copyPipe)
-            encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: blurOut, scratch: blurTemp, blurPipeline: blurPipe, sigmaPt: frame.lowPower ? 2.2 : 3.5, pxPerPt: Float(scale), gain: 1.0)
+            encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: blurOut, scratch: blurTemp,
+                                blurPipeline: blurPipe, sigmaPt: frame.lowPower ? 2.2 : 4.2,
+                                pxPerPt: blurScale, gain: 1)
             encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: currentDst, copyPipeline: copyPipe)
 
-            let committedItem = frame.items[clampedFocusIdx]
+            let committedItem = frame.items[frame.committedIndex]
             let glyphTex = glyphCache.labelTexture(
                 device: device,
                 item: committedItem,
                 isInspecting: frame.isInspecting,
-                sizePt: labelRectFull.size,
+                sizePt: frame.isInspecting ? CGSize(width: 166, height: 108) : CGSize(width: 134, height: 86),
                 scale: scale
             ) ?? fallbackTex
 
-            let cornerR: Float = frame.isInspecting ? 18.0 : 15.0
+            let cornerR = 15 + 3 * Float(frame.inspectProgress)
             var labelU = SLArchiveLabelUniformsGPU(
                 rectPt: SIMD4<Float>(Float(labelRectFull.midX), Float(labelRectFull.midY), Float(labelRectFull.width * 0.5), Float(labelRectFull.height * 0.5)),
-                style: SIMD4<Float>(cornerR, labelCardOpacity, Float(frame.textOpacity), 0.12),
+                style: SIMD4<Float>(cornerR, labelCardOpacity, 1, 0.07),
                 viewportAndFlags: SIMD4<Float>(Float(totalW), Float(totalH), Float(scale), 0.0),
-                accentLinear: SIMD4<Float>(focalLightLin.x, focalLightLin.y, focalLightLin.z, 0.65)
+                accentLinear: SIMD4<Float>(focalLightLin, 2.2)
             )
             encodeLabelPass(commandBuffer: commandBuffer, target: currentDst, behind: currentSrc, blurred: blurOut, glyph: glyphTex, uniforms: &labelU, pipeline: labelPipe)
             swap(&currentSrc, &currentDst)
@@ -974,23 +769,17 @@ private final class SLArchiveCoreDrawer {
             enc.endEncoding()
         }
 
-        let onPresented = frame.onFramePresented
         if frame.useAtomicTransaction, let metalLayer = mtkView.layer as? CAMetalLayer {
             metalLayer.presentsWithTransaction = true
             commandBuffer.commit()
             commandBuffer.waitUntilScheduled()
             drawable.present()
-            onPresented?()
+            if let onPresented = frame.onFramePresented {
+                DispatchQueue.main.async { onPresented() }
+            }
         } else {
             if let metalLayer = mtkView.layer as? CAMetalLayer {
                 metalLayer.presentsWithTransaction = false
-            }
-            if let onPresented {
-                drawable.addPresentedHandler { _ in
-                    DispatchQueue.main.async {
-                        onPresented()
-                    }
-                }
             }
             commandBuffer.present(drawable)
             commandBuffer.commit()
@@ -999,7 +788,6 @@ private final class SLArchiveCoreDrawer {
 
     private func makeSliceUniforms(
         pose: SLGlassArchiveProjection.SlicePose,
-        item: SLGlassArchiveItem,
         isMorphFocal: Bool,
         focalPose: SLGlassArchiveProjection.SlicePose,
         morph: SLStudyLaunchMorphState?,
@@ -1007,25 +795,12 @@ private final class SLArchiveCoreDrawer {
         stageOrigin: CGPoint,
         totalViewport: CGSize
     ) -> SLArchiveSliceUniformsGPU {
-        let lightLin = SLArchiveOpticalPalette.linearLightRGB(item.kind)
-        let darkLin = SLArchiveOpticalPalette.linearDarkRGB(item.kind)
         let focusW = Float(pose.focusWeight)
-        let sigmaA = SLArchiveOpticalPalette.absorptionSigmaA(for: item.kind, focusWeight: focusW)
+        let sigmaA = SLArchiveOpticalPalette.absorptionSigmaA(for: SLGlassArchiveProjection.lightSource, focusWeight: focusW)
 
-        // Neighbor spill gain: 1st neighbor 0.19, 2nd neighbor 0.065, >= 3rd fades to 0 (Spec 5.3)
-        let spillGain: Float = {
-            let r = pose.absDistance
-            if r < 0.35 || r >= 2.85 { return 0.0 }
-            if r <= 1.0 {
-                return Float(0.19 * ((r - 0.35) / 0.65))
-            }
-            if r <= 2.0 {
-                return Float(0.19 + (0.065 - 0.19) * (r - 1.0))
-            }
-            return Float(0.065 * max(0.0, 1.0 - (r - 2.0) / 0.85))
-        }()
-
-        let distSign: Float = pose.signedDistance > 0.05 ? 1.0 : (pose.signedDistance < -0.05 ? -1.0 : 0.0)
+        let separation = abs(pose.index - focalPose.index)
+        let spillGain: Float = separation == 1 ? 0.28 : (separation == 2 ? 0.085 : 0)
+        let distSign: Float = pose.index < focalPose.index ? -1 : 1
 
         var cx = Float(pose.centerX)
         var cy = Float(pose.centerY)
@@ -1069,8 +844,7 @@ private final class SLArchiveCoreDrawer {
             shapeParams: SIMD4<Float>(cornerR, Float(pose.scaleB), curv, blackBacking),
             opticalParams: SIMD4<Float>(focusW, sliceAlpha, spillGain, curv),
             sigmaAAndSign: SIMD4<Float>(sigmaA.x, sigmaA.y, sigmaA.z, distSign),
-            themeLight: SIMD4<Float>(lightLin.x, lightLin.y, lightLin.z, 1.0),
-            themeDark: SIMD4<Float>(darkLin.x, darkLin.y, darkLin.z, 1.0),
+            depthAndPass: SIMD4<Float>(Float(pose.absDistance), 1, 0, 0),
             originAndViewport: SIMD4<Float>(Float(stageOrigin.x), Float(stageOrigin.y), Float(totalViewport.width), Float(totalViewport.height))
         )
     }
@@ -1107,7 +881,7 @@ private final class SLArchiveCoreDrawer {
             sizeAndAngles: SIMD4<Float>(Float(spec.width * 0.5), Float(spec.height * 0.5), yawRad, pitchRad),
             pageTransform: SIMD4<Float>(Float(liftPt), Float(spec.shiftXPt), Float(spec.localYawDegrees * .pi / 180.0), Float(spec.rollDegrees * .pi / 180.0)),
             pageBendAndDepth: SIMD4<Float>(Float(spec.tipBendPt), Float(spec.localZOffsetPt), Float(8.0 * pose.scaleB), Float(-pocketHalfH + 4.0 * pose.scaleB)),
-            lightColor: SIMD4<Float>(lightLin.x, lightLin.y, lightLin.z, alpha),
+            lightColor: SIMD4<Float>(lightLin, alpha * (0.67 - 0.09 * Float(spec.tier))),
             darkColor: SIMD4<Float>(darkLin.x, darkLin.y, darkLin.z, Float(spec.tier)),
             originAndViewport: SIMD4<Float>(Float(stageOrigin.x), Float(stageOrigin.y), Float(totalViewport.width), Float(totalViewport.height))
         )
@@ -1246,6 +1020,19 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
     let onPanEnded: (CGFloat) -> Void
     let onTap: (CGPoint) -> Void
 
+    private func needsDraw(since previous: SLArchiveMetalStageView) -> Bool {
+        guard previous.isRenderingActive, previous.committedIndex == committedIndex,
+              previous.items.indices.contains(committedIndex), items.indices.contains(committedIndex) else { return true }
+        let old = previous.items[committedIndex]
+        let new = items[committedIndex]
+        return continuousQ != previous.continuousQ || inspectProgress != previous.inspectProgress ||
+            pageProgress != previous.pageProgress || browsePageSettle != previous.browsePageSettle ||
+            textOpacity != previous.textOpacity || showFloatingLabel != previous.showFloatingLabel ||
+            isInspecting != previous.isInspecting || lowPower != previous.lowPower ||
+            old.heroNumber != new.heroNumber || old.heroUnit != new.heroUnit ||
+            old.title != new.title || old.code != new.code
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
@@ -1286,15 +1073,13 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MTKView, context: Context) {
+        let previous = context.coordinator.parent
         context.coordinator.parent = self
         uiView.isUserInteractionEnabled = gestureEnabled
         context.coordinator.panRecognizer?.isEnabled = gestureEnabled
         context.coordinator.tapRecognizer?.isEnabled = gestureEnabled
 
-        guard isRenderingActive else { return }
-        let key = context.coordinator.renderKey(for: self, size: uiView.bounds.size, scale: uiView.contentScaleFactor)
-        if key != context.coordinator.lastRenderedKey {
-            context.coordinator.lastRenderedKey = key
+        if isRenderingActive && (!context.coordinator.hasDrawn || needsDraw(since: previous)) {
             uiView.draw()
         }
     }
@@ -1310,39 +1095,14 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
         fileprivate let drawer = SLArchiveCoreDrawer()
         weak var panRecognizer: SLHorizontalAxisPanGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
-        var lastRenderedKey: String = ""
+        var hasDrawn = false
 
         init(parent: SLArchiveMetalStageView) {
             self.parent = parent
         }
 
-        func renderKey(for p: SLArchiveMetalStageView, size: CGSize, scale: CGFloat) -> String {
-            let itemSig = p.items.indices.contains(p.committedIndex)
-                ? "\(p.items[p.committedIndex].heroNumber)|\(p.items[p.committedIndex].heroUnit)"
-                : ""
-            return String(
-                format: "%.4f|%d|%.4f|%.3f,%.3f,%.3f|%.3f|%.3f|%d|%d|%d|%.0fx%.0f@%.0f|%@",
-                p.continuousQ,
-                p.committedIndex,
-                p.inspectProgress,
-                p.pageProgress.x,
-                p.pageProgress.y,
-                p.pageProgress.z,
-                p.browsePageSettle,
-                p.textOpacity,
-                p.showFloatingLabel ? 1 : 0,
-                p.isInspecting ? 1 : 0,
-                p.lowPower ? 1 : 0,
-                size.width,
-                size.height,
-                scale,
-                itemSig
-            )
-        }
-
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             guard parent.isRenderingActive, size.width >= 16, size.height >= 16 else { return }
-            lastRenderedKey = ""
             view.draw()
         }
 
@@ -1350,6 +1110,7 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
             guard parent.isRenderingActive else { return }
             let size = view.bounds.size
             guard size.width >= 16, size.height >= 16 else { return }
+            hasDrawn = true
             let frame = SLArchiveRenderFrame(
                 items: parent.items,
                 continuousQ: parent.continuousQ,
@@ -1384,7 +1145,7 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
             case .changed:
                 parent.onPanChanged(translation.x, velocity.x)
             case .ended, .cancelled, .failed:
-                parent.onPanEnded(velocity.x)
+                parent.onPanEnded(recognizer.state == .ended ? velocity.x : 0)
             default:
                 break
             }
@@ -1436,7 +1197,7 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
     let buttonIcon: String
     let lowPower: Bool
     let isFirstHandoffFrame: Bool
-    let onPresented: () -> Void
+    let onPresented: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -1520,8 +1281,8 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
                 morph: parent.morphState,
                 morphButtonTitle: parent.buttonTitle,
                 morphButtonIcon: parent.buttonIcon,
-                useAtomicTransaction: parent.isFirstHandoffFrame,
-                onFramePresented: parent.onPresented
+                useAtomicTransaction: parent.isFirstHandoffFrame || parent.morphState.progress < 0.18,
+                onFramePresented: parent.isFirstHandoffFrame ? parent.onPresented : nil
             )
             drawer.draw(in: view, frame: frame)
         }
@@ -1579,7 +1340,7 @@ struct SLPocketRenderCardInput: Equatable {
     }
 }
 
-struct SLPocketRenderFrame {
+struct SLPocketRenderFrame: Equatable {
     let canvasSizePt: CGSize
     let pocketWidthPt: CGFloat
     let pocketBottomCenterPt: CGPoint
@@ -1866,7 +1627,7 @@ private final class SLPocketCoreDrawer {
             let sortedCards = frame.cards.sorted { $0.zOrder < $1.zOrder }
             enc.setRenderPipelineState(cardPipe)
             enc.setVertexBuffer(pageVerts, offset: 0, index: 0)
-            let cardCornerR = 10.0 * (pocketW / SLNotePocketGeometry.referencePocketWidth)
+            let cardCornerR = SLNotePocketGeometry.cardCornerAt276 * (pocketW / SLNotePocketGeometry.referencePocketWidth)
             for card in sortedCards {
                 let tex = SLPocketCoverTextureCache.shared.texture(device: device, card: card, scale: scale) ?? fallbackTex
                 var cardU = SLPocketCardUniformsGPU(
@@ -2062,9 +1823,8 @@ struct SLPocketMetalView: UIViewRepresentable {
         }
 
         guard isRenderingActive else { return }
-        let key = context.coordinator.renderKey(for: frame, size: uiView.bounds.size, scale: uiView.contentScaleFactor)
-        if key != context.coordinator.lastRenderedKey {
-            context.coordinator.lastRenderedKey = key
+        if frame != context.coordinator.lastFrame {
+            context.coordinator.lastFrame = frame
             uiView.draw()
         }
     }
@@ -2081,22 +1841,15 @@ struct SLPocketMetalView: UIViewRepresentable {
         weak var pullRecognizer: SLVerticalCardPullGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
         var activePullCardID: Int?
-        var lastRenderedKey: String = ""
+        var lastFrame: SLPocketRenderFrame?
 
         init(parent: SLPocketMetalView) {
             self.parent = parent
         }
 
-        func renderKey(for f: SLPocketRenderFrame, size: CGSize, scale: CGFloat) -> String {
-            let cardsSig = f.cards.map {
-                String(format: "%d:%.2f,%.2f,%.3f,%.3f,%.2f,%.1f", $0.articleID, $0.xOffsetPt, $0.liftAboveBottomPt, $0.angleRadians, $0.scale, $0.topBendPt, $0.zOrder)
-            }.joined(separator: ";")
-            return "\(f.tone.rawValue)|\(Int(size.width))x\(Int(size.height))@\(Int(scale))|\(f.lowPower ? 1 : 0)|\(String(format: "%.1f", f.activePullLiftPt))|\(cardsSig)"
-        }
-
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             guard parent.isRenderingActive, size.width >= 32, size.height >= 32 else { return }
-            lastRenderedKey = ""
+            lastFrame = nil
             view.draw()
         }
 
@@ -2132,7 +1885,8 @@ struct SLPocketMetalView: UIViewRepresentable {
             case .ended, .cancelled, .failed:
                 guard let cardID = activePullCardID else { return }
                 activePullCardID = nil
-                parent.onPullEnded(cardID, max(0, -translation.y), max(0, -velocity.y))
+                let ended = recognizer.state == .ended
+                parent.onPullEnded(cardID, ended ? max(0, -translation.y) : 0, ended ? max(0, -velocity.y) : 0)
             default:
                 break
             }
