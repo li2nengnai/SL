@@ -575,14 +575,14 @@ enum SLGlassArchiveProjection {
         let signedDistance: Double      // d = i - q
         let absDistance: Double
         let scaleA: CGFloat             // a = W / 393
-        let scaleB: CGFloat             // b = min(a, H / 252)
+        let scaleB: CGFloat
         let focusWeight: CGFloat
-        let centerX: CGFloat            // X = a * (102 + 27q + 35d + 19*tanh(d))
-        let centerY: CGFloat            // Y = H/2 + b * (5 + 8*(1 - exp(-0.30*d^2)))
-        let centerZ: CGFloat            // Z = -b * 20 * ln(1 + d^2)
-        let phiDegrees: Double          // (18 + 16*h) * tanh((1.6 - d) / 0.80)
-        let yawDegrees: Double          // -90 + phi + 16*k*h
-        let pitchDegrees: Double        // -6 + 2*k
+        let centerX: CGFloat
+        let centerY: CGFloat
+        let centerZ: CGFloat
+        let phiDegrees: Double
+        let yawDegrees: Double
+        let pitchDegrees: Double
         let focalLength: CGFloat        // f = 620 * b
         let zIndex: Double
     }
@@ -606,7 +606,6 @@ enum SLGlassArchiveProjection {
         let tipBendPt: CGFloat
     }
 
-    /// Exact Spec 5.2 camera & slice pose formula.
     static func pose(
         index: Int,
         q: Double,
@@ -617,7 +616,7 @@ enum SLGlassArchiveProjection {
         let w = max(240.0, Double(stageWidth))
         let hStage = max(180.0, Double(stageHeight))
         let a = w / Double(referenceStageWidth)
-        let b = min(a, hStage / Double(referenceStageHeight))
+        let b = min(1.07 * a, hStage / Double(referenceStageHeight))
         let d = Double(index) - q
         let r = abs(d)
         let h = exp(-1.45 * d * d)
@@ -625,12 +624,12 @@ enum SLGlassArchiveProjection {
         let light = min(1.0, max(0.0, (0.5 - r) / 0.28))
         let k = min(1.0, max(0.0, inspectProgress))
 
-        let x = a * (102.0 + 27.0 * q + 35.0 * d + 19.0 * tanh(d))
-        let y = hStage * 0.5 + b * (5.0 + 8.0 * (1.0 - exp(-0.30 * d * d)))
+        let x = a * (66 + 40 * q + 41 * d + 24 * tanh(d))
+        let y = hStage * 0.5 + b * (2 + 4 * (1 - exp(-0.30 * d * d)))
         let z = -b * 20.0 * log(1.0 + d * d)
-        let phi = (18.0 + 16.0 * h) * tanh((1.6 - d) / 0.80)
+        let phi = (21 + 13 * h) * tanh((1.6 - d) / 0.80)
         let yaw = -90.0 + phi + 16.0 * k * h
-        let pitch = -6.0 + 2.0 * k
+        let pitch = -9.0 + 4.0 * k
         let f = Double(focalLengthBase) * b
 
         return SlicePose(
@@ -792,30 +791,18 @@ enum SLGlassArchiveProjection {
         let bboxCenterY = (minY + maxY) * 0.5
         let zoomedCenterX = pivot.x + (bboxCenterX - pivot.x) * zoom
         let zoomedCenterY = pivot.y + (bboxCenterY - pivot.y) * zoom
-        let shiftX = (stageWidth * 0.5 - zoomedCenterX) * CGFloat(clampedK)
+        let shiftX = (stageWidth * 0.60 - zoomedCenterX) * CGFloat(clampedK)
         let shiftY = (stageHeight * 0.5 - zoomedCenterY) * CGFloat(clampedK)
         return InspectFit(zoomScale: zoom, pivot: pivot, shift: CGSize(width: shiftX, height: shiftY))
     }
 
-    /// Floating focus label rectangle in stage coordinates (Spec 5.5: 134x86 browse, 166x108 inspect).
-    static func floatingLabelRect(
-        focalIndex: Int,
-        q: Double,
-        stageWidth: CGFloat,
-        stageHeight: CGFloat,
-        inspectProgress k: Double,
-        inspectFit: InspectFit = .identity
-    ) -> CGRect {
-        let clampedK = CGFloat(min(1.0, max(0.0, k)))
-        let width: CGFloat = 134.0 + (166.0 - 134.0) * clampedK
-        let height: CGFloat = 86.0 + (108.0 - 86.0) * clampedK
-        let focalPose = pose(index: focalIndex, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: Double(clampedK))
-        let focalX = inspectFit.pivot.x + (focalPose.centerX - inspectFit.pivot.x) * inspectFit.zoomScale + inspectFit.shift.width
-        let left = min(max(12, focalX - width * 0.82), max(12, stageWidth - width - 12))
-        let focalY = focalPose.centerY + inspectFit.shift.height
-        let centerY = min(stageHeight - height * 0.5 - 8,
-                          max(height * 0.5 + 8, focalY - 45 - 8 * clampedK))
-        return CGRect(x: left, y: centerY - height * 0.5, width: width, height: height)
+    /// Keep the label on the left of the viewport while the stack travels behind it.
+    static func floatingLabelRect(stageWidth: CGFloat, stageHeight: CGFloat, inspectProgress: Double) -> CGRect {
+        let k = CGFloat(min(1, max(0, inspectProgress)))
+        let width = min(stageWidth * (0.46 + 0.17 * k), (stageHeight - 16) * 1.2)
+        let height = width * 0.64
+        let top = max(8, (stageHeight * 0.5 - height - 6) * (1 - k) + 12 * k)
+        return CGRect(x: max(10, stageWidth * 0.035), y: top, width: width, height: height)
     }
 
     /// Projected 2D quad corners of a slice reusing exact rendering vertices (Spec 5.2).
@@ -1530,7 +1517,7 @@ final class SLHorizontalAxisPanGestureRecognizer: UIPanGestureRecognizer {
 }
 
 /// Native UIKit stage gesture bridge replacing the hidden horizontal `ScrollView` + `dockedID`.
-private struct SLArchiveStageGestureBridge: UIViewRepresentable {
+struct SLArchiveStageGestureBridge: UIViewRepresentable {
     let isEnabled: Bool
     let onPanBegan: () -> Void
     let onPanChanged: (CGFloat, CGFloat) -> Void
@@ -1664,16 +1651,6 @@ struct SLArchiveFloatingFocusLabel: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private var cardWidth: CGFloat? {
-        if placedBelowStage { return nil }
-        return isInspecting ? 166.0 : 134.0
-    }
-
-    private var cardHeight: CGFloat? {
-        if placedBelowStage { return nil }
-        return isInspecting ? 108.0 : 86.0
-    }
-
     private var cornerRadius: CGFloat {
         isInspecting ? 18.0 : 15.0
     }
@@ -1684,10 +1661,6 @@ struct SLArchiveFloatingFocusLabel: View {
 
         VStack(alignment: .leading, spacing: isInspecting ? 5 : 3) {
             HStack(alignment: .center, spacing: 5) {
-                Circle()
-                    .fill(interpolatedTint)
-                    .frame(width: isInspecting ? 7.0 : 6.0, height: isInspecting ? 7.0 : 6.0)
-
                 Text(item.title)
                     .font(.system(size: isInspecting ? 16 : 14, weight: .semibold))
                     .foregroundStyle(SLStudyPalette.ink(for: scheme))
@@ -1696,37 +1669,30 @@ struct SLArchiveFloatingFocusLabel: View {
 
                 Spacer(minLength: 4)
 
-                Text(item.code)
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(interpolatedTint)
+                Image(systemName: isInspecting ? "arrow.up.right" : "arrow.up.forward.and.arrow.down.backward")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
             }
 
             Spacer(minLength: 0)
 
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(item.heroNumber)
-                    .font(.system(size: isInspecting ? 34 : 29, weight: .medium).monospacedDigit())
+                    .font(.system(size: isInspecting ? 44 : 34, weight: .light).monospacedDigit())
                     .foregroundStyle(SLStudyPalette.ink(for: scheme))
                     .lineLimit(1)
                     .minimumScaleFactor(0.60)
 
-                if !item.heroUnit.isEmpty {
-                    Text(item.heroUnit)
-                        .font(.system(size: isInspecting ? 13 : 12, weight: .medium))
-                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
+                Spacer(minLength: 3)
+                Image(systemName: item.icon)
+                    .font(.caption)
+                    .foregroundStyle(interpolatedTint)
             }
         }
         .padding(.horizontal, isInspecting ? 14 : 11)
         .padding(.vertical, isInspecting ? 11 : 9)
-        .frame(
-            maxWidth: placedBelowStage ? .infinity : cardWidth,
-            minHeight: placedBelowStage ? 84 : cardHeight,
-            maxHeight: placedBelowStage ? nil : cardHeight,
-            alignment: .leading
-        )
+        .frame(maxWidth: .infinity, minHeight: placedBelowStage ? 90 : nil,
+               maxHeight: placedBelowStage ? nil : .infinity, alignment: .leading)
         .modifier(
             SLFloatingFocusGlassModifier(
                 shape: shape,
@@ -1822,7 +1788,6 @@ struct SLGlassArchiveView: View {
     var onStageFrameChange: ((CGRect) -> Void)? = nil
     let onOpenRoute: (String) -> Void
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1866,17 +1831,13 @@ struct SLGlassArchiveView: View {
                     pageProgress: motionState.pageProgress
                 )
                 let floatingRect = SLGlassArchiveProjection.floatingLabelRect(
-                    focalIndex: committedItem.index,
-                    q: motionState.continuousQ,
                     stageWidth: stageWidth,
                     stageHeight: stageHeight,
-                    inspectProgress: motionState.inspectProgress,
-                    inspectFit: inspectFit
+                    inspectProgress: motionState.inspectProgress
                 )
 
                 ZStack {
                     if usesMetalStage {
-                        // 1a. Native Metal 24x12 curved glass stage (n=1.49 refraction, 3 staggered pages, real spill, embedded floating label)
                         SLArchiveMetalStageView(
                             items: items,
                             continuousQ: motionState.continuousQ,
@@ -1929,6 +1890,7 @@ struct SLGlassArchiveView: View {
                                 isInspecting: false,
                                 placedBelowStage: false
                             )
+                            .frame(width: floatingRect.width, height: floatingRect.height)
                             .position(x: floatingRect.midX, y: floatingRect.midY)
                             .allowsHitTesting(false)
                             .zIndex(210)
@@ -1964,7 +1926,7 @@ struct SLGlassArchiveView: View {
                     }
                 }
                 .frame(width: stageWidth, height: stageHeight)
-                .clipShape(RoundedRectangle(cornerRadius: scheme == .dark ? 0 : 20, style: .continuous))
+                .clipped()
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
                     if !rect.isEmpty {
                         onStageFrameChange?(rect)
@@ -1995,19 +1957,7 @@ struct SLGlassArchiveView: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: stageHeight)
-            .overlay(alignment: .bottom) {
-                if isInspecting && !placeLabelBelowStage {
-                    GeometryReader { geometry in
-                        inspectDockBar(item: committedItem, tint: archiveTint, stageWidth: geometry.size.width)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .frame(height: 56)
-                    .offset(y: 57)
-                    .transition(.opacity)
-                }
-            }
             .zIndex(1)
-            .padding(.horizontal, scheme == .dark ? 0 : 12)
 
             if placeLabelBelowStage {
                 Button {
@@ -2028,6 +1978,7 @@ struct SLGlassArchiveView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!focusController.isSettled)
+                .accessibilityIdentifier(isInspecting ? "archive-open" : "archive-focus-label")
                 .padding(.horizontal, 20)
             }
         }
@@ -2095,7 +2046,7 @@ struct SLGlassArchiveView: View {
                     }
             }
 
-            if !placeLabelBelowStage {
+            if !placeLabelBelowStage && !isInspecting {
                 Color.clear
                     .frame(width: floatingRect.width, height: floatingRect.height)
                     .position(x: floatingRect.midX, y: floatingRect.midY)
@@ -2103,9 +2054,7 @@ struct SLGlassArchiveView: View {
                     .accessibilityIdentifier("archive-focus-label")
                     .accessibilityLabel("\(committedItem.code) \(committedItem.title)，\(committedItem.heroNumber) \(committedItem.heroUnit)，\(committedItem.floatingCaption)")
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction {
-                        if isInspecting { commitOpenCurrentModule() } else { enterInspectMode() }
-                    }
+                    .accessibilityAction { enterInspectMode() }
             }
         }
         .frame(width: stageWidth, height: stageHeight)
@@ -2229,44 +2178,32 @@ struct SLGlassArchiveView: View {
                 }
                 .accessibilityHidden(true)
 
-            ZStack {
-                if !placeLabelBelowStage {
-                    if usesMetalStage {
-                        // Metal already renders the enlarged floating glass label + glyph in the same drawable;
-                        // provide an exact transparent hit zone over it to open the module on tap.
-                        Color.clear
-                            .frame(width: floatingRect.width, height: floatingRect.height)
-                            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .position(x: floatingRect.midX, y: floatingRect.midY)
-                            .onTapGesture {
-                                commitOpenCurrentModule()
-                            }
-                    } else {
-                        SLArchiveFloatingFocusLabel(
-                            item: item,
-                            interpolatedTint: tint,
-                            textOpacity: 1.0,
-                            isInspecting: true,
-                            placedBelowStage: false
-                        )
-                        .position(x: floatingRect.midX, y: floatingRect.midY)
-                        .onTapGesture {
-                            commitOpenCurrentModule()
+            if !placeLabelBelowStage {
+                Button(action: commitOpenCurrentModule) {
+                    ZStack {
+                        if usesMetalStage {
+                            Color.clear
+                        } else {
+                            SLArchiveFloatingFocusLabel(
+                                item: item, interpolatedTint: tint, textOpacity: 1,
+                                isInspecting: true, placedBelowStage: false
+                            )
                         }
                     }
-                } else {
-                    inspectDockBar(item: item, tint: archiveTint, stageWidth: stageWidth)
-                        .position(x: stageWidth * 0.5, y: stageHeight - 32)
+                    .frame(width: floatingRect.width, height: floatingRect.height)
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.ctaTitle)
+                .accessibilityIdentifier("archive-open")
+                .position(x: floatingRect.midX, y: floatingRect.midY)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("archive-inspect")
 
             // Top-right 44 × 44pt reachable close button
             Button {
                 exitInspectMode()
             } label: {
-                Image(systemName: "xmark")
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.white)
                     .frame(width: 36, height: 36)
@@ -2283,61 +2220,11 @@ struct SLGlassArchiveView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("关闭近看")
             .accessibilityIdentifier("archive-inspect-close")
-            .position(x: stageWidth - 34.0, y: 26.0)
+            .position(x: stageWidth - 36, y: floatingRect.minY + 23)
         }
         .frame(width: stageWidth, height: stageHeight)
-    }
-
-    private func inspectDockBar(item: SLGlassArchiveItem, tint: Color, stageWidth: CGFloat) -> some View {
-        let barShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2.5) {
-                ForEach(Array(item.inspectHighlights.prefix(2).enumerated()), id: \.offset) { idx, line in
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(idx == 0 ? tint : Color.white.opacity(0.45))
-                            .frame(width: 4.5, height: 4.5)
-                        Text(line)
-                            .font(.caption.monospacedDigit().weight(idx == 0 ? .medium : .regular))
-                            .foregroundStyle(idx == 0 ? Color.white : Color.white.opacity(0.76))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.78)
-                    }
-                }
-            }
-
-            Spacer(minLength: 6)
-
-            Button {
-                commitOpenCurrentModule()
-            } label: {
-                HStack(spacing: 5) {
-                    Text("进入")
-                        .font(.subheadline.weight(.semibold))
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption2.weight(.bold))
-                }
-                .foregroundStyle(Color.white)
-                .padding(.horizontal, 16)
-                .frame(minWidth: 78, minHeight: 44)
-                .background(tint.opacity(0.19), in: Capsule())
-                .overlay { Capsule().strokeBorder(tint.opacity(0.52), lineWidth: 0.6) }
-                .contentShape(Capsule(style: .continuous))
-            }
-            .buttonStyle(SLObsidianPressStyle())
-            .accessibilityIdentifier("archive-open")
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 6)
-        .frame(width: max(220.0, min(353.0, stageWidth - 36.0)))
-        .background {
-            barShape
-                .fill(Color(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 24.0 / 255.0).opacity(0.88))
-                .overlay {
-                    barShape.strokeBorder(tint.opacity(0.45), lineWidth: 0.9)
-                }
-        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("archive-inspect")
     }
 
     /// Continuous pinch-to-inspect per Spec 6.3:

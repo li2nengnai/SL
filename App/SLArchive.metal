@@ -477,7 +477,7 @@ fragment float4 slArchive_glassFragment(
     float3 reflection = env * (0.13 + 0.79 * fresnel) + vein + wall * side;
     float sweep = uv.y - 0.12 + 0.17 * uv.x - 0.14 * N.x;
     float band = exp(-3.7 * sweep * sweep);
-    float3 body = silver * (0.006 + 0.023 * upper + 0.038 * fresnel + band * (0.095 + 0.21 * distanceFade));
+    float3 body = silver * (0.012 + 0.032 * upper + 0.05 * fresnel + band * (0.14 + 0.25 * distanceFade));
     body = mix(body, tint * (0.028 + 0.07 * upper + 0.21 * band), focus);
     float facingLight = max(0.0, -s.sigmaAAndSign.w * edge.x);
     float fringe = exp(-abs(outerD) / (7.5 * g.viewportAndScale.z));
@@ -491,7 +491,10 @@ fragment float4 slArchive_glassFragment(
     glass += silver * (0.17 * rules * ink * distanceFade * (1.0 - focus));
     float2 dots = float2(abs(uv.x + 0.44) - 0.078, uv.y + 0.24);
     float mark = 1.0 - smoothstep(0.035, 0.035 + widthUV.x, length(dots));
-    glass = mix(glass, mix(float3(0.009), silver, focus), mark * distanceFade * 0.82);
+    float2 tab = float2(uv.x + 0.43, uv.y + 0.68);
+    float hashMarks = 1.0 - smoothstep(0.015, 0.015 + widthUV.x, abs(fract(12.0 * tab.x) - 0.5) / 12.0);
+    float registration = 1.0 - smoothstep(0.0, widthUV.y, sdRoundedBox(tab, float2(0.18, 0.045), 0.01));
+    glass = mix(glass, mix(float3(0.009), silver, focus), max(mark, registration * hashMarks) * distanceFade * 0.82);
     float3 capsule = mix(float3(0.003, 0.004, 0.006), float3(0.018, 0.025, 0.028), upper);
     float3 color = mix(glass, capsule + silver * rim * 0.14, s.shapeParams.w);
     float alpha = coverage * opacity * mix(0.48 + 0.52 * distanceFade, 1.0, s.shapeParams.w);
@@ -551,16 +554,16 @@ fragment float4 slArchive_labelFragment(
     float lum = dot(sampled, float3(0.2126, 0.7152, 0.0722));
     float2 uv = localPt / halfSize;
     float sheen = smoothstep(-0.3, 1.35, -uv.x - uv.y);
-    float3 glassBody = sampled * (0.86 / (1.0 + 6.6 * lum));
-    glassBody += float3(0.012, 0.016, 0.022) + u.style.w * sheen * float3(0.34, 0.4, 0.46);
-    glassBody += u.accentLinear.rgb * (0.022 + 0.026 * uv.x) + 0.05 * bevel;
+    float3 glassBody = sampled * (0.94 / (1.0 + 4.1 * lum));
+    glassBody += float3(0.01, 0.012, 0.016) + u.style.w * sheen * float3(0.34, 0.4, 0.46);
+    glassBody += u.accentLinear.rgb * (0.018 + 0.018 * uv.x) + 0.038 * bevel;
 
     // 1px bright top-left edge, 0.5px backlit bottom-right edge
     float pxPt = 1.0 / max(1.0, u.viewportAndFlags.z);
     float topLeftSide = saturate((-grad.x - grad.y) * 0.5 + 0.5);
     float rimWidth = mix(0.5 * pxPt, 1.15 * pxPt, topLeftSide);
     float rimMask = 1.0 - smoothstep(0.0, max(aa, rimWidth), distInside);
-    glassBody += mix(float3(0.32, 0.35, 0.42), float3(0.96, 0.98, 1.0), topLeftSide) * (rimMask * 0.55);
+    glassBody += mix(float3(0.32, 0.35, 0.42), float3(0.96, 0.98, 1.0), topLeftSide) * (rimMask * 0.39);
 
     // Composite crisp pre-rendered CoreText glyph texture at exact textOpacity (zero blur on text!)
     float2 glyphUV = (localPt + halfSize) / max(halfSize * 2.0, float2(1.0));
@@ -658,7 +661,7 @@ inline float pocketCardClip(float2 p, float2 bottomCenter, float2 size, float bo
 
 using namespace slpocket;
 
-// Pass B1: Back pocket wall (extends 0.11*W_bag above front lip) rendered into `CardsScene` behind all cards.
+// The rear sheet sits just above the stacked cover edges at rest.
 fragment float4 slPocket_backWallFragment(
     SLArchiveFullscreenOut in [[stage_in]],
     constant PocketGlobalUniforms &u [[buffer(0)]]
@@ -672,8 +675,10 @@ fragment float4 slPocket_backWallFragment(
 
     float2 screenPt = in.uv * canvasPt;
     float backH = wallH + backExtra;
-    float2 center = float2(botCenter.x, botCenter.y - backH * 0.5);
     float topR = u.pocketOriginAndR.z;
+    float x = (screenPt.x - botCenter.x) / pocketW + 0.5;
+    backH -= 0.052 * pocketW * smoothstep(0.46, 0.62, x);
+    float2 center = float2(botCenter.x, botCenter.y - backH * 0.5);
     float2 local = screenPt - center;
     float r = (local.y > 0.0) ? botR : topR;
     float d = slarchive::sdRoundedBox(local, float2(pocketW * 0.5, backH * 0.5), r);
@@ -685,9 +690,10 @@ fragment float4 slPocket_backWallFragment(
 
     float isDark = u.bagColorAndFlags.w;
     float3 backTint = mix(u.bagColorAndFlags.rgb * (isDark > 0.5 ? 0.62 : 0.88), float3(0.015, 0.014, 0.018), isDark > 0.5 ? 0.35 : 0.06);
-    // Subtle inner depth gradient near top lip
     float vGrad = smoothstep(-backH * 0.5, backH * 0.5, local.y);
     float3 col = backTint * mix(1.04, 0.88, vGrad);
+    float ridge = 1.0 - smoothstep(0.0, max(0.65, aa), abs(d));
+    col += (1.0 - vGrad) * ridge * mix(0.32, 0.12, isDark);
     return float4(col * mask, mask);
 }
 
@@ -811,9 +817,10 @@ fragment float4 slPocket_compositeFragment(
 
     // Region 2: Inside frosted front pocket wall (d >= 0)
     float d = max(0.0, lipSignedDist);
-
-    float refractWeight = smoothstep(0.0, 0.65, d) * (1.0 - smoothstep(1.1, 3.8, d));
-    float2 refractPt = lipInwardNorm * (1.65 * refractWeight);
+    float unitScale = pocketW / 276.0;
+    float depth = d / unitScale;
+    float refractWeight = smoothstep(0.0, 0.65, depth) * (1.0 - smoothstep(1.1, 3.8, depth));
+    float2 refractPt = lipInwardNorm * (1.65 * unitScale * refractWeight);
     float2 sampleUV = clamp((screenPt + refractPt) / max(canvasPt, float2(1.0)), float2(0.002), float2(0.998));
 
     // Exact Spec 7.3 three-zone continuous Gaussian blend from real CardsScene pre-filters
@@ -842,7 +849,7 @@ fragment float4 slPocket_compositeFragment(
     float rim = 1.0 - smoothstep(0.0, thickness, abs(wallSDF));
     float lip = 1.0 - smoothstep(0.0, thickness + 0.22, abs(lipSignedDist));
     float glint = 0.52 + 0.36 * smoothstep(0.26, 0.6, x);
-    float shade = smoothstep(0.25, 0.95, d) * (1.0 - smoothstep(0.95, 4.3, d));
+    float shade = smoothstep(0.25, 0.95, depth) * (1.0 - smoothstep(0.95, 4.3, depth));
     wallRGB *= 1.0 - 0.19 * shade;
     wallRGB = mix(wallRGB, float3(1.0, 0.99, 0.98), max(glint * lip, rim * mix(0.56, 0.16, isDarkBag)));
     float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * mix(0.011, 0.0025, isDarkBag);

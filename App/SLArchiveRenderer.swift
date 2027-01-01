@@ -253,7 +253,7 @@ private final class SLArchiveGlyphTextureCache {
         sizePt: CGSize,
         scale: CGFloat
     ) -> MTLTexture? {
-        let key = "\(item.index)|\(item.title)|\(item.code)|\(item.heroNumber)|\(item.heroUnit)|\(isInspecting)|\(Int(sizePt.width))x\(Int(sizePt.height))@\(Int(scale))"
+        let key = "\(item.index)|\(item.title)|\(item.heroNumber)|\(isInspecting)|\(sizePt.width)@\(scale)"
         if key == lastLabelKey, let cachedLabelTexture {
             return cachedLabelTexture
         }
@@ -268,54 +268,33 @@ private final class SLArchiveGlyphTextureCache {
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: sizePt, format: format)
         let uiImage = renderer.image { ctx in
-            let padX: CGFloat = isInspecting ? 14 : 11
-            let padY: CGFloat = isInspecting ? 11 : 9
-            let dotSize: CGFloat = isInspecting ? 7.0 : 6.0
-
-            // Module dot
-            ctx.cgContext.setFillColor(accentUI.cgColor)
-            ctx.cgContext.fillEllipse(in: CGRect(x: padX, y: padY + (isInspecting ? 6 : 5), width: dotSize, height: dotSize))
-
-            // Module title (Spec 5.5: 14pt browse / 16pt inspect)
-            let titleWidth = sizePt.width - padX * 2 - dotSize - 30
-            let titleSize = min(isInspecting ? 16.0 : 14.0, titleWidth / CGFloat(max(1, item.title.count)))
-            let titleAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: titleSize, weight: .semibold),
-                .foregroundColor: inkUI
-            ]
-            let titleRect = CGRect(x: padX + dotSize + 5, y: padY, width: titleWidth + 1, height: 22)
-            (item.title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
-
-            // Module code (top-right)
-            let codeFont = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .bold)
-            let codeAttrs: [NSAttributedString.Key: Any] = [
-                .font: codeFont,
-                .foregroundColor: secondaryUI
-            ]
-            let codeSize = (item.code as NSString).size(withAttributes: codeAttrs)
-            (item.code as NSString).draw(
-                at: CGPoint(x: sizePt.width - padX - codeSize.width, y: padY + 2),
-                withAttributes: codeAttrs
-            )
-
-            // Hero number (Spec 5.5: monospaced 29pt browse / 35pt inspect) + short unit (12pt)
-            let unitFont = UIFont.systemFont(ofSize: isInspecting ? 13 : 12, weight: .medium)
-            let unitStr = NSAttributedString(string: item.heroUnit.isEmpty ? "" : " \(item.heroUnit)",
-                                             attributes: [.font: unitFont, .foregroundColor: secondaryUI])
-            let base = UIFont.monospacedDigitSystemFont(ofSize: isInspecting ? 36 : 30, weight: .medium)
-            let width = (item.heroNumber as NSString).size(withAttributes: [.font: base]).width
-            let available = sizePt.width - 2 * padX - unitStr.size().width
-            let numFont = base.withSize(base.pointSize * min(1, available / max(1, width)))
-            let numStr = NSAttributedString(string: item.heroNumber, attributes: [.font: numFont, .foregroundColor: inkUI])
-            let numSize = numStr.size()
-            let baselineY = sizePt.height - padY - numSize.height + 2
-            numStr.draw(at: CGPoint(x: padX, y: baselineY))
-            if !item.heroUnit.isEmpty {
-                let unitSize = unitStr.size()
-                let unitX = min(sizePt.width - padX - unitSize.width, padX + numSize.width)
-                let unitY = baselineY + (numFont.ascender - unitFont.ascender)
-                unitStr.draw(at: CGPoint(x: max(padX + numSize.width, unitX), y: unitY))
+            let w = sizePt.width
+            let h = sizePt.height
+            let inset = w * 0.09
+            let title = item.title as NSString
+            let titleFont = UIFont.systemFont(ofSize: w * 0.085, weight: .medium)
+            title.draw(at: CGPoint(x: inset, y: inset * 0.82), withAttributes: [
+                .font: titleFont, .foregroundColor: inkUI
+            ])
+            let icon = isInspecting ? "arrow.up.right" : "arrow.up.left.and.arrow.down.right"
+            let config = UIImage.SymbolConfiguration(pointSize: w * 0.061, weight: .medium)
+            if let symbol = UIImage(systemName: icon, withConfiguration: config) {
+                symbol.withTintColor(secondaryUI, renderingMode: .alwaysOriginal)
+                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: inset))
             }
+
+            let number = item.heroNumber as NSString
+            let font = UIFont.monospacedDigitSystemFont(ofSize: w * 0.196, weight: .light)
+            let span = number.size(withAttributes: [.font: font]).width
+            let fitted = font.withSize(font.pointSize * min(1, w * 0.62 / max(1, span)))
+            number.draw(at: CGPoint(x: inset, y: h - inset * 0.72 - fitted.lineHeight),
+                        withAttributes: [.font: fitted, .foregroundColor: inkUI])
+            let diameter = w * 0.105
+            let dot = CGRect(x: w - inset - diameter, y: h - inset - diameter, width: diameter, height: diameter)
+            ctx.cgContext.setFillColor(accentUI.withAlphaComponent(0.64).cgColor)
+            ctx.cgContext.fillEllipse(in: dot)
+            ctx.cgContext.setFillColor(UIColor.black.withAlphaComponent(0.82).cgColor)
+            ctx.cgContext.fillEllipse(in: dot.insetBy(dx: diameter * 0.33, dy: diameter * 0.33))
         }
 
         let texture = Self.uploadBGRAImage(uiImage, device: device)
@@ -721,12 +700,9 @@ private final class SLArchiveCoreDrawer {
         let labelCardOpacity = Float(morph?.labelOpacity ?? 1) * Float(frame.textOpacity)
         if frame.showFloatingLabel && labelCardOpacity > 0.01 {
             let labelRectInStage = SLGlassArchiveProjection.floatingLabelRect(
-                focalIndex: clampedFocusIdx,
-                q: frame.continuousQ,
                 stageWidth: stageW,
                 stageHeight: stageH,
-                inspectProgress: frame.inspectProgress,
-                inspectFit: inspectFit
+                inspectProgress: frame.inspectProgress
             )
             let labelRectFull = labelRectInStage.offsetBy(dx: stageOrigin.x, dy: stageOrigin.y)
 
@@ -741,11 +717,11 @@ private final class SLArchiveCoreDrawer {
                 device: device,
                 item: committedItem,
                 isInspecting: frame.isInspecting,
-                sizePt: frame.isInspecting ? CGSize(width: 166, height: 108) : CGSize(width: 134, height: 86),
+                sizePt: CGSize(width: 256, height: 256 * 0.64),
                 scale: scale
             ) ?? fallbackTex
 
-            let cornerR = 15 + 3 * Float(frame.inspectProgress)
+            let cornerR = 0.11 * Float(labelRectInStage.width)
             var labelU = SLArchiveLabelUniformsGPU(
                 rectPt: SIMD4<Float>(Float(labelRectFull.midX), Float(labelRectFull.midY), Float(labelRectFull.width * 0.5), Float(labelRectFull.height * 0.5)),
                 style: SIMD4<Float>(cornerR, labelCardOpacity, 1, 0.07),
@@ -1598,7 +1574,7 @@ private final class SLPocketCoreDrawer {
             return
         }
 
-        let pocketW = max(120.0, frame.pocketWidthPt)
+        let pocketW = frame.pocketWidthPt
         let wallH = pocketW * SLNotePocketGeometry.wallHeightRatio
         let lipR = pocketW * SLNotePocketGeometry.lipCornerRatio
         let botR = pocketW * SLNotePocketGeometry.bottomCornerRatio
@@ -1647,19 +1623,20 @@ private final class SLPocketCoreDrawer {
 
         // Pass 2: Pyramid downscale & separable Gaussian pre-filters for effective sigma = 2.4pt (1/2), 8pt (1/4), 19pt (1/8) (Spec 7.3)
         let canvasW = max(1.0, Float(frame.canvasSizePt.width))
+        let blurUnit = Float(pocketW / SLNotePocketGeometry.referencePocketWidth)
         let maxRadius: Float = frame.lowPower ? 12.0 : 24.0
 
         // G2.4 at 1/2 res directly from full CardsScene
         encodeDownscaleCopy(commandBuffer: commandBuffer, src: cardsFull, dst: g24A, copyPipe: copyPipe)
-        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g24A, scratch: g24B, blurPipe: blurPipe, sigmaPt: 2.4, pxPerPt: Float(g24A.width) / canvasW, maxRadius: maxRadius)
+        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g24A, scratch: g24B, blurPipe: blurPipe, sigmaPt: 2.4 * blurUnit, pxPerPt: Float(g24A.width) / canvasW, maxRadius: maxRadius)
 
         // G8 at 1/4 res (cascaded from G2.4 with sqrt(8^2 - 2.4^2) = 7.63pt -> exact 8.0pt effective sigma, zero aliasing)
         encodeDownscaleCopy(commandBuffer: commandBuffer, src: g24A, dst: g8A, copyPipe: copyPipe)
-        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g8A, scratch: g8B, blurPipe: blurPipe, sigmaPt: 7.63, pxPerPt: Float(g8A.width) / canvasW, maxRadius: maxRadius)
+        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g8A, scratch: g8B, blurPipe: blurPipe, sigmaPt: 7.63 * blurUnit, pxPerPt: Float(g8A.width) / canvasW, maxRadius: maxRadius)
 
         // G19 at 1/8 res (cascaded from G8 with sqrt(19^2 - 8^2) = 17.23pt -> exact 19.0pt effective sigma)
         encodeDownscaleCopy(commandBuffer: commandBuffer, src: g8A, dst: g19A, copyPipe: copyPipe)
-        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g19A, scratch: g19B, blurPipe: blurPipe, sigmaPt: 17.23, pxPerPt: Float(g19A.width) / canvasW, maxRadius: maxRadius)
+        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g19A, scratch: g19B, blurPipe: blurPipe, sigmaPt: 17.23 * blurUnit, pxPerPt: Float(g19A.width) / canvasW, maxRadius: maxRadius)
 
         // Pass 3: Final three-zone translucent composite + lip refraction & highlight -> outputTexture (sRGB)
         let compPass = MTLRenderPassDescriptor()

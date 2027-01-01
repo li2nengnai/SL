@@ -454,8 +454,16 @@ final class SLUITests: XCTestCase {
         let pocket1 = app.descendants(matching: .any)["note-pocket-1"].firstMatch
         XCTAssertTrue(pocket1.waitForExistence(timeout: 6))
 
-        // Expand pocket 1 -> tap topmost exposed card -> open CTA appears -> enter real article detail -> return cleanly
-        pocket1.tap()
+        let layout = app.buttons["knowledge-layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 5))
+        layout.tap()
+        XCTAssertFalse(shelf.waitForExistence(timeout: 1))
+        layout.tap()
+        XCTAssertTrue(shelf.waitForExistence(timeout: 5))
+
+        let expand = app.buttons["pocket-toggle-1"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        expand.tap()
         let noteButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pocket-note-'"))
         XCTAssertTrue(noteButtons.firstMatch.waitForExistence(timeout: 6))
         let topIdx = max(0, noteButtons.count - 1)
@@ -467,6 +475,8 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["article-detail-view"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(shelf.waitForExistence(timeout: 6))
+        XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertFalse(openCard.exists)
 
         // Search hides pocket shelf cleanly and resets expansion; clearing search restores pocket shelf
         let searchField = app.searchFields.firstMatch

@@ -257,8 +257,9 @@ extension Learning {
         ])
         precondition(hallSnap.items[3].title == "刷题")
 
-        // R4: Exact Spec 5.2 camera & slice pose checks at W=393, H=252, q=3.0 (replaces legacy 50°/88pt/36° assertions)
-        let expectedCenterX393: [CGFloat] = [59.1, 94.7, 133.5, 183.0, 232.5, 271.3, 306.9, 342.0]
+        precondition(SLStudyHall.overflowRoutes.count == 7)
+        precondition(SLStudyHallSnapshot.subjectFilterOptions.map(\.id) == [0, 1, 2, 3, 4])
+        let expectedCenterX393: [CGFloat] = [39.1, 80.9, 126.7, 186, 245.3, 291.1, 332.9, 374]
         var lastX: CGFloat = -1000
         for idx in 0..<8 {
             let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
@@ -277,15 +278,26 @@ extension Learning {
         let poseFocal = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
         let poseRight2 = SLGlassArchiveProjection.pose(index: 5, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
         precondition(abs(poseFocal.yawDegrees - (-57.22)) < 0.35)
-        precondition(abs(poseFocal.pitchDegrees - (-6.0)) < 1e-6)
+        precondition(abs(poseFocal.pitchDegrees - (-9.0)) < 1e-6)
         precondition(abs(poseFocal.focalLength - 620.0) < 1e-6)
         precondition(poseFocal.zIndex == 100.0 && abs(poseFocal.focusWeight - 1.0) < 1e-6)
         precondition(poseRight2.yawDegrees < -90.0) // Right 2nd slice crosses edge-on slit and flips side
 
-        // R4 close-up inspect: +16° yaw relief, -4° pitch, zoom capped <= 1.34x, 3-layer pages 29/19/10pt & <= 2pt overshoot
+        for step in 0...28 {
+            let poses = (0..<8).map {
+                SLGlassArchiveProjection.pose(index: $0, q: Double(step) / 4, stageWidth: 393, stageHeight: 350)
+            }
+            precondition(poses.filter { $0.focusWeight > 0 }.count == 1)
+            precondition(poses.allSatisfy { $0.centerX >= 0 && $0.centerX <= 393 })
+        }
+        let browseLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 0)
+        let inspectLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 1)
+        precondition(abs(browseLabel.width / 393 - 0.46) < 1e-6)
+        precondition(abs(inspectLabel.width / 393 - 0.63) < 1e-6 && inspectLabel.minX == browseLabel.minX)
+
         let poseInspect = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0, inspectProgress: 1.0)
         precondition(abs(poseInspect.yawDegrees - (poseFocal.yawDegrees + 16.0)) < 1e-6)
-        precondition(abs(poseInspect.pitchDegrees - (-4.0)) < 1e-6)
+        precondition(abs(poseInspect.pitchDegrees - (-5.0)) < 1e-6)
         let inspectFit = SLGlassArchiveProjection.inspectFit(
             focalIndex: 3,
             q: 3.0,
@@ -508,6 +520,7 @@ extension Learning {
         precondition(abs(poseSingle.fanOffsetXPt) < 1e-6 && abs(poseSingle.fanAngleDeg) < 1e-6 && abs(poseSingle.fanLiftPt - 78.0) < 1e-6)
         let fivePoses = (0..<5).map { SLNotePocketGeometry.cardPoseTarget(index: $0, count: 5, scale: 1.0) }
         for i in 1..<5 {
+            precondition(fivePoses[i].restExposePt < fivePoses[i - 1].restExposePt)
             precondition(fivePoses[i].fanOffsetXPt > fivePoses[i - 1].fanOffsetXPt + 15.0)
             precondition(fivePoses[i].fanAngleDeg > fivePoses[i - 1].fanAngleDeg + 5.0)
         }

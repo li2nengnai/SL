@@ -60,8 +60,8 @@ enum SLNotePocketTone: String, Equatable, CaseIterable {
 
 enum SLNotePocketGeometry {
     static let referenceCanvasWidth: CGFloat = 357.0
-    static let referenceExpandedHeight: CGFloat = 300
-    static let referenceCollapsedHeight: CGFloat = 184
+    static let referenceExpandedHeight: CGFloat = 344
+    static let referenceCollapsedHeight: CGFloat = 230
     static let referencePocketWidth: CGFloat = 276.0
 
     static let earRaiseRatio: CGFloat = 0.065
@@ -70,7 +70,7 @@ enum SLNotePocketGeometry {
     static let lipCornerRatio: CGFloat = 0.065
     static let wallHeightRatio: CGFloat = 0.51
     static let bottomCornerRatio: CGFloat = 0.075
-    static let backWallExtraRatio: CGFloat = 0.11
+    static let backWallExtraRatio: CGFloat = 0.245
 
     static let cardWidthAt276: CGFloat = 194.0
     static let cardHeightAt276: CGFloat = 139.0
@@ -145,10 +145,10 @@ enum SLNotePocketGeometry {
         let t: Double = (n == 1) ? 0.0 : (2.0 * Double(i) / Double(n - 1) - 1.0)
         let frac: Double = (n == 1) ? 0.5 : (Double(i) / Double(n - 1))
 
-        // Rest: exposed 18–27pt, horizontal <= ±5pt, angle <= ±2°
-        let restExpose = CGFloat(23.0 + 11.0 * frac) * scale
-        let restX = CGFloat(5.0 * t) * scale
-        let restAngle = 2.0 * t
+        // The rear cover peeks out above the next one, even before the spring starts.
+        let restExpose = CGFloat(66 - 30 * frac) * scale
+        let restX = CGFloat(5 * t) * scale
+        let restAngle = 1.5 * t
 
         // Fan-out (Spec 7.4): θ = 13°·t, x = 46·sin(θ)/sin(13°), lift = 78 - 19·t²
         let thetaDeg = 13.0 * t
@@ -339,14 +339,14 @@ enum SLNoteCoverRenderer {
             default:
                 drawCustomCover(in: cg, rect: art, phase: phase)
             }
-            cg.restoreGState()
 
             drawCoverTypography(
                 in: cg,
-                rect: rect,
+                rect: art,
                 title: title,
                 indexBadge: indexBadge
             )
+            cg.restoreGState()
         }
     }
 
@@ -912,7 +912,8 @@ final class SLNotePocketController: ObservableObject {
 
             // Base foot elevation so card top peeks `restExposePt` above front lip at rest, rising smoothly by `fanLiftPt`
             let restFootAboveBottom = max(3 * scale, wallH - lipMidY + pose.restExposePt - cardH)
-            let fanFootAboveBottom = restFootAboveBottom + pose.fanLiftPt * expT
+            let fanFoot = wallH - lipMidY + 38 * scale + pose.fanLiftPt - cardH
+            let fanFootAboveBottom = restFootAboveBottom + (fanFoot - restFootAboveBottom) * expT
             let tapLiftAdd = SLNotePocketGeometry.tapLiftPt * scale * liftT
 
             let centering = max(liftT, SLStudyLaunchGeometry.smoothstep(edge0: 0, edge1: SLNotePocketGeometry.pullLinearThresholdPt, x: pullPt))
@@ -998,32 +999,63 @@ struct SLNotePocketShelfView: View {
 
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        VStack(spacing: 14) {
-            ForEach(groups) { group in
-                SLNotePocketUnitView(
-                    group: group,
-                    isExpanded: expandedSubjectID == group.subjectID,
-                    lowPower: lowPower,
-                    onToggleExpand: {
-                        expandedSubjectID = expandedSubjectID == group.subjectID ? nil : group.subjectID
-                    },
-                    onOpenArticle: onOpenArticle
-                )
-                .zIndex(expandedSubjectID == group.subjectID ? 1 : 0)
+        let single = groups.count == 1
+        let rows = CGFloat(groups.count + 1) * 0.5
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 12) {
+                    ForEach(groups) { group in
+                        pocket(group, width: SLNotePocketGeometry.referenceCanvasWidth)
+                    }
+                }
+                .padding(.horizontal, 16)
+            } else {
+                GeometryReader { geo in
+                    let width = geo.size.width / (single ? 1 : 2)
+                    let pitch = width * 0.97
+                    ZStack(alignment: .topLeading) {
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                            let column = CGFloat(index % 2)
+                            pocket(group, width: width)
+                                .frame(width: width, height: pitch, alignment: .bottom)
+                                .position(x: (column + 0.5) * width, y: CGFloat(index + 1) * pitch / 2)
+                                .zIndex(expandedSubjectID == group.subjectID ? 1 : 0)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                }
+                .aspectRatio((single ? 1 : 2) / (rows * 0.97), contentMode: .fit)
+                .frame(maxWidth: single ? 357 : 714)
+                .frame(maxWidth: .infinity)
             }
         }
-        .padding(.vertical, 6)
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-pocket-shelf")
     }
+
+    private func pocket(_ group: SLNotePocketGroup, width: CGFloat) -> some View {
+        SLNotePocketUnitView(
+            group: group,
+            canvasWidth: width,
+            isExpanded: expandedSubjectID == group.subjectID,
+            lowPower: lowPower,
+            onToggleExpand: {
+                expandedSubjectID = expandedSubjectID == group.subjectID ? nil : group.subjectID
+            },
+            onOpenArticle: onOpenArticle
+        )
+    }
 }
 
 private struct SLNotePocketUnitView: View {
     let group: SLNotePocketGroup
+    let canvasWidth: CGFloat
     let isExpanded: Bool
     let lowPower: Bool
     let onToggleExpand: () -> Void
@@ -1037,7 +1069,6 @@ private struct SLNotePocketUnitView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var controller = SLNotePocketController()
-    @State private var measuredWidth: CGFloat = SLNotePocketGeometry.referenceCanvasWidth
     @State private var liveMetalMounted = false
 
     private var usesMetalPocket: Bool {
@@ -1090,15 +1121,12 @@ private struct SLNotePocketUnitView: View {
     }
 
     private var interactivePocketBody: some View {
-        let canvasW = max(240.0, measuredWidth)
+        let canvasW = canvasWidth
         let scale = min(1.0, canvasW / SLNotePocketGeometry.referenceCanvasWidth)
         let pocketW = SLNotePocketGeometry.referencePocketWidth * scale
         let wallH = pocketW * SLNotePocketGeometry.wallHeightRatio
-        // Keep one drawable size and a fixed bottom origin for the whole spring, including reversal.
         let collapsedH = SLNotePocketGeometry.referenceCollapsedHeight * scale
         let expandedH = SLNotePocketGeometry.referenceExpandedHeight * scale
-        let expansion = min(1, controller.cardStates.values.map(\.expand).max() ?? 0)
-        let layoutH = collapsedH + (expandedH - collapsedH) * CGFloat(expansion)
         let targetH = (liveMetalMounted || isExpanded) ? expandedH + 90 : collapsedH
         let bottomPad: CGFloat = 10.0 * scale
         let pocketBottomCenter = CGPoint(x: canvasW * 0.5, y: targetH - bottomPad)
@@ -1178,41 +1206,9 @@ private struct SLNotePocketUnitView: View {
                 )
             }
 
-            // Pocket label & full note count rendered crisp above frosted wall (never enters blur input, Spec 7.2)
-            if liftedArticle == nil {
-                pocketFrontLabelOverlay(pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad)
-                    .allowsHitTesting(false)
-            }
-
-            // Explicit "打开" action pill when a single card is tapped & lifted (Spec 7.4)
-            if isExpanded, let liftedArticle {
-                Button {
-                    SLStudyHaptics.triggerShortPress()
-                    onOpenArticle(liftedArticle)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(liftedArticle.title)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Text("打开")
-                            .font(.caption.weight(.bold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.white.opacity(0.22), in: Capsule(style: .continuous))
-                    }
-                    .foregroundStyle(group.tone.primaryInk)
-                    .padding(.horizontal, 14)
-                    .frame(width: pocketW - 32, height: 44)
-                    .background(.white.opacity(0.16), in: Capsule())
-                    .overlay { Capsule().strokeBorder(group.tone.secondaryInk.opacity(0.28), lineWidth: 0.6) }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, bottomPad + 12)
-                .accessibilityIdentifier("pocket-open-card")
-                .accessibilityLabel("打开\(liftedArticle.title)")
-                .transition(.opacity)
-            }
+            pocketFrontLabelOverlay(
+                pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad, lifted: liftedArticle
+            )
 
             // Accessible card mirrors aligned to each card's exposed upper center above the lip (VoiceOver & UI tests)
             if isExpanded {
@@ -1242,11 +1238,8 @@ private struct SLNotePocketUnitView: View {
         .frame(maxWidth: .infinity)
         .frame(height: targetH)
         .shadow(color: .black.opacity(0.18), radius: 7 * scale, y: 5 * scale)
-        .frame(height: layoutH, alignment: .bottom)
+        .frame(height: expandedH, alignment: .bottom)
         .contentShape(Rectangle())
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-            if w > 120 { measuredWidth = w }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-pocket-\(group.subjectID)")
         .accessibilityLabel("\(group.title)，共\(group.countLabel)，\(isExpanded ? "已展开" : "已收起")")
@@ -1283,35 +1276,47 @@ private struct SLNotePocketUnitView: View {
         }
     }
 
-    private func pocketFrontLabelOverlay(pocketWidth: CGFloat, wallHeight: CGFloat, bottomPad: CGFloat) -> some View {
-        let control = Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(group.tone.color)
-            .frame(width: 38, height: 38)
-            .background(group.tone.primaryInk, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .shadow(color: .black.opacity(0.18), radius: 3, y: 2)
-        return HStack(alignment: .bottom, spacing: 8) {
-            if group.tone.isDark {
-                control
-                Spacer(minLength: 6)
-            }
-            VStack(alignment: group.tone.isDark ? .trailing : .leading, spacing: 2.5) {
+    private func pocketFrontLabelOverlay(
+        pocketWidth: CGFloat, wallHeight: CGFloat, bottomPad: CGFloat, lifted: Article?
+    ) -> some View {
+        let inset = pocketWidth * 0.071
+        let buttonSize = max(26, pocketWidth * 0.16)
+        let icon = lifted == nil ? (isExpanded ? "minus" : "plus") : "arrow.up.right"
+        return HStack(alignment: .bottom, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(group.title)
-                    .font(.headline.weight(.semibold))
+                    .font(.system(size: max(14, pocketWidth * 0.078), weight: .semibold))
                     .foregroundStyle(group.tone.primaryInk)
-                    .lineLimit(1)
-                Text(group.countLabel)
-                    .font(.caption.monospacedDigit().weight(.medium))
+                Text((group.subjectID > 0 ? String(format: "%02d  /  ", group.subjectID) : "") + group.countLabel)
+                    .font(.system(size: max(9, pocketWidth * 0.043), weight: .regular, design: .monospaced))
                     .foregroundStyle(group.tone.secondaryInk)
-                    .lineLimit(1)
             }
-            if !group.tone.isDark {
-                Spacer(minLength: 6)
-                control
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .allowsHitTesting(false)
+
+            Spacer(minLength: 0)
+            Button {
+                SLStudyHaptics.triggerShortPress()
+                if let lifted { onOpenArticle(lifted) } else { onToggleExpand() }
+            } label: {
+                Image(systemName: icon)
+                    .font(.system(size: buttonSize * 0.44, weight: .medium))
+                    .foregroundStyle(group.tone.color)
+                    .frame(width: buttonSize, height: buttonSize)
+                    .background(group.tone.primaryInk, in: RoundedRectangle(cornerRadius: buttonSize * 0.29))
+                    .shadow(color: .black.opacity(0.15), radius: 3, y: 2)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .padding(.trailing, min(0, (buttonSize - 44) / 2))
+            .padding(.bottom, min(0, (buttonSize - 44) / 2))
+            .accessibilityIdentifier(lifted == nil ? "pocket-toggle-\(group.id)" : "pocket-open-card")
+            .accessibilityLabel(lifted.map { "打开" + $0.title } ?? (isExpanded ? "收起" : "展开") + group.title)
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 14)
+        .padding(.horizontal, inset)
+        .padding(.bottom, inset)
         .frame(width: pocketWidth, height: wallHeight, alignment: .bottom)
         .padding(.bottom, bottomPad)
     }

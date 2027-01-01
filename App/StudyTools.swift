@@ -14,6 +14,8 @@ struct Knowledge: View {
     @State private var editor: Article?
     @State private var expandedPocketSubjectID: Int? = nil
     @State private var selectedArticleID: Int? = nil
+    @State private var showsList = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(initialTab: Int = 0, initialSubject: Int = 0) {
         self.initialTab = initialTab
@@ -50,7 +52,7 @@ struct Knowledge: View {
     }
 
     private var pocketGroups: [SLNotePocketGroup] {
-        guard tab != 2 && trimmedSearch.isEmpty else { return [] }
+        guard tab != 2, trimmedSearch.isEmpty, !showsList else { return [] }
         let items = pocketEntries
         guard !items.isEmpty else { return [] }
 
@@ -82,54 +84,49 @@ struct Knowledge: View {
     }
 
     var body: some View {
+        let groups = pocketGroups
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    if tab != 2 {
-                        SubjectMenu(value: $subject, all: true, own: true)
-                    }
-                    Spacer(minLength: 0)
-                    SLStudySegmented(
-                        options: [(0, "笔记"), (1, "章节"), (2, "图谱")],
-                        selection: $tab
-                    )
-                    if tab == 0 {
-                        Button {
-                            let id = (model.progress.notes.map(\.id).min() ?? 0) - 1
-                            editor = Article(id: id, subject_id: subject == 0 ? -1 : subject, title: "", raw_text_md: "")
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                                .frame(width: 38, height: 38)
-                                .background(scheme == .dark ? Color.white.opacity(0.08) : SLMistPalette.ceramicGrey, in: Circle())
-                        }
-                        .buttonStyle(SLObsidianPressStyle())
-                        .accessibilityLabel("新建笔记")
-                    }
-                }
+            VStack(spacing: 6) {
+                knowledgeToolbar
 
-                let groups = pocketGroups
                 if !groups.isEmpty {
                     SLNotePocketShelfView(
                         groups: groups,
                         expandedSubjectID: $expandedPocketSubjectID,
-                        onOpenArticle: { selectedArticleID = $0.id }
+                        onOpenArticle: { article in
+                            expandedPocketSubjectID = nil
+                            selectedArticleID = article.id
+                        }
                     )
                     .id(tab)
-                }
-
-                switch tab {
-                case 0:
-                    notesList
-                case 1:
-                    chaptersList
-                default:
-                    SLKnowledgeMap(subject: $subject)
+                    .padding(.vertical, 18)
+                } else {
+                    Group {
+                        switch tab {
+                        case 0: notesList
+                        case 1: chaptersList
+                        default: SLKnowledgeMap(subject: $subject)
+                        }
+                    }
+                    .padding(.horizontal, 18)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 8)
+        }
+        .background {
+            if !groups.isEmpty {
+                Canvas { context, size in
+                    var dots = Path()
+                    for x in stride(from: CGFloat(6), to: size.width, by: 12) {
+                        for y in stride(from: CGFloat(6), to: size.height, by: 12) {
+                            dots.addEllipse(in: CGRect(x: x, y: y, width: 1, height: 1))
+                        }
+                    }
+                    context.fill(dots, with: .color(.primary.opacity(0.085)))
+                }
+                .background(scheme == .dark ? Color(white: 0.065) : Color(red: 0.966, green: 0.957, blue: 0.95))
+                .ignoresSafeArea()
+            }
         }
         .searchable(text: $search, prompt: "搜索知识点")
         .navigationDestination(item: $selectedArticleID) { articleID in
@@ -139,8 +136,83 @@ struct Knowledge: View {
         }
         .onChange(of: subject) { _, _ in expandedPocketSubjectID = nil }
         .onChange(of: search) { _, _ in expandedPocketSubjectID = nil }
-        .onChange(of: tab) { _, _ in expandedPocketSubjectID = nil }
+        .onChange(of: tab) { _, next in
+            expandedPocketSubjectID = nil
+            if next != 0 && subject < 0 { subject = 0 }
+        }
         .sheet(item: $editor) { ArticleEditor(note: $0) }
+    }
+
+    private var knowledgeToolbar: some View {
+        let tabs = ["笔记", "章节", "图谱"]
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading))
+            : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            HStack(spacing: 0) {
+                ForEach(tabs.indices, id: \.self) { index in
+                    Button {
+                        tab = index
+                    } label: {
+                        Text(tabs[index])
+                            .font(.subheadline.weight(tab == index ? .semibold : .regular))
+                            .foregroundStyle(Color.primary.opacity(tab == index ? 1 : 0.52))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .overlay(alignment: .bottom) {
+                                if tab == index { Capsule().frame(width: 15, height: 2) }
+                            }
+                    }
+                    .accessibilityAddTraits(tab == index ? .isSelected : [])
+                }
+            }
+            if tab != 2 {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 4)
+                    Menu {
+                        Picker("科目", selection: $subject) {
+                            Text("全部科目").tag(0)
+                            if tab == 0 { Text("自建").tag(-1) }
+                            ForEach(model.seed.subjects) { entry in
+                                Text(entry.name).tag(entry.id)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(subject == 0 ? "全部" : SLStudyHallSnapshot.shortSubjectName(for: subject))
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
+                        .font(.caption.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityIdentifier("subject")
+                    if trimmedSearch.isEmpty {
+                        Button {
+                            expandedPocketSubjectID = nil
+                            showsList.toggle()
+                        } label: {
+                            Image(systemName: showsList ? "square.grid.2x2" : "list.bullet")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(showsList ? "显示档案袋" : "显示完整列表")
+                        .accessibilityIdentifier("knowledge-layout")
+                    }
+                    if tab == 0 {
+                        Button {
+                            let id = (model.progress.notes.map(\.id).min() ?? 0) - 1
+                            editor = Article(id: id, subject_id: subject == 0 ? -1 : subject,
+                                             title: "", raw_text_md: "")
+                        } label: {
+                            Image(systemName: "plus").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("新建笔记")
+                    }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
     }
 
     private func articleDetailView(for entry: Article) -> some View {

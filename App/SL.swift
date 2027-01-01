@@ -241,8 +241,7 @@ struct Home: View {
             return hallStageGlobalFrame.offsetBy(dx: -rootGlobalFrame.minX, dy: -rootGlobalFrame.minY)
         }
         let sz = rootViewportSize
-        let padX: CGFloat = scheme == .dark ? 0 : 12
-        return CGRect(x: padX, y: 174, width: max(240, sz.width - padX * 2), height: 286)
+        return CGRect(x: 0, y: 174, width: sz.width, height: min(sz.width * 0.91, sz.height * 0.42))
     }
     private var activeMorphItems: [SLGlassArchiveItem] {
         if let cached = morphSnapshotCache, cached.subjectFilter == learnHallSubjectFilter {
@@ -712,7 +711,7 @@ struct Home: View {
                     .padding(.horizontal, 21)
                     .padding(.vertical, 10)
                     .background {
-                        let edgeTone = scheme == .dark ? SLArchiveOpticalPalette.voidBottom : SLStudyPalette.lightSkyBottom
+                        let edgeTone = SLArchiveOpticalPalette.voidBottom
                         LinearGradient(
                             stops: [
                                 .init(color: edgeTone.opacity(0.0), location: 0.0),
@@ -729,65 +728,59 @@ struct Home: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             if !morphOverlayMode {
-                if scheme == .dark {
-                    LinearGradient(
-                        stops: [
-                            .init(color: SLArchiveOpticalPalette.voidTop, location: 0.0),
-                            .init(color: SLArchiveOpticalPalette.voidMid, location: 0.45),
-                            .init(color: SLArchiveOpticalPalette.voidBottom, location: 1.0),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
-                } else {
-                    Color.clear.slStudyBackdrop(.studioPaper)
-                }
+                LinearGradient(
+                    stops: [
+                        .init(color: SLArchiveOpticalPalette.voidTop, location: 0.0),
+                        .init(color: SLArchiveOpticalPalette.voidMid, location: 0.45),
+                        .init(color: SLArchiveOpticalPalette.voidBottom, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
             }
         }
-        .environment(\.colorScheme, scheme)
+        .environment(\.colorScheme, .dark)
     }
 
     private var transientHallTopBar: some View {
-        let ink = SLStudyPalette.ink(for: scheme)
-        return ZStack {
-            Text("专升本")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(ink)
-                .lineLimit(1)
-
-            HStack(spacing: 0) {
-                Button(action: closeTransientStudyHall) {
-                    Label("返回空间", systemImage: "chevron.down")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(ink)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("close-study")
-
-                Spacer(minLength: 0)
-
-                Menu {
-                    ForEach(SLStudyHall.overflowRoutes) { entry in
-                        Button {
-                            navigateFromStudyHall(entry.route)
-                        } label: {
-                            Label(entry.name, systemImage: entry.icon)
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(ink)
-                        .frame(width: 44, height: 44, alignment: .trailing)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("更多学习工具")
-                .accessibilityIdentifier("study-more")
+        HStack(spacing: 12) {
+            Button(action: closeTransientStudyHall) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .background(.white.opacity(0.09), in: Circle())
+                    .frame(width: 44, height: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回空间")
+            .accessibilityIdentifier("close-study")
+
+            Text("专升本")
+                .font(.footnote.weight(.medium))
+                .tracking(1.5)
+                .foregroundStyle(.white.opacity(0.72))
+            Spacer(minLength: 0)
+
+            Menu {
+                ForEach(SLStudyHall.overflowRoutes) { entry in
+                    Button {
+                        navigateFromStudyHall(entry.route)
+                    } label: {
+                        Label(entry.name, systemImage: entry.icon)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .medium))
+                    .frame(width: 44, height: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多学习工具")
+            .accessibilityIdentifier("study-more")
         }
+        .foregroundStyle(.white)
     }
 
     private var permanentLearnBottomBar: some View {
@@ -831,7 +824,7 @@ struct Home: View {
             Button { page = .library } label: {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                    .foregroundStyle(.white)
                     .frame(width: 54, height: 54)
                     .slGlass(in: Circle(), style: .home)
             }
@@ -1515,27 +1508,19 @@ private struct SLLearnSpaceTopBar: View {
     let onRecentTap: () -> Void
     let onEditDesktopTap: () -> Void
 
-    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 19
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 16
 
     private var ink: Color { SLStudyPalette.ink(for: scheme) }
 
     var body: some View {
         HStack(spacing: 8) {
             Button(action: onSpaceTap) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("SkyLine")
-                        .font(.custom("Palatino-Italic", fixedSize: 22))
-                        .tracking(0.3)
-                        .foregroundStyle(ink)
-                    HStack(spacing: 5) {
-                        Circle().fill(SLStudyPalette.moduleColor(.practice, for: scheme)).frame(width: 5, height: 5)
-                        Text(spaceName)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
-                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                HStack(spacing: 6) {
+                    Text(spaceName)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
                 }
                 .padding(.leading, 4)
                 .padding(.trailing, 8)
@@ -1568,7 +1553,7 @@ private struct SLLearnSpaceTopBar: View {
                 }
                 .padding(.horizontal, 4)
                 .fixedSize()
-                .slGlass(in: Capsule(), style: .home)
+                .background(.white.opacity(0.055), in: Capsule())
             }
         }
         .buttonStyle(.plain)
