@@ -190,7 +190,7 @@ final class SLArchiveMetalContext {
         self.frontMeshIndices = front.indices
         self.frontMeshIndexCount = front.indexCount
 
-        let page = Self.buildGridMesh(device: dev, cols: 16, rows: 16)
+        let page = Self.buildGridMesh(device: dev, cols: 24, rows: 24)
         self.pageMeshVerts = page.verts
         self.pageMeshIndices = page.indices
         self.pageMeshIndexCount = page.indexCount
@@ -253,15 +253,13 @@ private final class SLArchiveGlyphTextureCache {
         sizePt: CGSize,
         scale: CGFloat
     ) -> MTLTexture? {
-        let key = "\(item.index)|\(item.title)|\(item.heroNumber)|\(isInspecting)|\(sizePt.width)@\(scale)"
+        let key = "\(item.index)|\(item.title)|\(item.heroNumber)|\(item.heroUnit)|\(item.floatingCaption)|\(isInspecting)|\(sizePt.width)@\(scale)"
         if key == lastLabelKey, let cachedLabelTexture {
             return cachedLabelTexture
         }
 
-        let accent = SLArchiveOpticalPalette.lightSRGB(SLGlassArchiveProjection.lightSource)
-        let accentUI = UIColor(red: accent.0, green: accent.1, blue: accent.2, alpha: 1.0)
         let inkUI = UIColor.white
-        let secondaryUI = UIColor.white.withAlphaComponent(0.82)
+        let secondaryUI = inkUI.withAlphaComponent(0.92)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1.0, scale)
@@ -270,31 +268,45 @@ private final class SLArchiveGlyphTextureCache {
         let uiImage = renderer.image { ctx in
             let w = sizePt.width
             let h = sizePt.height
-            let inset = w * 0.09
-            let title = item.title as NSString
-            let titleFont = UIFont.systemFont(ofSize: w * 0.085, weight: .medium)
-            title.draw(at: CGPoint(x: inset, y: inset * 0.82), withAttributes: [
-                .font: titleFont, .foregroundColor: inkUI
-            ])
-            let icon = isInspecting ? "arrow.up.right" : "arrow.up.left.and.arrow.down.right"
-            let config = UIImage.SymbolConfiguration(pointSize: w * 0.061, weight: .medium)
-            if let symbol = UIImage(systemName: icon, withConfiguration: config) {
-                symbol.withTintColor(secondaryUI, renderingMode: .alwaysOriginal)
-                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: inset))
+            let inset = w * 0.073
+            let available = w - 2 * inset
+            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 2.6, color: UIColor.black.withAlphaComponent(0.4).cgColor)
+
+            func fit(_ text: NSString, font: UIFont, width: CGFloat) -> UIFont {
+                let measured = text.size(withAttributes: [.font: font]).width
+                return font.withSize(font.pointSize * min(1, width / max(1, measured)))
             }
 
+            let title = item.title as NSString
+            let titleFont = UIFont.systemFont(ofSize: w * 0.081, weight: .semibold)
+            title.draw(at: CGPoint(x: inset, y: w * 0.049), withAttributes: [
+                .font: titleFont, .foregroundColor: inkUI
+            ])
+            let config = UIImage.SymbolConfiguration(pointSize: w * 0.068, weight: .medium)
+            let icon = isInspecting ? "arrow.up.right" : item.icon
+            if let symbol = UIImage(systemName: icon, withConfiguration: config) {
+                symbol.withTintColor(secondaryUI, renderingMode: .alwaysOriginal)
+                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: w * 0.061))
+            }
+
+            let unit = item.heroUnit as NSString
+            let unitFont = UIFont.systemFont(ofSize: 0.067 * w, weight: .medium)
+            let unitWidth = unit.size(withAttributes: [.font: unitFont]).width
             let number = item.heroNumber as NSString
-            let font = UIFont.monospacedDigitSystemFont(ofSize: w * 0.196, weight: .light)
+            let digits = UIFont.monospacedDigitSystemFont(ofSize: w * 0.184, weight: .regular)
+            let font = fit(number, font: digits, width: available - unitWidth - w * 0.035)
             let span = number.size(withAttributes: [.font: font]).width
-            let fitted = font.withSize(font.pointSize * min(1, w * 0.62 / max(1, span)))
-            number.draw(at: CGPoint(x: inset, y: h - inset * 0.72 - fitted.lineHeight),
-                        withAttributes: [.font: fitted, .foregroundColor: inkUI])
-            let diameter = w * 0.105
-            let dot = CGRect(x: w - inset - diameter, y: h - inset - diameter, width: diameter, height: diameter)
-            ctx.cgContext.setFillColor(accentUI.withAlphaComponent(0.64).cgColor)
-            ctx.cgContext.fillEllipse(in: dot)
-            ctx.cgContext.setFillColor(UIColor.black.withAlphaComponent(0.82).cgColor)
-            ctx.cgContext.fillEllipse(in: dot.insetBy(dx: diameter * 0.33, dy: diameter * 0.33))
+            let baseline = h * 0.52 + font.capHeight * 0.5
+            number.draw(at: CGPoint(x: inset, y: baseline - font.ascender),
+                        withAttributes: [.font: font, .foregroundColor: inkUI])
+            unit.draw(at: CGPoint(x: inset + span + w * 0.028, y: baseline - unitFont.ascender),
+                      withAttributes: [.font: unitFont, .foregroundColor: secondaryUI])
+
+            let caption = item.floatingCaption as NSString
+            let small = UIFont.systemFont(ofSize: w * 0.061, weight: .medium)
+            let captionFont = fit(caption, font: small, width: available)
+            caption.draw(at: CGPoint(x: inset, y: h - w * 0.055 - captionFont.lineHeight),
+                         withAttributes: [.font: captionFont, .foregroundColor: secondaryUI])
         }
 
         let texture = Self.uploadBGRAImage(uiImage, device: device)
@@ -708,7 +720,7 @@ private final class SLArchiveCoreDrawer {
 
             encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: blurOut, copyPipeline: copyPipe)
             encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: blurOut, scratch: blurTemp,
-                                blurPipeline: blurPipe, sigmaPt: frame.lowPower ? 2.2 : 4.2,
+                                blurPipeline: blurPipe, sigmaPt: frame.lowPower ? 3.1 : 5.4,
                                 pxPerPt: blurScale, gain: 1)
             encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: currentDst, copyPipeline: copyPipe)
 
@@ -717,14 +729,14 @@ private final class SLArchiveCoreDrawer {
                 device: device,
                 item: committedItem,
                 isInspecting: frame.isInspecting,
-                sizePt: CGSize(width: 256, height: 256 * 0.64),
+                sizePt: CGSize(width: 256, height: 256 * SLGlassArchiveProjection.labelHeightRatio),
                 scale: scale
             ) ?? fallbackTex
 
-            let cornerR = 0.11 * Float(labelRectInStage.width)
+            let cornerR = 0.093 * Float(labelRectInStage.width)
             var labelU = SLArchiveLabelUniformsGPU(
                 rectPt: SIMD4<Float>(Float(labelRectFull.midX), Float(labelRectFull.midY), Float(labelRectFull.width * 0.5), Float(labelRectFull.height * 0.5)),
-                style: SIMD4<Float>(cornerR, labelCardOpacity, 1, 0.07),
+                style: SIMD4<Float>(cornerR, labelCardOpacity, 1, 0.12),
                 viewportAndFlags: SIMD4<Float>(Float(totalW), Float(totalH), Float(scale), 0.0),
                 accentLinear: SIMD4<Float>(focalLightLin, 2.2)
             )
@@ -775,7 +787,7 @@ private final class SLArchiveCoreDrawer {
         let sigmaA = SLArchiveOpticalPalette.absorptionSigmaA(for: SLGlassArchiveProjection.lightSource, focusWeight: focusW)
 
         let separation = abs(pose.index - focalPose.index)
-        let spillGain: Float = separation == 1 ? 0.28 : (separation == 2 ? 0.085 : 0)
+        let spillGain: Float = separation == 1 ? 0.23 : (separation == 2 ? 0.075 : 0)
         let distSign: Float = pose.index < focalPose.index ? -1 : 1
 
         var cx = Float(pose.centerX)

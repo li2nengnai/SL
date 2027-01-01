@@ -259,7 +259,8 @@ extension Learning {
 
         precondition(SLStudyHall.overflowRoutes.count == 7)
         precondition(SLStudyHallSnapshot.subjectFilterOptions.map(\.id) == [0, 1, 2, 3, 4])
-        let expectedCenterX393: [CGFloat] = [39.1, 80.9, 126.7, 186, 245.3, 291.1, 332.9, 374]
+        precondition(hallSnap.items.compactMap(\.fixedSubjectID) == [3, 4])
+        let expectedCenterX393: [CGFloat] = [42.1, 81.9, 125.7, 183, 240.3, 284.1, 323.9, 363]
         var lastX: CGFloat = -1000
         for idx in 0..<8 {
             let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
@@ -278,8 +279,8 @@ extension Learning {
         let poseFocal = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
         let poseRight2 = SLGlassArchiveProjection.pose(index: 5, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
         precondition(abs(poseFocal.yawDegrees - (-57.22)) < 0.35)
-        precondition(abs(poseFocal.pitchDegrees - (-9.0)) < 1e-6)
-        precondition(abs(poseFocal.focalLength - 620.0) < 1e-6)
+        precondition(abs(poseFocal.pitchDegrees - (-6.0)) < 1e-6)
+        precondition(abs(poseFocal.focalLength - 960.0) < 1e-6)
         precondition(poseFocal.zIndex == 100.0 && abs(poseFocal.focusWeight - 1.0) < 1e-6)
         precondition(poseRight2.yawDegrees < -90.0) // Right 2nd slice crosses edge-on slit and flips side
 
@@ -289,15 +290,25 @@ extension Learning {
             }
             precondition(poses.filter { $0.focusWeight > 0 }.count == 1)
             precondition(poses.allSatisfy { $0.centerX >= 0 && $0.centerX <= 393 })
+            if step.isMultiple(of: 4) {
+                for pose in poses {
+                    for u in [-1.0, 1.0] {
+                        let top = SLGlassArchiveProjection.projectLocalPoint(u: u, v: 0.8, pose: pose)
+                        let foot = SLGlassArchiveProjection.projectLocalPoint(u: u, v: -0.8, pose: pose)
+                        precondition(abs(top.x - foot.x) < 1 && top.x > 4 && top.x < 389)
+                    }
+                }
+            }
         }
         let browseLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 0)
         let inspectLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 1)
         precondition(abs(browseLabel.width / 393 - 0.46) < 1e-6)
         precondition(abs(inspectLabel.width / 393 - 0.63) < 1e-6 && inspectLabel.minX == browseLabel.minX)
+        precondition(abs(browseLabel.height / browseLabel.width - 0.56) < 1e-6)
 
         let poseInspect = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0, inspectProgress: 1.0)
         precondition(abs(poseInspect.yawDegrees - (poseFocal.yawDegrees + 16.0)) < 1e-6)
-        precondition(abs(poseInspect.pitchDegrees - (-5.0)) < 1e-6)
+        precondition(abs(poseInspect.pitchDegrees - (-4.0)) < 1e-6)
         let inspectFit = SLGlassArchiveProjection.inspectFit(
             focalIndex: 3,
             q: 3.0,
@@ -310,7 +321,7 @@ extension Learning {
 
         let browsePages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(0, 0, 0))
         precondition(browsePages.count == 3)
-        precondition(abs(browsePages[0].exposePt - 4.0) < 1e-6 && abs(browsePages[1].exposePt - 2.0) < 1e-6 && abs(browsePages[2].exposePt - 0.0) < 1e-6)
+        precondition(browsePages.map(\.exposePt) == [11, 6, 1])
         let inspectPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1, 1, 1))
         precondition(abs(inspectPages[0].exposePt - 29.0) < 1e-6 && abs(inspectPages[1].exposePt - 19.0) < 1e-6 && abs(inspectPages[2].exposePt - 10.0) < 1e-6)
         precondition(inspectPages.allSatisfy { $0.tipBendPt <= 4.5 + 1e-6 })
@@ -330,7 +341,7 @@ extension Learning {
         precondition(abs(m0.width - mockButtonB.width) < 1e-6 && abs(m0.height - mockButtonB.height) < 1e-6 && abs(m0.cornerRadius - 27.0) < 1e-6)
         precondition(abs(m0.blackBacking - 1.0) < 1e-6 && abs(m0.curvatureWeight) < 1e-6 && abs(m0.backdropAlpha) < 1e-6)
         precondition(abs(m1.center.x - mockTargetC.x) < 1e-6 && abs(m1.center.y - mockTargetC.y) < 1e-6)
-        precondition(abs(m1.width - 152.0) < 1e-6 && abs(m1.height - 178.0) < 1e-6 && abs(m1.cornerRadius - 12.0) < 1e-6)
+        precondition(abs(m1.width - 152.0) < 1e-6 && abs(m1.height - 178.0) < 1e-6 && abs(m1.cornerRadius - 17.0) < 1e-6)
         precondition(abs(m1.blackBacking) < 1e-6 && abs(m1.curvatureWeight - 1.0) < 1e-6 && abs(m1.backdropAlpha - 1.0) < 1e-6 && abs(m1.detailOffsetY) < 1e-6)
 
         let D852 = SLStudyLaunchGeometry.travelDistance(forViewportHeight: 852)
@@ -396,6 +407,10 @@ extension Learning {
         precondition(mathSnap.subjectFilterTitle == "高数一" && mathSnap.accuracyText == "暂无")
         precondition(mathSnap.nodeCount > 0 && mathSnap.nodeCount < zeroRecordSnap.nodeCount)
         precondition(mathSnap.edgeCount > 0 && mathSnap.edgeCount < zeroRecordSnap.edgeCount)
+        let englishSnap = SLStudyHallSnapshot.capture(from: self, subjectFilter: 2)
+        precondition(englishSnap.activity(for: englishSnap.items[6]).due == mathSnap.dueCardCount)
+        precondition(englishSnap.activity(for: englishSnap.items[7]).due == dueCards(subject: 4, at: .now).count)
+        precondition(englishSnap.activity(for: englishSnap.items[0]).due == englishSnap.dueCardCount)
         try restore(backup)
 
         // R1: Commit session lock preserves origin & fixed "learn" destination without drifting

@@ -59,6 +59,14 @@ struct SLGlassArchiveItem: Identifiable, Equatable {
 
     var id: Int { index }
 
+    var fixedSubjectID: Int? {
+        switch kind {
+        case .mathLab: return 3
+        case .itLab: return 4
+        default: return nil
+        }
+    }
+
     static let fallbackPlaceholder = SLGlassArchiveItem(
         kind: .practice,
         index: 3,
@@ -124,12 +132,31 @@ struct SLStudyHallSnapshot: Equatable {
         }
     }
 
+    struct Activity: Equatable {
+        var today = 0
+        var due = 0
+        var answered = 0
+        var earned = 0.0
+
+        var accuracyText: String {
+            guard answered > 0 else { return "暂无" }
+            let percent = Int((earned / Double(answered) * 100).rounded())
+            return "\(min(100, max(0, percent)))%"
+        }
+    }
+
     let subjectFilter: Int
     let subjectFilterTitle: String
-    let todayPracticeCount: Int
+    let activityBySubject: [Int: Activity]
+
+    func activity(for item: SLGlassArchiveItem) -> Activity {
+        activityBySubject[item.fixedSubjectID ?? subjectFilter] ?? Activity()
+    }
+
+    var todayPracticeCount: Int { activityBySubject[subjectFilter]?.today ?? 0 }
     let dailyGoal: Int
     let totalQuestionCount: Int
-    let dueCardCount: Int
+    var dueCardCount: Int { activityBySubject[subjectFilter]?.due ?? 0 }
     let totalCardCount: Int
     let errorCount: Int
     let noteCount: Int
@@ -138,8 +165,8 @@ struct SLStudyHallSnapshot: Equatable {
     let examRecordCount: Int
     let hasUnfinishedExam: Bool
     let latestExamSummary: String?
-    let accuracyText: String
-    let answeredRecordCount: Int
+    var accuracyText: String { activityBySubject[subjectFilter]?.accuracyText ?? "暂无" }
+    var answeredRecordCount: Int { activityBySubject[subjectFilter]?.answered ?? 0 }
     let items: [SLGlassArchiveItem]
 
     @MainActor
@@ -164,36 +191,33 @@ struct SLStudyHallSnapshot: Equatable {
 
         let scopedQuestions = filter == 0 ? allQuestions : allQuestions.filter { $0.subject == filter }
         let scopedCards = filter == 0 ? allCards : allCards.filter { $0.subject_id == filter }
-        let scopedDueCards = study.dueCards(subject: filter, at: now)
         let scopedArticles = filter == 0 ? allArticles : allArticles.filter { $0.subject_id == filter }
         let scopedErrors = filter == 0 ? allErrors : allErrors.filter { $0.subject == filter }
         let scopedNodes = filter == 0 ? allNodes : allNodes.filter { $0.subject_id == filter }
         let scopedEdges = filter == 0 ? allEdges : allEdges.filter { $0.subject_id == filter }
 
-        let todayScopedPractice = study.progress.practice.filter { item in
-            guard Calendar.current.isDateInToday(item.date) else { return false }
-            guard filter != 0 else { return true }
-            return questionSubjectMap[item.question] == filter
-        }
-        let todayCount = todayScopedPractice.count
         let goal = max(1, study.progress.goal)
-
-        // Real accuracy computation: strictly "暂无" whenever answered count == 0 (never misleading "0%")
         let allSubmittedResults = study.progress.practice + study.progress.exams.flatMap(\.results)
-        let scopedAnsweredResults = allSubmittedResults.filter { item in
-            guard item.status != "unanswered", item.status != "pending_review" else { return false }
-            guard filter != 0 else { return true }
-            return questionSubjectMap[item.question] == filter
-        }
-        let answeredCount = scopedAnsweredResults.count
-        let accuracyText: String = {
-            guard answeredCount > 0 else { return "暂无" }
-            let totalEarned = scopedAnsweredResults.reduce(0.0) { acc, r in
-                acc + (r.total > 0 ? (r.score / r.total) : (r.status == "correct" ? 1.0 : 0.0))
+        // A lab is bound to its own subject. Accumulate both scopes once, outside the animation loop.
+        var activity: [Int: Activity] = [0: Activity(due: study.dueCards(subject: 0, at: now).count)]
+        for item in study.progress.practice where Calendar.current.isDateInToday(item.date) {
+            activity[0, default: Activity()].today += 1
+            if let id = questionSubjectMap[item.question], id > 0 {
+                activity[id, default: Activity()].today += 1
             }
-            let pct = Int(((totalEarned / Double(answeredCount)) * 100.0).rounded())
-            return "\(min(100, max(0, pct)))%"
-        }()
+        }
+        for item in allSubmittedResults where item.status != "unanswered" && item.status != "pending_review" {
+            let score = item.total > 0 ? item.score / item.total : (item.status == "correct" ? 1.0 : 0.0)
+            activity[0, default: Activity()].answered += 1
+            activity[0, default: Activity()].earned += score
+            if let id = questionSubjectMap[item.question], id > 0 {
+                activity[id, default: Activity()].answered += 1
+                activity[id, default: Activity()].earned += score
+            }
+        }
+        let todayCount = activity[filter, default: Activity()].today
+        let answeredCount = activity[filter, default: Activity()].answered
+        let accuracyText = activity[filter, default: Activity()].accuracyText
 
         // Reviewed cards today
         let cardSubjectMap = Dictionary(uniqueKeysWithValues: allCards.map { ($0.id, $0.subject_id) })
@@ -216,6 +240,7 @@ struct SLStudyHallSnapshot: Equatable {
         }
         let dueBySubject: [SLSubjectSliceMetric] = subjectIDs.map { sid in
             let dCount = study.dueCards(subject: sid, at: now).count
+            activity[sid, default: Activity()].due = dCount
             let tCount = allCards.filter { $0.subject_id == sid }.count
             return SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: dCount, secondaryValue: tCount)
         }
@@ -286,7 +311,7 @@ struct SLStudyHallSnapshot: Equatable {
         let notesCount = scopedArticles.count
         let nodesCount = scopedNodes.count
         let edgesCount = scopedEdges.count
-        let dueCount = scopedDueCards.count
+        let dueCount = activity[filter, default: Activity()].due
         let cardsTotal = scopedCards.count
         let qTotal = scopedQuestions.count
         let errCount = scopedErrors.count
@@ -536,10 +561,9 @@ struct SLStudyHallSnapshot: Equatable {
         return SLStudyHallSnapshot(
             subjectFilter: filter,
             subjectFilterTitle: filterTitle,
-            todayPracticeCount: todayCount,
+            activityBySubject: activity,
             dailyGoal: goal,
             totalQuestionCount: qTotal,
-            dueCardCount: dueCount,
             totalCardCount: cardsTotal,
             errorCount: errCount,
             noteCount: notesCount,
@@ -548,8 +572,6 @@ struct SLStudyHallSnapshot: Equatable {
             examRecordCount: examCount,
             hasUnfinishedExam: activeExam,
             latestExamSummary: latestExam,
-            accuracyText: accuracyText,
-            answeredRecordCount: answeredCount,
             items: archiveItems
         )
     }
@@ -565,9 +587,10 @@ enum SLGlassArchiveProjection {
     static let lightSource = SLStudyModuleKind.practice
     static let sliceBaseWidth: CGFloat = 152.0
     static let sliceBaseHeight: CGFloat = 178.0
-    static let sliceCornerRadius: CGFloat = 12.0
-    static let focalLengthBase: CGFloat = 620.0
+    static let sliceCornerRadius: CGFloat = 17.0
+    static let focalLengthBase: CGFloat = 960.0
     static let maxInspectZoom: CGFloat = 1.34
+    static let labelHeightRatio: CGFloat = 0.56
     static let perspective: CGFloat = 0.34
 
     struct SlicePose: Equatable {
@@ -583,7 +606,7 @@ enum SLGlassArchiveProjection {
         let phiDegrees: Double
         let yawDegrees: Double
         let pitchDegrees: Double
-        let focalLength: CGFloat        // f = 620 * b
+        let focalLength: CGFloat
         let zIndex: Double
     }
 
@@ -624,12 +647,12 @@ enum SLGlassArchiveProjection {
         let light = min(1.0, max(0.0, (0.5 - r) / 0.28))
         let k = min(1.0, max(0.0, inspectProgress))
 
-        let x = a * (66 + 40 * q + 41 * d + 24 * tanh(d))
+        let x = a * (66 + 39 * Double(index) + 24 * tanh(d))
         let y = hStage * 0.5 + b * (2 + 4 * (1 - exp(-0.30 * d * d)))
         let z = -b * 20.0 * log(1.0 + d * d)
-        let phi = (21 + 13 * h) * tanh((1.6 - d) / 0.80)
+        let phi = (21 + 12 * h) * tanh((1.5 - d) / 0.50)
         let yaw = -90.0 + phi + 16.0 * k * h
-        let pitch = -9.0 + 4.0 * k
+        let pitch = -6.0 + 2.0 * k
         let f = Double(focalLengthBase) * b
 
         return SlicePose(
@@ -660,9 +683,9 @@ enum SLGlassArchiveProjection {
         let settle = min(1.0, max(0.0, browseSettle))
         // Ordered back (tier 2) -> mid (tier 1) -> front (tier 0)
         let rawConfigs: [(tier: Int, w: CGFloat, h: CGFloat, browseExp: CGFloat, inspectExp: CGFloat, dx: CGFloat, yaw: Double, roll: Double, zOff: CGFloat, p: Double)] = [
-            (2, 132, 157, 4.0, 29.0, -9.0, -6.0,  4.6, -1.6, pageProgress.x),
-            (1, 135, 159, 2.0, 19.0,  0.0,  0.0,  0.0,  0.0, pageProgress.y),
-            (0, 138, 161, 0.0, 10.0,  7.0,  4.0, -3.6,  1.6, pageProgress.z),
+            (2, 132, 157, 11.0, 29.0, -9.0, -6.0,  4.6, -1.6, pageProgress.x),
+            (1, 135, 159, 6.0, 19.0,  0.0,  0.0,  0.0,  0.0, pageProgress.y),
+            (0, 138, 161, 1.0, 10.0,  7.0,  4.0, -3.6,  1.6, pageProgress.z),
         ]
         return rawConfigs.map { cfg in
             let restExp: CGFloat = -4.0
@@ -672,7 +695,7 @@ enum SLGlassArchiveProjection {
             // Spec 6.1: max overshoot <= 2pt above inspect target and never below rest (-4pt)
             let clampedExp = min(cfg.inspectExp + 2.0, max(restExp, rawInspectExp))
             let pClamped = min(1.12, max(0.0, cfg.p))
-            let spread = 0.16 * settle + (1.0 - 0.16 * settle) * pClamped
+            let spread = 0.38 * settle + (1.0 - 0.38 * settle) * pClamped
             return InnerPageSpec(
                 tier: cfg.tier,
                 width: cfg.w * b,
@@ -696,10 +719,10 @@ enum SLGlassArchiveProjection {
     ) -> CGPoint {
         let b = Double(pose.scaleB)
         let lx = 76.0 * b * u
-        let ly = b * (89.0 * v - 3.2 * (1.0 - u * u))
+        let ly = 89.0 * b * v
         let facing = abs(cos(pose.yawDegrees * .pi / 180))
-        let t = min(1, max(0, (facing - 0.05) / 0.27))
-        let lz = b * t * t * (3 - 2 * t) * (6.4 * u * u + 1.8 * u * v + 1.2 * v * v)
+        let t = min(1, max(0, (facing - 0.06) / 0.27))
+        let lz = 2.5 * b * t * t * (3 - 2 * t) * u * u
         return projectRotated(localPoint: SIMD3<Double>(lx, ly, lz), pose: pose, inspectFit: inspectFit)
     }
 
@@ -800,8 +823,8 @@ enum SLGlassArchiveProjection {
     static func floatingLabelRect(stageWidth: CGFloat, stageHeight: CGFloat, inspectProgress: Double) -> CGRect {
         let k = CGFloat(min(1, max(0, inspectProgress)))
         let width = min(stageWidth * (0.46 + 0.17 * k), (stageHeight - 16) * 1.2)
-        let height = width * 0.64
-        let top = max(8, (stageHeight * 0.5 - height - 6) * (1 - k) + 12 * k)
+        let height = width * labelHeightRatio
+        let top = max(8, (stageHeight * 0.5 - height - 14) * (1 - k) + 12 * k)
         return CGRect(x: max(10, stageWidth * 0.035), y: top, width: width, height: height)
     }
 
@@ -1659,7 +1682,7 @@ struct SLArchiveFloatingFocusLabel: View {
         let hairline = 1.0 / max(1.0, displayScale)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        VStack(alignment: .leading, spacing: isInspecting ? 5 : 3) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .center, spacing: 5) {
                 Text(item.title)
                     .font(.system(size: isInspecting ? 16 : 14, weight: .semibold))
@@ -1669,7 +1692,7 @@ struct SLArchiveFloatingFocusLabel: View {
 
                 Spacer(minLength: 4)
 
-                Image(systemName: isInspecting ? "arrow.up.right" : "arrow.up.forward.and.arrow.down.backward")
+                Image(systemName: isInspecting ? "arrow.up.right" : item.icon)
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -1678,19 +1701,27 @@ struct SLArchiveFloatingFocusLabel: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(item.heroNumber)
-                    .font(.system(size: isInspecting ? 44 : 34, weight: .light).monospacedDigit())
+                    .font(.system(size: isInspecting ? 40 : 30, weight: .regular).monospacedDigit())
                     .foregroundStyle(SLStudyPalette.ink(for: scheme))
                     .lineLimit(1)
                     .minimumScaleFactor(0.60)
 
-                Spacer(minLength: 3)
-                Image(systemName: item.icon)
-                    .font(.caption)
-                    .foregroundStyle(interpolatedTint)
+                Text(item.heroUnit)
+                    .font(.system(size: isInspecting ? 15 : 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
+
+            Spacer(minLength: 0)
+            Text(item.floatingCaption)
+                .font(.system(size: isInspecting ? 13 : 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
+                .minimumScaleFactor(0.68)
         }
         .padding(.horizontal, isInspecting ? 14 : 11)
-        .padding(.vertical, isInspecting ? 11 : 9)
+        .padding(.vertical, isInspecting ? 11 : 7)
         .frame(maxWidth: .infinity, minHeight: placedBelowStage ? 90 : nil,
                maxHeight: placedBelowStage ? nil : .infinity, alignment: .leading)
         .modifier(

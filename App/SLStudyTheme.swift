@@ -221,7 +221,7 @@ enum SLArchiveOpticalPalette {
         case .notes:        return (255.0 / 255.0, 180.0 / 255.0, 83.0 / 255.0)  // #FFB453
         case .knowledgeMap: return (57.0 / 255.0, 233.0 / 255.0, 223.0 / 255.0)  // #39E9DF
         case .flashcards:   return (101.0 / 255.0, 188.0 / 255.0, 255.0 / 255.0) // #65BCFF
-        case .practice:     return (37.0 / 255.0, 234.0 / 255.0, 128.0 / 255.0)  // #25EA80
+        case .practice:     return (24.0 / 255.0, 214.0 / 255.0, 120.0 / 255.0)  // #18D678
         case .mistakes:     return (255.0 / 255.0, 105.0 / 255.0, 86.0 / 255.0)  // #FF6956
         case .mockExam:     return (184.0 / 255.0, 145.0 / 255.0, 255.0 / 255.0) // #B891FF
         case .mathLab:      return (132.0 / 255.0, 149.0 / 255.0, 255.0 / 255.0) // #8495FF
@@ -235,7 +235,7 @@ enum SLArchiveOpticalPalette {
         case .notes:        return (139.0 / 255.0, 67.0 / 255.0, 18.0 / 255.0)   // #8B4312
         case .knowledgeMap: return (8.0 / 255.0, 99.0 / 255.0, 95.0 / 255.0)     // #08635F
         case .flashcards:   return (24.0 / 255.0, 76.0 / 255.0, 156.0 / 255.0)   // #184C9C
-        case .practice:     return (3.0 / 255.0, 80.0 / 255.0, 44.0 / 255.0)     // #03502C
+        case .practice:     return (8.0 / 255.0, 58.0 / 255.0, 34.0 / 255.0)     // #083A22
         case .mistakes:     return (134.0 / 255.0, 38.0 / 255.0, 56.0 / 255.0)   // #862638
         case .mockExam:     return (76.0 / 255.0, 38.0 / 255.0, 139.0 / 255.0)   // #4C268B
         case .mathLab:      return (40.0 / 255.0, 45.0 / 255.0, 148.0 / 255.0)   // #282D94

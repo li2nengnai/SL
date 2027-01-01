@@ -53,6 +53,11 @@ struct MeshVertex {
     float4 uv;
 };
 
+inline float archiveSag(float scale, float facing) {
+    // Fade the cylindrical bend before its tangent can turn past the camera.
+    return 2.5 * scale * smoothstep(0.06, 0.33, facing);
+}
+
 inline float3 rotateYawPitch(float3 p, float yaw, float pitch) {
     float cy = cos(yaw), sy = sin(yaw);
     float3 r1 = float3(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z);
@@ -93,6 +98,16 @@ inline float2 sdRoundedBoxGrad(float2 p, float2 b, float r) {
     float2 q = abs(p) - (b - r);
     float2 axis = q.x > q.y ? float2(1, 0) : float2(0, 1);
     return sign(p) * (max(q.x, q.y) > 0.0 ? normalize(max(q, float2(0))) : axis);
+}
+
+inline float documentInk(float2 uv, float2 footprint) {
+    // Three unequal text runs on the insert, filtered across each pixel footprint.
+    float2 aa = max(footprint, float2(0.001));
+    float3 distance = abs(uv.y - float3(0.54, 0.455, 0.39));
+    float3 runs = 1.0 - smoothstep(float3(0.0), float3(aa.y), distance - float3(0.012, 0.006, 0.006));
+    float3 endX = float3(0.04, 0.56, 0.31);
+    runs *= 1.0 - smoothstep(endX, endX + aa.x, float3(uv.x));
+    return smoothstep(-0.65, -0.65 + aa.x, uv.x) * dot(runs, float3(1.0, 0.64, 0.64));
 }
 
 // Soft highlight shoulder compression: preserves darks and saturation for luminance <= 1.0.
@@ -298,10 +313,9 @@ vertex SLArchivePageOut slArchive_pageVertex(
     float b = p.pageBendAndDepth.z / 8.0;
     float pinned = 1.0 - smoothstep(0.56, 1.0, t);
     hinged.x = mix(hinged.x, lx, pinned);
-    float2 glassUV = hinged.xy / (float2(76.0, 89.0) * b);
-    float x = glassUV.x, y = glassUV.y;
-    hinged.y -= b * pinned * 3.2 * (1.0 - x * x);
-    hinged.z = mix(hinged.z, b * (6.4 * x * x + 1.8 * x * y + 1.2 * y * y), pinned);
+    float x = lx / (76.0 * b);
+    float sag = archiveSag(b, abs(cos(p.sizeAndAngles.z)));
+    hinged.z = mix(hinged.z, sag * x * x, pinned);
 
     float dzdt = 2.0 * tipBend * t;
     float3 localN = normalize(float3(0.0, -dzdt, max(1.0, 2.0 * halfH)));
@@ -335,7 +349,9 @@ fragment float4 slArchive_pageFragment(
     float2 halfSize = p.sizeAndAngles.xy;
     float r = p.pageBendAndDepth.z;
     float d = sdRoundedBox(in.localXY, halfSize, r);
-    float aa = max(fwidth(d), 0.5);
+    float aa = max(fwidth(d), 0.35);
+    float2 uv = in.uv * 2.0 - 1.0;
+    float ink = documentInk(uv, fwidth(uv));
     float mask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
     if (mask <= 0.002) {
         discard_fragment();
@@ -351,19 +367,15 @@ fragment float4 slArchive_pageFragment(
     float ndotl = saturate(dot(N, keyDir));
     float tier = p.darkColor.w; // 0 front, 1 mid, 2 back
 
-    float vGrad = smoothstep(0.02, 1.0, in.uv.y);
-    float crown = smoothstep(0.65, 1.0, in.uv.y);
-    float3 baseSheet = mix(p.darkColor.rgb, p.lightColor.rgb, 0.1 + 0.76 * vGrad);
-    float3 litSheet = baseSheet * (0.62 + 0.38 * ndotl + 0.08 * tier);
-    litSheet += crown * (0.08 + 0.07 * tier) * mix(p.lightColor.rgb, float3(1), 0.48);
-    float topEdge = 1.0 - smoothstep(0.2, 1.45, abs(d) / aa);
-    litSheet += mix(p.lightColor.rgb, float3(1), 0.65) * (0.52 * topEdge);
-    float rule = abs(fract(15.0 * in.uv.y) - 0.5);
-    float ruleWidth = max(0.015, fwidth(in.uv.y) * 15.0);
-    float line = 1.0 - smoothstep(0.02, 0.02 + ruleWidth, rule);
-    if (in.uv.y > 0.44 && in.uv.y < 0.85 && in.uv.x > 0.13 && in.uv.x < 0.79) {
-        litSheet *= 1.0 - 0.17 * line;
-    }
+    float wash = smoothstep(0.04, 0.82, in.uv.y);
+    float crown = smoothstep(0.86, 1.0, in.uv.y);
+    float3 paper = mix(p.darkColor.rgb, p.lightColor.rgb, wash * (0.78 + 0.11 * ndotl));
+    float3 edgeLight = float3(0.67, 1.0, 0.91);
+    float3 litSheet = mix(paper, edgeLight, (0.018 + 0.075 * tier) * wash);
+    litSheet *= 1.0 - 0.23 * ink - 0.16 * crown;
+    float rim = 1.0 - smoothstep(0.12, 1.32, abs(d) / aa);
+    float frame = 1.0 - smoothstep(0.0, 1.05, abs(d + r * 0.68) / aa);
+    litSheet += edgeLight * (0.58 * rim + 0.064 * frame + 0.09 * crown * crown);
 
     float a = mask * p.lightColor.w;
     return float4(litSheet * a, a);
@@ -391,16 +403,11 @@ vertex SLArchiveGlassOut slArchive_glassVertex(
     float facing = abs(cos(yaw));
     float2 pad = float2(min(18.0, 2.4 / max(0.08, facing)), 2.5);
     float2 localXY = verts[vid].uv.xy * (halfSize + pad);
-    float2 uv = localXY / halfSize;
-    float u = uv.x, v = uv.y;
-    float sag = b * smoothstep(0.05, 0.32, facing);
-    float y = localXY.y - 3.2 * b * (1.0 - u * u);
-    float z = sag * (6.4 * u * u + 1.8 * u * v + 1.2 * v * v);
-    float3 du = float3(halfSize.x, 6.4 * b * u, sag * (12.8 * u + 1.8 * v));
-    float3 dv = float3(0, halfSize.y, sag * (1.8 * u + 2.4 * v));
-    float3 normal = rotateYawPitch(normalize(cross(du, dv)), yaw, pitch);
-    float3 center = rotateYawPitch(float3(localXY.x, y, z), yaw, pitch);
-    float3 depth = rotateYawPitch(float3(0, 0, copysign(0.72 * b, cos(yaw))), yaw, pitch);
+    float u = localXY.x / halfSize.x;
+    float sag = archiveSag(b, facing);
+    float3 normal = rotateYawPitch(normalize(float3(-2.0 * sag * u / halfSize.x, 0.0, 1.0)), yaw, pitch);
+    float3 center = rotateYawPitch(float3(localXY, sag * u * u), yaw, pitch);
+    float3 depth = rotateYawPitch(float3(0, 0, copysign(1.05 * b, cos(yaw))), yaw, pitch);
     float2 pt = projectPointToScreenPt(center, s.centerAndScale.xyz, s.centerAndScale.w,
                                        g.inspectTransform, g.inspectPivotAndBlur.xy, s.originAndViewport.xy);
     float2 front = projectPointToScreenPt(center + depth, s.centerAndScale.xyz, s.centerAndScale.w,
@@ -426,7 +433,8 @@ fragment float4 slArchive_glassFragment(
     float2 uv = in.localXY / halfSize;
     float d = sdRoundedBox(in.localXY, halfSize, s.shapeParams.x);
     float2 widthUV = max(fwidth(uv), float2(0.001));
-    float2 derivative = float2(dfdx(d), dfdy(d));
+    float2 gradient = sdRoundedBoxGrad(in.localXY, halfSize, s.shapeParams.x);
+    float2 derivative = float2(dot(gradient, dfdx(in.localXY)), dot(gradient, dfdy(in.localXY)));
     float pixel = max(0.001, length(derivative));
     float2 edge = derivative / pixel;
     float offset = dot(edge, in.halfDepthPx);
@@ -439,22 +447,24 @@ fragment float4 slArchive_glassFragment(
     float focus = s.opticalParams.x;
     float bend = s.shapeParams.z;
     float opacity = s.opticalParams.y;
-    float distanceFade = exp(-0.23 * s.depthAndPass.x);
-    float upper = smoothstep(-1.0, 1.0, uv.y);
-    float3 silver = float3(0.82, 0.90, 1.0);
+    float distanceFade = exp(-0.19 * s.depthAndPass.x);
+    float upper = smoothstep(-0.92, 0.83, uv.y);
+    float3 silver = float3(0.87, 0.925, 1.0);
     float3 tint = g.focalLightColor.rgb;
-    float3 edgeColor = mix(silver, mix(tint, float3(1), 0.62), focus);
-    float glint = saturate(0.48 - 0.32 * edge.x - 0.37 * edge.y + 0.16 * uv.x);
-    float rim = 1.0 - smoothstep(0.16, 1.45, abs(outerD));
-    float farRim = 1.0 - smoothstep(0.12, 1.32, abs(backD));
+    float3 dark = g.focalDarkColor.rgb;
+    float3 edgeColor = mix(silver, float3(0.53, 1.0, 0.89), focus);
+    float glint = saturate(0.60 - 0.23 * edge.x - 0.38 * edge.y + 0.15 * uv.y);
+    float rim = 1.0 - smoothstep(0.15, 1.45, abs(outerD));
+    float innerD = max(frontD, backD);
+    float innerRim = (1.0 - smoothstep(0.08, 1.26, abs(innerD))) * smoothstep(0.42, 1.55, abs(offset));
     if (s.depthAndPass.y < 0.5) {
-        float3 base = mix(silver * (0.055 + 0.15 * upper), g.focalDarkColor.rgb, focus);
-        float3 rear = base + edgeColor * (0.46 * farRim * (1.0 - glint));
-        float alpha = coverage * opacity * bend * (0.16 + 0.19 * distanceFade + 0.19 * farRim);
+        float3 base = mix(silver * (0.018 + 0.14 * upper), dark, focus);
+        float3 rear = base + edgeColor * (0.24 * innerRim + 0.11 * rim);
+        float alpha = coverage * opacity * bend * (0.21 + 0.19 * distanceFade + 0.11 * rim);
         return float4(rear * alpha, alpha);
     }
 
-    float side = smoothstep(-0.6, 0.6, frontD);
+    float side = smoothstep(-0.6, 0.6, innerD);
     float bevel = 1.0 - smoothstep(0.0, 4.5, max(0.0, -outerD));
     float3 N = normalize(in.viewNormal);
     float3 bevelNormal = float3(edge.x, -edge.y, 0.25);
@@ -467,37 +477,48 @@ fragment float4 slArchive_glassFragment(
     float2 sampleUV = clamp(in.screenUV + delta / s.originAndViewport.zw,
                             g.opticalBounds.xy, g.opticalBounds.zw);
     float3 transmitted = behindTex.sample(lin, sampleUV).rgb;
-    float frost = 0.08 + 0.16 * (1.0 - distanceFade) + 0.13 * (1.0 - upper);
+    float frost = 0.14 + 0.18 * (1.0 - distanceFade) + 0.08 * (1.0 - upper);
     transmitted = mix(transmitted, behindBlurTex.sample(lin, sampleUV).rgb, frost * bend);
-    transmitted *= exp(-s.sigmaAAndSign.xyz * thickness / max(0.38, N.z));
+    float path = thickness / max(0.38, N.z);
+    transmitted *= exp(-s.sigmaAAndSign.xyz * path * mix(1.0, 0.43, focus));
 
+    // The softbox wraps the shoulder. Leave the heel clear so the rear cut stays visible.
+    float sweep = uv.y - 0.25 + 0.10 * uv.x - 0.09 * N.x;
+    float band = exp(-3.1 * sweep * sweep);
+    float crown = smoothstep(0.62, 1.0, uv.y);
+    float inset = d + 0.66 * s.shapeParams.x;
+    float frame = 1.0 - smoothstep(0.0, 1.18, abs(inset) / pixel);
+    float paper = 1.0 - smoothstep(-pixel, pixel, inset);
+    float ink = documentInk(uv, widthUV);
+    float frostLight = (0.045 * upper + 0.38 * band) * (0.55 + 0.45 * distanceFade);
+    float3 liner = silver * (0.012 + frostLight * (0.74 + 0.26 * paper) + 0.072 * frame);
+    liner *= 1.0 - 0.24 * ink;
+    float pool = exp(-1.15 * (uv.x - 0.16) * (uv.x - 0.16)) * band;
+    float3 emerald = mix(dark, tint, 0.09 * upper + 0.43 * pool);
+    emerald += float3(0.10, 0.35, 0.27) * (0.21 * frame + 0.20 * crown * crown);
+    float3 glass = transmitted * (1.0 - 0.34 * fresnel) + mix(liner, emerald, focus);
+
+    // Two polished faces surround a narrow refracting bevel. The strip width is in screen points.
+    float insetPt = max(0.0, -outerD) / g.viewportAndScale.z;
+    float lateral = smoothstep(0.63, 0.97, abs(uv.x));
+    float stripX = (insetPt - 2.3) / 1.45;
+    float strip = lateral * (0.45 + 0.55 * band) * exp(-stripX * stripX);
     float3 env = evaluateStripEnvironment(reflect(-V, N));
-    float3 vein = edgeColor * rim * (0.16 + 0.83 * glint);
-    float3 wall = mix(silver, tint, focus * 0.65) * (0.055 + 0.26 * glint);
-    float3 reflection = env * (0.13 + 0.79 * fresnel) + vein + wall * side;
-    float sweep = uv.y - 0.12 + 0.17 * uv.x - 0.14 * N.x;
-    float band = exp(-3.7 * sweep * sweep);
-    float3 body = silver * (0.012 + 0.032 * upper + 0.05 * fresnel + band * (0.14 + 0.25 * distanceFade));
-    body = mix(body, tint * (0.028 + 0.07 * upper + 0.21 * band), focus);
-    float facingLight = max(0.0, -s.sigmaAAndSign.w * edge.x);
-    float fringe = exp(-abs(outerD) / (7.5 * g.viewportAndScale.z));
-    float spill = s.opticalParams.z * facingLight * fringe * g.focalLightColor.w;
-    float3 glass = transmitted * (1.0 - fresnel * 0.37) + body + reflection + tint * spill;
-    glass *= 1.0 - 0.26 * bevel * (1.0 - rim);
-    // Printed registration marks catch the softbox through the unlit leaves.
-    float rules = 1.0 - smoothstep(0.012, 0.012 + widthUV.y, abs(fract((uv.y + 0.02) * 11.0) - 0.5) / 11.0);
-    float block = sdRoundedBox(uv - float2(-0.16, 0.43), float2(0.5, 0.17), 0.03);
-    float ink = 1.0 - smoothstep(-widthUV.x, widthUV.x, block);
-    glass += silver * (0.17 * rules * ink * distanceFade * (1.0 - focus));
-    float2 dots = float2(abs(uv.x + 0.44) - 0.078, uv.y + 0.24);
-    float mark = 1.0 - smoothstep(0.035, 0.035 + widthUV.x, length(dots));
-    float2 tab = float2(uv.x + 0.43, uv.y + 0.68);
-    float hashMarks = 1.0 - smoothstep(0.015, 0.015 + widthUV.x, abs(fract(12.0 * tab.x) - 0.5) / 12.0);
-    float registration = 1.0 - smoothstep(0.0, widthUV.y, sdRoundedBox(tab, float2(0.18, 0.045), 0.01));
-    glass = mix(glass, mix(float3(0.009), silver, focus), max(mark, registration * hashMarks) * distanceFade * 0.82);
+    glass *= 1.0 - 0.37 * bevel * (1.0 - rim);
+    glass += env * (0.13 + 0.72 * fresnel);
+    glass += edgeColor * ((0.24 + 0.81 * glint) * rim + (0.63 - 0.31 * glint) * innerRim);
+    glass += edgeColor * (0.24 * strip + 0.13 * side) * (0.64 + 0.36 * glint);
+    // On overlapping leaves the illuminated edge is the silhouette of the nearer plate.
+    float toward = -s.sigmaAAndSign.w * uv.x * sign(cos(s.sizeAndAngles.z));
+    float facingLight = smoothstep(0.04, 0.92, toward) * exp(-insetPt / 6.0);
+    float gap = abs(in.screenUV.x * s.originAndViewport.z - g.focalCenterAndRad.x);
+    float reach = 0.52 * g.focalCenterAndRad.z * g.inspectTransform.x;
+    float contact = 0.74 * exp(-abs(gap - reach) / 8.0) * band;
+    float spill = s.opticalParams.z * g.focalLightColor.w * max(facingLight, contact);
+    glass = mix(glass, glass * tint + tint * (0.42 + band), spill);
     float3 capsule = mix(float3(0.003, 0.004, 0.006), float3(0.018, 0.025, 0.028), upper);
     float3 color = mix(glass, capsule + silver * rim * 0.14, s.shapeParams.w);
-    float alpha = coverage * opacity * mix(0.48 + 0.52 * distanceFade, 1.0, s.shapeParams.w);
+    float alpha = coverage * opacity * mix(0.64 + 0.36 * distanceFade, 1.0, s.shapeParams.w);
     return float4(color * alpha, alpha);
 }
 
@@ -534,7 +555,7 @@ fragment float4 slArchive_labelFragment(
         return float4(gSample.rgb * cardOpacity * saturate(u.style.z), a);
     }
 
-    // Mode 0: Front-parallel floating glass label (134x86 browse, 166x108 inspect, Spec 5.5)
+    // Front-parallel lens. Only the scene behind the ink goes through the blur pyramid.
     float sdf = sdRoundedBox(localPt, halfSize, cornerR);
     float aa = max(fwidth(sdf), 0.35);
     float mask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, sdf);
@@ -550,20 +571,22 @@ fragment float4 slArchive_labelFragment(
 
     float3 blurredBehind = behindBlurTex.sample(linSampler, sampleUV).rgb;
     float3 sharpBehind = behindTex.sample(linSampler, sampleUV).rgb;
-    float3 sampled = mix(blurredBehind, sharpBehind, 0.22 + 0.48 * bevel);
+    float3 sampled = mix(blurredBehind, sharpBehind, 0.095 + 0.53 * bevel);
     float lum = dot(sampled, float3(0.2126, 0.7152, 0.0722));
     float2 uv = localPt / halfSize;
-    float sheen = smoothstep(-0.3, 1.35, -uv.x - uv.y);
-    float3 glassBody = sampled * (0.94 / (1.0 + 4.1 * lum));
-    glassBody += float3(0.01, 0.012, 0.016) + u.style.w * sheen * float3(0.34, 0.4, 0.46);
-    glassBody += u.accentLinear.rgb * (0.018 + 0.018 * uv.x) + 0.038 * bevel;
+    float diagonal = uv.x + 0.68 * uv.y;
+    float sheen = exp(-2.2 * (diagonal + 0.79) * (diagonal + 0.79));
+    float clearSide = smoothstep(0.18, 0.99, uv.x);
+    float3 glassBody = sampled * (1.1 / (1.0 + mix(5.8, 1.2, clearSide) * lum));
+    glassBody += float3(0.022, 0.027, 0.035) + float3(0.31, 0.35, 0.42) * (u.style.w * sheen);
+    glassBody += u.accentLinear.rgb * (0.009 + 0.043 * clearSide) + 0.082 * bevel;
 
-    // 1px bright top-left edge, 0.5px backlit bottom-right edge
     float pxPt = 1.0 / max(1.0, u.viewportAndFlags.z);
-    float topLeftSide = saturate((-grad.x - grad.y) * 0.5 + 0.5);
-    float rimWidth = mix(0.5 * pxPt, 1.15 * pxPt, topLeftSide);
-    float rimMask = 1.0 - smoothstep(0.0, max(aa, rimWidth), distInside);
-    glassBody += mix(float3(0.32, 0.35, 0.42), float3(0.96, 0.98, 1.0), topLeftSide) * (rimMask * 0.39);
+    float topLeftSide = saturate(0.50 - 0.34 * grad.x - 0.43 * grad.y);
+    float rimWidth = mix(0.85, 1.9, topLeftSide) * pxPt;
+    float rimMask = 1.0 - smoothstep(0.12, max(aa, rimWidth), distInside);
+    glassBody += mix(float3(0.23, 0.30, 0.39), float3(0.97, 1.0, 1.0), topLeftSide) * rimMask;
+    glassBody += float3(0.09, 0.12, 0.14) * topLeftSide * exp(-distInside * 0.64);
 
     // Composite crisp pre-rendered CoreText glyph texture at exact textOpacity (zero blur on text!)
     float2 glyphUV = (localPt + halfSize) / max(halfSize * 2.0, float2(1.0));
