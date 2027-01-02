@@ -67,7 +67,7 @@ struct AnswerForm: View {
                                         )
                                     StudyText(question.choices[key] ?? "")
                                         .allowsHitTesting(false)
-                                        .foregroundStyle(selected ? SLStudyPalette.ink(for: scheme) : SLStudyPalette.ink(for: scheme))
+                                        .foregroundStyle(SLStudyPalette.ink(for: scheme))
                                     Spacer(minLength: 0)
                                     if selected {
                                         Image(systemName: "checkmark")
@@ -99,6 +99,7 @@ struct AnswerForm: View {
                             }
                             .buttonStyle(SLObsidianPressStyle())
                             .disabled(locked)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                             .accessibilityIdentifier("answer-" + key)
                         }
                     }
@@ -169,126 +170,161 @@ struct ReviewAnswer: View {
 
 struct Practice: View {
     @EnvironmentObject private var model: Learning
-    @Environment(\.colorScheme) private var scheme
     var fixed: [Int]? = nil
     @State private var localIndex = 0
-    @State private var graded: ResultItem?
-    @State private var added = false
-    private var subject: Int { model.progress.subject }
-    private var questions: [Question] {
-        if let fixed { return fixed.compactMap { model.question($0) } }
-        return model.questions.filter { $0.subject == subject }
-    }
-    private var index: Int { min(questions.count - 1, max(0, fixed == nil ? model.progress.positions[subject] ?? 0 : localIndex)) }
 
     var body: some View {
+        let subject = model.progress.subject
+        let questions = fixed?.compactMap { model.question($0) } ?? model.questions.filter { $0.subject == subject }
+        let position = fixed == nil ? (model.progress.positions[subject] ?? 0) : localIndex
+        let index = min(questions.count - 1, max(0, position))
         if questions.indices.contains(index) {
             let q = questions[index]
-            let subjectTint = SLStudyPalette.subjectColor(id: q.subject)
-            let answer = Binding(get: { model.progress.drafts[q.id] ?? Response() }, set: { model.progress.drafts[q.id] = $0 })
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack {
-                            if fixed == nil {
-                                SubjectMenu(value: $model.progress.subject)
-                            } else {
-                                SLStudyPill {
-                                    HStack(spacing: 6) {
-                                        Circle().fill(subjectTint).frame(width: 7, height: 7)
-                                        Text(model.seed.subject(q.subject)).font(.subheadline.weight(.semibold))
-                                    }
+            PracticeQuestion(q: q, index: index, count: questions.count, fixed: fixed != nil,
+                             answer: model.progress.drafts[q.id] ?? Response()) { destination in
+                if fixed == nil { model.progress.positions[subject] = destination }
+                else { localIndex = destination }
+            }
+            .id(q.id)
+        } else {
+            ContentUnavailableView("暂无题目", systemImage: "book")
+        }
+    }
+}
+
+private struct PracticeQuestion: View {
+    @EnvironmentObject private var model: Learning
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    let q: Question
+    let index: Int
+    let count: Int
+    let fixed: Bool
+    @State var answer: Response
+    let move: (Int) -> Void
+    @State private var graded: ResultItem?
+    @State private var added = false
+
+    var body: some View {
+        let subjectTint = SLStudyPalette.subjectColor(id: q.subject)
+        let marked = model.progress.bookmarked.contains(q.id)
+        let last = index + 1 == count
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        if !fixed {
+                            SubjectMenu(value: $model.progress.subject)
+                        } else {
+                            SLStudyPill {
+                                HStack(spacing: 6) {
+                                    Circle().fill(subjectTint).frame(width: 7, height: 7)
+                                    Text(model.seed.subject(q.subject)).font(.subheadline.weight(.semibold))
                                 }
                             }
-                            Spacer()
-                            Text("\(index + 1) / \(questions.count)")
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                            Button {
-                                if model.progress.bookmarked.contains(q.id) { model.progress.bookmarked.remove(q.id) }
-                                else { model.progress.bookmarked.insert(q.id) }
-                            } label: {
-                                Image(systemName: model.progress.bookmarked.contains(q.id) ? "bookmark.fill" : "bookmark")
-                                    .foregroundStyle(model.progress.bookmarked.contains(q.id) ? subjectTint : SLStudyPalette.ink(for: scheme))
-                                    .frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("标记到错题本")
                         }
-                        .id("top")
-
-                        ProgressView(value: Double(index + 1), total: Double(questions.count))
-                            .tint(subjectTint)
-
-                        AnswerForm(question: q, answer: answer, locked: graded != nil).id(q.id)
-
-                        if let result = graded, result.question == q.id {
-                            ReviewAnswer(q: q, result: result) { score in
-                                if let i = model.progress.practice.firstIndex(where: { $0.id == result.id }) {
-                                    var next = result
-                                    next.score = score
-                                    next.status = score == next.total ? "correct" : score == 0 ? "wrong" : "partial"
-                                    model.progress.practice[i] = next
-                                    graded = next
-                                }
-                            }
-                            .id("review")
-
-                            Button {
-                                model.progress.cards.insert(
-                                    Card(
-                                        id: (model.progress.cards.map(\.id).min() ?? 0) - 1,
-                                        subject_id: q.subject,
-                                        front_md: q.text,
-                                        back_md: q.solution + "\n" + q.why,
-                                        mnemonic_hint: ""
-                                    ),
-                                    at: 0
-                                )
-                                added = true
-                            } label: {
-                                SLStudyPill {
-                                    Label(added ? "已加入背卡" : "制成背卡", systemImage: added ? "checkmark" : "rectangle.stack.badge.plus")
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(added)
+                        Spacer()
+                        Text("\(index + 1) / \(count)")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                        Button {
+                            if marked { model.progress.bookmarked.remove(q.id) }
+                            else { model.progress.bookmarked.insert(q.id) }
+                        } label: {
+                            Image(systemName: marked ? "bookmark.fill" : "bookmark")
+                                .foregroundStyle(marked ? subjectTint : SLStudyPalette.ink(for: scheme))
+                                .frame(width: 44, height: 44)
                         }
+                        .accessibilityLabel(marked ? "取消错题标记" : "标记到错题本")
+                        .accessibilityAddTraits(marked ? .isSelected : [])
                     }
-                    .padding(20)
+
+                    ProgressView(value: Double(index + 1), total: Double(count))
+                        .tint(subjectTint)
+
+                    AnswerForm(question: q, answer: $answer, locked: graded != nil)
+
+                    if let result = graded {
+                        ReviewAnswer(q: q, result: result) { score in
+                            if let i = model.progress.practice.firstIndex(where: { $0.id == result.id }) {
+                                var next = result
+                                next.score = score
+                                next.status = score == next.total ? "correct" : score == 0 ? "wrong" : "partial"
+                                model.progress.practice[i] = next
+                                graded = next
+                            }
+                        }
+                        .id("review")
+
+                        Button {
+                            model.progress.cards.insert(
+                                Card(
+                                    id: (model.progress.cards.map(\.id).min() ?? 0) - 1,
+                                    subject_id: q.subject,
+                                    front_md: q.text,
+                                    back_md: q.solution + "\n" + q.why,
+                                    mnemonic_hint: ""
+                                ),
+                                at: 0
+                            )
+                            added = true
+                        } label: {
+                            SLStudyPill {
+                                Label(added ? "已加入背卡" : "制成背卡", systemImage: added ? "checkmark" : "rectangle.stack.badge.plus")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(added)
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: q.id) { _, _ in graded = nil; added = false; proxy.scrollTo("top", anchor: .top) }
-                .safeAreaInset(edge: .bottom) {
-                    SLStudyActionBar {
-                        HStack(spacing: 10) {
-                            Button { move(-1) } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                                    .frame(width: 44, height: 44)
-                                    .background(scheme == .dark ? Color.white.opacity(0.08) : SLMistPalette.ceramicGrey, in: Circle())
-                            }
-                            .buttonStyle(SLObsidianPressStyle())
-                            .disabled(index == 0)
-                            .opacity(index == 0 ? 0.35 : 1)
-                            .accessibilityLabel("上一题")
+                .padding(20)
+                .id("question")
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: answer.choices) { _, _ in saveDraft() }
+            .task(id: answer.words) {
+                guard q.choices.isEmpty else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled { saveDraft() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { saveDraft() }
+            }
+            .onDisappear { saveDraft() }
+            .onChange(of: graded?.id) { _, _ in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                    proxy.scrollTo(graded == nil ? "question" : "review", anchor: .top)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                SLStudyActionBar {
+                    HStack(spacing: 10) {
+                        Button { move(index - 1) } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                                .frame(width: 44, height: 44)
+                                .background(scheme == .dark ? Color.white.opacity(0.08) : SLMistPalette.ceramicGrey, in: Circle())
+                        }
+                        .buttonStyle(SLObsidianPressStyle())
+                        .disabled(index == 0)
+                        .opacity(index == 0 ? 0.35 : 1)
+                        .accessibilityLabel("上一题")
 
-                            if graded == nil {
-                                MainButton(title: "提交作答", icon: "checkmark") {
-                                    guard let result = model.grade(q, answer.wrappedValue) else { return }
-                                    model.progress.practice.insert(result, at: 0)
-                                    graded = result
-                                    DispatchQueue.main.async { withAnimation { proxy.scrollTo("review", anchor: .center) } }
-                                }
-                                .disabled(!answer.wrappedValue.answered)
-                                .accessibilityIdentifier("submit")
-                            } else {
-                                MainButton(title: index + 1 == questions.count ? "从头练习" : "下一题", icon: "arrow.right") {
-                                    move(index + 1 == questions.count ? -index : 1)
-                                }
+                        if graded == nil {
+                            MainButton(title: "提交作答", icon: "checkmark") {
+                                guard let result = model.grade(q, answer) else { return }
+                                graded = result
+                                var progress = model.progress
+                                progress.drafts.removeValue(forKey: q.id)
+                                progress.practice.insert(result, at: 0)
+                                model.progress = progress
                             }
-
-                            Button { move(1) } label: {
+                            .disabled(!answer.answered)
+                            .accessibilityIdentifier("submit")
+                            Button { move(index + 1) } label: {
                                 Image(systemName: "chevron.right")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(SLStudyPalette.ink(for: scheme))
@@ -296,27 +332,36 @@ struct Practice: View {
                                     .background(scheme == .dark ? Color.white.opacity(0.08) : SLMistPalette.ceramicGrey, in: Circle())
                             }
                             .buttonStyle(SLObsidianPressStyle())
-                            .disabled(index + 1 == questions.count)
-                            .opacity(index + 1 == questions.count ? 0.35 : 1)
+                            .disabled(last)
+                            .opacity(last ? 0.35 : 1)
                             .accessibilityLabel("下一题")
+                        } else if last && fixed {
+                            MainButton(title: "完成练习", icon: "checkmark") { dismiss() }
+                        } else {
+                            MainButton(title: last ? "从头练习" : "下一题", icon: "arrow.right") {
+                                if count == 1 {
+                                    graded = nil
+                                    answer = Response()
+                                } else {
+                                    move(last ? 0 : index + 1)
+                                }
+                            }
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
             }
-        } else {
-            ContentUnavailableView("暂无题目", systemImage: "book")
         }
     }
 
-    private func move(_ offset: Int) {
-        let destination = index + offset
-        if let graded { model.progress.drafts.removeValue(forKey: graded.question) }
-        graded = nil
-        added = false
-        if fixed == nil { model.progress.positions[subject] = destination }
-        else { localIndex = destination }
+    // Learning saves the entire progress file on mutation. Coalesce typing, but flush on exit.
+    private func saveDraft() {
+        guard graded == nil else { return }
+        let saved = model.progress.drafts[q.id] ?? Response()
+        if answer.words != saved.words || answer.choices != saved.choices {
+            model.progress.drafts[q.id] = answer.answered ? answer : nil
+        }
     }
 }
 
@@ -324,33 +369,32 @@ struct Mistakes: View {
     @EnvironmentObject private var model: Learning
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
-    @State private var subjectFilter: Int
-
-    init(initialSubject: Int = 0) {
-        _subjectFilter = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
-    }
+    @Binding var subjectFilter: Int
+    @State private var retry: [Int]?
 
     var body: some View {
         let allErrors = model.errors
         let scopedErrors = subjectFilter == 0 ? allErrors : allErrors.filter { $0.subject == subjectFilter }
-        let items = query.isEmpty
-            ? scopedErrors
-            : scopedErrors.filter { $0.text.localizedCaseInsensitiveContains(query) }
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = keyword.isEmpty ? scopedErrors : scopedErrors.filter { $0.text.localizedCaseInsensitiveContains(keyword) }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if subjectFilter != 0 {
-                    HStack {
-                        SubjectMenu(value: $subjectFilter, all: true)
-                        Spacer()
-                        Button("全部科目") { subjectFilter = 0 }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(SLStudyPalette.accent(for: scheme))
-                    }
+                HStack {
+                    SubjectMenu(value: $subjectFilter, all: true)
+                    Spacer()
+                    Text("\(items.count) 道错题")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                 }
-                if !items.isEmpty {
-                    NavigationLink {
-                        Practice(fixed: items.map(\.id))
-                    } label: {
+                if items.isEmpty {
+                    ContentUnavailableView(
+                        scopedErrors.isEmpty ? "还没有错题" : "没有匹配的错题",
+                        systemImage: "bookmark",
+                        description: Text(scopedErrors.isEmpty ? "错答和手动标记的题目会保存在这里。" : "试试换一个关键词重新搜索。")
+                    )
+                    .padding(.top, 40)
+                } else {
+                    Button { retry = items.map(\.id) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "arrow.clockwise")
                                 .font(.headline)
@@ -368,12 +412,10 @@ struct Mistakes: View {
                     .buttonStyle(SLObsidianPressStyle())
 
                     SLStudyCard(cornerRadius: 24, padding: 0) {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { idx, q in
                                 if idx > 0 { SLStudyDivider(horizontalInset: 16) }
-                                NavigationLink {
-                                    Practice(fixed: [q.id])
-                                } label: {
+                                Button { retry = [q.id] } label: {
                                     HStack(alignment: .top, spacing: 12) {
                                         RoundedRectangle(cornerRadius: 2)
                                             .fill(SLStudyPalette.subjectColor(id: q.subject))
@@ -413,19 +455,8 @@ struct Mistakes: View {
         .slStudyBackdrop(.studioPaper)
         .accessibilityIdentifier("mistakes-view")
         .searchable(text: $query, prompt: "搜索错题")
-        .overlay {
-            if items.isEmpty {
-                ContentUnavailableView(
-                    scopedErrors.isEmpty ? "还没有错题" : "没有匹配的错题",
-                    systemImage: "bookmark",
-                    description: Text(
-                        scopedErrors.isEmpty
-                            ? "错答和手动标记的题目会保存在这里。"
-                            : "试试换一个关键词重新搜索。"
-                    )
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+        .navigationDestination(item: $retry) { ids in
+            Practice(fixed: ids).navigationTitle("错题练习")
         }
     }
 }

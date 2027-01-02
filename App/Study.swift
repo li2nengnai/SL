@@ -1,19 +1,56 @@
 import SwiftUI
 import WebKit
 
+struct SLStudyScope {
+    var subject = 0 {
+        didSet {
+            if expandedSubject != nil { expandedSubject = subject > 0 ? subject : nil }
+        }
+    }
+    var kind = 0
+    var expandedSubject: Int?
+    var gallerySource: String?
+
+    func zoomSource(for route: String, path: [String], module: String?) -> String? {
+        if route == SLStudyHall.subjectsRoute { return module }
+        return path.contains(SLStudyHall.subjectsRoute) ? gallerySource : nil
+    }
+
+    static func pocket(_ subject: Int) -> String { "pocket-\(subject)" }
+}
+
+enum SLStudyMotion {
+    static let settle = Animation.spring(response: 0.34, dampingFraction: 0.88)
+}
+
+extension View {
+    func slStudyDepth(covered: Bool) -> some View {
+        modifier(SLStudyDepth(covered: covered))
+    }
+}
+
+private struct SLStudyDepth: ViewModifier {
+    let covered: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { Color.black.opacity(covered ? 0.24 : 0).ignoresSafeArea().allowsHitTesting(false) }
+            .scaleEffect(covered && !reduceMotion ? 0.96 : 1)
+            .animation(reduceMotion ? nil : SLStudyMotion.settle, value: covered)
+    }
+}
+
 struct StudyView: View {
     @EnvironmentObject private var learning: Learning
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let start: String
-    var initialSubjectFilter: Int = 0
 
     @Namespace private var archiveZoomNamespace
     @State private var path: [String] = []
     @State private var hallCache = SLStudyHallCache()
     @State private var hallFocusedIndex: Int = SLStudyHallSnapshot.defaultFocusIndex
-    @State private var hallSubjectFilter: Int = 0
-    @State private var didSeedSubjectFilter = false
+    @State private var hallScope = SLStudyScope()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -24,7 +61,7 @@ struct StudyView: View {
                 },
                 hallCache: hallCache,
                 hallFocusedIndex: $hallFocusedIndex,
-                hallSubjectFilter: $hallSubjectFilter,
+                hallScope: $hallScope,
                 zoomNamespace: archiveZoomNamespace,
                 isHallActive: path.isEmpty
             )
@@ -57,25 +94,17 @@ struct StudyView: View {
                     },
                     hallCache: hallCache,
                     hallFocusedIndex: $hallFocusedIndex,
-                    hallSubjectFilter: $hallSubjectFilter,
-                    zoomNamespace: archiveZoomNamespace
+                    hallScope: $hallScope,
+                    zoomNamespace: archiveZoomNamespace,
+                    isHallActive: path.last == route
                 )
                 .toolbar(route == "/" ? .hidden : .visible, for: .navigationBar)
                 .modifier(
                     SLStudyZoomDestinationModifier(
-                        source: hallCache.current?.items[hallFocusedIndex].route,
-                        namespace: archiveZoomNamespace,
-                        enabled: !reduceMotion && route == SLStudyHall.subjectsRoute
+                        source: hallScope.zoomSource(for: route, path: path, module: hallCache.current?.items[hallFocusedIndex].route),
+                        namespace: archiveZoomNamespace
                     )
                 )
-            }
-        }
-        .onAppear {
-            if !didSeedSubjectFilter {
-                didSeedSubjectFilter = true
-                if (0...4).contains(initialSubjectFilter) {
-                    hallSubjectFilter = initialSubjectFilter
-                }
             }
         }
         .alert("学习记录", isPresented: Binding(get: { learning.storageError != nil }, set: { if !$0 { learning.storageError = nil } })) {
@@ -87,10 +116,10 @@ struct StudyView: View {
 struct SLStudyZoomDestinationModifier: ViewModifier {
     let source: String?
     let namespace: Namespace.ID
-    let enabled: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), enabled, let source {
+        if #available(iOS 18.0, *), !reduceMotion, let source {
             content.navigationTransition(.zoom(sourceID: source, in: namespace))
         } else {
             content
@@ -103,7 +132,9 @@ struct StudyPage: View {
     let onNavigate: (String) -> Void
     let hallCache: SLStudyHallCache
     @Binding var hallFocusedIndex: Int
-    @Binding var hallSubjectFilter: Int
+    @Binding var hallScope: SLStudyScope
+    @State private var labSubject = 0
+    @State private var expandedLabSubject: Int?
     let zoomNamespace: Namespace.ID
     var isHallActive = true
     @EnvironmentObject private var desk: Desk
@@ -125,25 +156,36 @@ struct StudyPage: View {
         Group {
             switch route {
             case SLStudyHall.subjectsRoute:
-                let snapshot = hallCache.snapshot(from: learning)
+                let snapshot = hallCache.snapshot(from: learning, active: isHallActive)
+                let item = snapshot.items[hallFocusedIndex]
                 SLHallPocketGallery(
                     snapshot: snapshot,
-                    focusedItem: snapshot.items[hallFocusedIndex],
-                    onOpenSubjectModule: { route, sid in
+                    focusedItem: item,
+                    subject: item.fixedSubjectID == nil ? $hallScope.subject : $labSubject,
+                    kind: $hallScope.kind,
+                    expanded: item.fixedSubjectID == nil ? $hallScope.expandedSubject : $expandedLabSubject,
+                    zoomNamespace: zoomNamespace,
+                    onOpenSubjectModule: { route, sid, source in
+                        hallScope.gallerySource = source
                         applySubjectScope(route: route, subjectID: sid)
                         onNavigate(route)
                     }
                 )
-            case "/practice": Practice()
-            case "/flashcards": ReviewCards()
-            case "/mock-exam": Exams(initialSubject: hallSubjectFilter)
+                .slStudyDepth(covered: !isHallActive)
+            case "/practice":
+                Practice()
+                    .onChange(of: learning.progress.subject) { _, value in hallScope.subject = value }
+            case "/flashcards":
+                ReviewCards()
+                    .onChange(of: learning.progress.cardSubject) { _, value in hallScope.subject = max(0, value) }
+            case "/mock-exam": Exams(subject: $hallScope.subject)
             case "/history": History()
-            case "/wrong-book": Mistakes(initialSubject: hallSubjectFilter)
-            case "/knowledge": Knowledge(initialTab: 0, initialSubject: hallSubjectFilter)
+            case "/wrong-book": Mistakes(subjectFilter: $hallScope.subject)
+            case "/knowledge": Knowledge(initialTab: 0, scope: $hallScope)
             case "/knowledge/notes", "/knowledge/topics":
                 Knowledge(initialTab: route == "/knowledge/topics" ? 1 : 0,
-                          initialSubject: hallSubjectFilter, showsList: true)
-            case "/knowledge/map": Knowledge(initialTab: 2, initialSubject: hallSubjectFilter)
+                          scope: $hallScope, showsList: true)
+            case "/knowledge/map": Knowledge(initialTab: 2, scope: $hallScope)
             case "/plan": Focus()
             case "/policy": Schools()
             case "/it-lab": BinaryLab()
@@ -154,12 +196,13 @@ struct StudyPage: View {
             case "/index": StudyIndex()
             default:
                 SLStudyHall(
-                    snapshot: hallCache.snapshot(from: learning),
+                    snapshot: hallCache.snapshot(from: learning, active: isHallActive),
                     focusedIndex: $hallFocusedIndex,
                     onNavigate: onNavigate,
                     zoomNamespace: zoomNamespace,
                     isRenderingActive: isHallActive
                 )
+                .slStudyDepth(covered: !isHallActive)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -169,7 +212,7 @@ struct StudyPage: View {
         .onAppear {
             let canonicalRoute = route.hasPrefix("/knowledge/") ? "/knowledge" : route
             let targetID = canonicalRoute == "/math" ? "graph" : canonicalRoute
-            if desk.data.tool(targetID) != nil {
+            if desk.data.active.recent.first != targetID, desk.data.tool(targetID) != nil {
                 desk.data.touch(targetID)
             }
             if ["/practice", "/flashcards", "/mock-exam", "/knowledge"].contains(canonicalRoute) && learning.progress.lastTask != canonicalRoute {
@@ -184,8 +227,8 @@ struct StudyPage: View {
             if learning.progress.subject != subjectID { learning.progress.subject = subjectID }
         case "/flashcards":
             if learning.progress.cardSubject != subjectID { learning.progress.cardSubject = subjectID }
-        case "/knowledge/notes", "/knowledge/topics", "/knowledge/map", "/wrong-book", "/mock-exam":
-            hallSubjectFilter = subjectID
+        case "/knowledge/notes", "/knowledge/topics":
+            hallScope.subject = subjectID
         default:
             break
         }
@@ -245,6 +288,8 @@ struct SubjectMenu: View {
                 }
             }
         }
+        .accessibilityLabel(value == 0 ? "全部科目" : study.seed.subject(value))
+        .accessibilityHint("切换科目")
         .accessibilityIdentifier("subject")
     }
 }

@@ -3,6 +3,46 @@ import SwiftUI
 import UIKit
 
 extension Learning {
+    private func checkKnowledgeLayout() {
+        let all = SLKnowledgeLayout(seed: seed, subjectID: 0)
+        let layouts = seed.subjects.map { SLKnowledgeLayout(seed: seed, subjectID: $0.id) }
+        precondition(Set(all.nodes.map(\.id)) == Set(seed.knowledge_nodes.map(\.id)))
+        precondition(all.edges.count == 153)
+        precondition(layouts.flatMap(\.nodes).count == 88)
+        precondition(layouts.flatMap(\.edges).count == 153)
+        precondition(SLKnowledgeLayout.zoom(0.1) == 0.7 && SLKnowledgeLayout.zoom(4) == 2.2)
+        let size = CGSize(width: 320, height: 300)
+        let anchor = UnitPoint(x: 0.6, y: 0.4)
+        for graph in layouts + [all] {
+            precondition(graph.positions.count == graph.nodes.count)
+            precondition(graph.positions.values.allSatisfy {
+                $0.x >= 0 && $0.x <= graph.contentSize.width && $0.y >= 0 && $0.y <= graph.contentSize.height
+            })
+            let edge = graph.bounded(offset: CGSize(width: 10000, height: -10000), in: size, scale: 1)
+            precondition(edge.height <= 0 && edge.width >= 0)
+            precondition(graph.bounded(offset: edge, in: size, scale: 1) == edge)
+            let a = graph.origin(in: size, offset: .zero, scale: 1, zoom: 1, anchor: anchor, drag: .zero)
+            let b = graph.origin(in: size, offset: .zero, scale: 1, zoom: 1.5, anchor: anchor, drag: .zero)
+            precondition(abs((192 - a.width) * 1.5 - (192 - b.width)) < 0.01)
+            precondition(abs((120 - a.height) * 1.5 - (120 - b.height)) < 0.01)
+        }
+    }
+
+    private func checkStudyScope() {
+        var scope = SLStudyScope()
+        scope.subject = 2
+        scope.expandedSubject = 2
+        scope.subject = 3
+        precondition(scope.expandedSubject == 3)
+        let gallery = SLStudyHall.subjectsRoute
+        scope.gallerySource = SLStudyScope.pocket(3)
+        precondition(scope.zoomSource(for: gallery, path: [gallery], module: "/practice") == "/practice")
+        precondition(scope.zoomSource(for: "/practice", path: [gallery, "/practice"], module: "/practice") == SLStudyScope.pocket(3))
+        precondition(scope.zoomSource(for: "/practice", path: ["/practice"], module: "/practice") == nil)
+        scope.subject = 0
+        precondition(scope.expandedSubject == nil)
+    }
+
     func checkOfflineStudy() throws {
         RemoteClient.checkRemoteProtocol()
         let original = progress
@@ -151,6 +191,9 @@ extension Learning {
             }
             precondition(src.subject_id == edge.subject_id && dst.subject_id == edge.subject_id)
         }
+
+        checkKnowledgeLayout()
+        checkStudyScope()
 
         // Round 2 M3: Function lab curves & derivatives
         precondition(abs(SLGraphCurve.halfSquare.value(2.0) - 2.0) < 1e-9 && abs(SLGraphCurve.halfSquare.derivative(2.0) - 2.0) < 1e-9)
@@ -383,6 +426,9 @@ extension Learning {
         precondition(midFlightP > dragPBeforeRelease && midFlightP < 1.0)
         launchCtrl.beginOrRegrabDrag(currentPull: 140, viewportHeight: 852)
         precondition(abs(launchCtrl.morphProgress - midFlightP) < 1e-6)
+        let resumedPull = launchCtrl.effectivePull(viewportHeight: 852)
+        launchCtrl.updateDrag(pull: 110, viewportHeight: 852)
+        precondition(abs(launchCtrl.effectivePull(viewportHeight: 852) - resumedPull + 30) < 1e-6)
         launchCtrl.commit(upwardVelocity: 200, viewportHeight: 852, reduceMotion: false, now: launchClock) {
             commitFinished = true
         }
@@ -398,6 +444,9 @@ extension Learning {
             closeFinished = true
         }
         precondition(launchCtrl.mode == .closing && abs(launchCtrl.morphProgress - 1.0) < 1e-6)
+        precondition(!launchCtrl.hasPresentedMorphFrame)
+        launchCtrl.markMorphFramePresented()
+        precondition(launchCtrl.hasPresentedMorphFrame)
         for _ in 0..<140 {
             launchClock += (1.0 / 120.0)
             launchCtrl.advanceClock(to: launchClock)
@@ -642,6 +691,14 @@ extension Learning {
         pocketCtrl.beginPull(articleID: topCard.articleID)
         pocketCtrl.updatePull(articleID: topCard.articleID, rawUpwardPt: 36.0, upwardVelocity: 240.0)
         precondition(!pocketCtrl.endPull(articleID: topCard.articleID, rawUpwardPt: 36.0, upwardVelocity: 240.0, reduceMotion: false, now: pocketClock))
+        pocketClock += 0.05
+        pocketCtrl.advanceClock(to: pocketClock)
+        let rebound = pocketCtrl.cardStates[topCard.articleID]?.pullPt ?? 0
+        precondition(rebound > 0 && rebound < 68)
+        pocketCtrl.beginPull(articleID: topCard.articleID)
+        pocketCtrl.updatePull(articleID: topCard.articleID, rawUpwardPt: 0, upwardVelocity: 0)
+        precondition(abs((pocketCtrl.cardStates[topCard.articleID]?.pullPt ?? 0) - rebound) < 1e-6)
+        precondition(!pocketCtrl.endPull(articleID: topCard.articleID, rawUpwardPt: 0, upwardVelocity: 0, reduceMotion: false, now: pocketClock))
         var minReboundPull: Double = 0.0
         for _ in 0..<140 {
             pocketClock += (1.0 / 120.0)
@@ -848,6 +905,7 @@ extension Learning {
         precondition(stampBase == stampSame && stampBase != stampFilter)
         progress.notes.insert(Article(id: -901, subject_id: 1, title: "初稿", raw_text_md: "内容"), at: 0)
         let stampNoteA = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
+        precondition(hallCache.snapshot(from: self, active: false) == unifiedSnap)
         let draftSnapshot = hallCache.snapshot(from: self)
         precondition(draftSnapshot.noteCount == unifiedSnap.noteCount + 1)
         progress.notes[0].title = "改稿"

@@ -125,8 +125,8 @@ enum SLNotePocketGeometry {
 
     static let expandOmega: Double = 19.5
     static let expandZeta: Double = 0.59
-    static let collapseOmega: Double = 17.5
-    static let collapseZeta: Double = 0.68
+    static let collapseOmega: Double = 21.0
+    static let collapseZeta: Double = 0.72
     static let pullLiftOmega: Double = 18.5
     static let pullLiftZeta: Double = 0.78
     static let reboundOmega: Double = 22.0
@@ -135,8 +135,8 @@ enum SLNotePocketGeometry {
     static let slotReorderZeta: Double = 0.84
     static let concealOmega: Double = 20.0
     static let concealZeta: Double = 0.86
-    static let expandStaggerSec: Double = 0.042
-    static let collapseStaggerSec: Double = 0.020
+    static let expandStaggerSec: Double = 0.032
+    static let collapseStaggerSec: Double = 0.014
     static let maxCollapseSinkRatio: Double = -0.08
     static let maxExpandOvershootRatio: Double = 1.16
     static let maxReboundOvershootPt: CGFloat = 3.0
@@ -777,6 +777,7 @@ final class SLNotePocketController: ObservableObject {
 
     private(set) var orderedArticleIDs: [Int] = []
     private var holdsPreview = false
+    private var pullOrigin: CGFloat = 0
     private var concealVel: Double = 0.0
     private var concealSpring: (spring: SLArchiveSpring, start: CFTimeInterval)? = nil
     private var expandSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
@@ -961,7 +962,7 @@ final class SLNotePocketController: ObservableObject {
         for (idx, id) in orderedArticleIDs.enumerated() {
             let st = cardStates[id] ?? CardAnimState()
             let orderIdx = expanded ? idx : max(0, count - 1 - idx)
-            let delay = Double(orderIdx) * stepDelay
+            let delay = abs(st.expandVel) > 0.01 ? 0 : Double(orderIdx) * stepDelay
             expandSprings[id] = (
                 SLArchiveSpring(omega: omega, zeta: zeta, initialPosition: st.expand, initialVelocity: st.expandVel, target: target),
                 now + delay
@@ -1074,13 +1075,14 @@ final class SLNotePocketController: ObservableObject {
         pullSprings.removeValue(forKey: articleID)
         pullingArticleID = articleID
         var st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
+        pullOrigin = CGFloat(max(0, st.pullPt))
         st.pullVel = 0
         cardStates[articleID] = st
     }
 
     func updatePull(articleID: Int, rawUpwardPt: CGFloat, upwardVelocity: CGFloat) {
         guard pullingArticleID == articleID else { return }
-        let disp = Double(SLNotePocketGeometry.pullDisplacement(rawUpward: rawUpwardPt))
+        let disp = Double(SLNotePocketGeometry.pullDisplacement(rawUpward: pullOrigin + rawUpwardPt))
         var st = cardStates[articleID] ?? CardAnimState(expand: 1.0)
         st.pullPt = disp
         st.pullVel = Double(upwardVelocity)
@@ -1328,10 +1330,11 @@ final class SLNotePocketController: ObservableObject {
             for other in relief.indices where other != idx {
                 let r = relief[other]
                 guard r > 0.001 else { continue }
-                let dist = CGFloat(idx - other)
-                give += r / dist
+                let otherSlot = cardStates[pool[order[other]].id]?.slotIndex ?? Double(other)
+                let dist = CGFloat(slotPos - otherSlot)
+                give += r * dist / max(1, dist * dist)
                 let clearance = SLStudyLaunchGeometry.smoothstep(edge0: 0.08, edge1: 0.92, x: r)
-                neighborDuck += clearance / (1 + 0.12 * (abs(dist) - 1))
+                neighborDuck += clearance / (1 + 0.12 * max(0, abs(dist) - 1))
             }
             let activeMask = (1 - relief[idx]) * posExp
             give *= activeMask
@@ -1437,9 +1440,11 @@ struct SLNotePocketShelfView: View {
     var moduleMetrics: [Int: SLSubjectModuleMetric] = [:]
     var highlightedSubjectID: Int? = nil
     var hasActiveSpotlightScope: Bool = false
+    var zoomNamespace: Namespace.ID? = nil
     let onOpenArticle: (Article) -> Void
 
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @State private var closingSubjectID: Int?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -1468,7 +1473,7 @@ struct SLNotePocketShelfView: View {
                             pocket(group, width: width)
                                 .frame(width: width, height: pitch, alignment: .bottom)
                                 .position(x: (column + 0.5) * width, y: CGFloat(index + 1) * pitch / 2)
-                                .zIndex(expandedSubjectID == group.subjectID ? 1 : 0)
+                                .zIndex(expandedSubjectID == group.subjectID ? 2 : (closingSubjectID == group.subjectID ? 1 : 0))
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
@@ -1478,6 +1483,7 @@ struct SLNotePocketShelfView: View {
                 .frame(maxWidth: .infinity)
             }
         }
+        .onChange(of: expandedSubjectID) { old, _ in closingSubjectID = old }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -1487,7 +1493,7 @@ struct SLNotePocketShelfView: View {
 
     private func pocket(_ group: SLNotePocketGroup, width: CGFloat) -> some View {
         let metric = moduleMetrics[group.subjectID]
-        let isFocused = (highlightedSubjectID == group.subjectID) || (metric?.isBoundTarget == true)
+        let isFocused = highlightedSubjectID.map { $0 == group.subjectID } ?? (metric?.isBoundTarget == true)
         let isDimmed = hasActiveSpotlightScope && !isFocused && (expandedSubjectID != group.subjectID)
         return SLNotePocketUnitView(
             group: group,
@@ -1503,6 +1509,7 @@ struct SLNotePocketShelfView: View {
             },
             onOpenArticle: onOpenArticle
         )
+        .slArchiveZoomSource(id: SLStudyScope.pocket(group.subjectID), in: zoomNamespace)
     }
 }
 
@@ -1563,7 +1570,7 @@ private struct SLNotePocketUnitView: View {
             controller.syncArticles(group.previewArticles, reduceMotion: true)
             if isExpanded {
                 liveMetalMounted = true
-                controller.setExpanded(true, reduceMotion: reduceMotion)
+                controller.setExpanded(true, reduceMotion: true)
             }
         }
         .onChange(of: group.previewArticles.map(\.id)) { _, _ in
@@ -1594,6 +1601,7 @@ private struct SLNotePocketUnitView: View {
             }
         }
         .onDisappear {
+            controller.dropLiftedCard(reduceMotion: true)
             controller.pause()
             if !isExpanded {
                 liveMetalMounted = false
@@ -1692,7 +1700,7 @@ private struct SLNotePocketUnitView: View {
             }
             .frame(width: renderW, height: targetH)
 
-            if showFocusRim {
+            if appearance == .archiveHall {
                 SLPocketShape()
                     .strokeBorder(
                         LinearGradient(
@@ -1709,6 +1717,8 @@ private struct SLNotePocketUnitView: View {
                     .frame(width: pocketW, height: wallH)
                     .padding(.bottom, bottomPad)
                     .shadow(color: focusRimStrong ? hallAccent.opacity(0.24) : .clear, radius: 7, y: 1)
+                    .opacity(showFocusRim ? 1 : 0)
+                    .animation(reduceMotion ? nil : SLStudyMotion.settle, value: showFocusRim)
                     .allowsHitTesting(false)
             }
 
@@ -1743,9 +1753,9 @@ private struct SLNotePocketUnitView: View {
             }
         }
         .frame(width: slotW, height: targetH)
-        .opacity(isDimmedSubject ? 0.54 : 1.0)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isDimmedSubject)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isFocusedSubject)
+        .opacity(isDimmedSubject ? 0.70 : 1.0)
+        .animation(reduceMotion ? nil : SLStudyMotion.settle, value: isDimmedSubject)
+        .animation(reduceMotion ? nil : SLStudyMotion.settle, value: isFocusedSubject)
         .shadow(color: .black.opacity(appearance == .archiveHall ? 0.26 : 0.13), radius: 2 * scale, y: 2 * scale)
         .shadow(color: .black.opacity(appearance == .archiveHall ? 0.34 : 0.17), radius: 9 * scale, y: 7 * scale)
         .frame(width: slotW, height: expandedH, alignment: .bottom)
@@ -1782,7 +1792,7 @@ private struct SLNotePocketUnitView: View {
             if SLPocketStaticSnapshotCache.shared.cachedImage(forKey: key) != nil {
                 return
             }
-            if let baked = await SLPocketStaticSnapshotCache.shared.snapshotAsync(for: frame, key: key) {
+            if let baked = await SLPocketStaticSnapshotCache.shared.snapshotAsync(for: frame, key: key), !Task.isCancelled {
                 asyncSnapshotKey = key
                 asyncSnapshot = baked
             }
@@ -1912,7 +1922,9 @@ private struct SLNotePocketUnitView: View {
                         .foregroundStyle(primaryTextCol)
                 }
                 Text(subtitle)
-                    .font(.system(size: max(9, pocketWidth * 0.043), weight: .medium, design: .monospaced))
+                    .contentTransition(.interpolate)
+                    .animation(reduceMotion ? nil : SLStudyMotion.settle, value: subtitle)
+                    .font(.system(size: max(10, pocketWidth * 0.046), weight: .medium, design: .monospaced))
                     .foregroundStyle(secondaryTextCol)
             }
             .shadow(color: isHall ? .black.opacity(0.38) : .clear, radius: 1.5, y: 1)

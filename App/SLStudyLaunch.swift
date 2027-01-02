@@ -409,6 +409,11 @@ final class SLStudyLaunchController: ObservableObject {
         morphProgress = min(1.0, max(0.0, nextP))
     }
 
+    // A re-grab starts at the displayed position, even when the new finger travels downward.
+    func effectivePull(viewportHeight: CGFloat) -> CGFloat {
+        SLStudyLaunchSpec.verticalLockDistance + morphProgress * SLStudyLaunchGeometry.travelDistance(forViewportHeight: viewportHeight)
+    }
+
     /// Release above threshold: critically damped spring `ω = 21, ζ = 1.00` from current `(p, v/D)` to `1`.
     func commit(
         upwardVelocity: CGFloat,
@@ -461,7 +466,7 @@ final class SLStudyLaunchController: ObservableObject {
     ) {
         morphProgress = 1.0
         morphVelocity = 0
-        hasPresentedMorphFrame = true
+        hasPresentedMorphFrame = false
         launchTransition(
             mode: .closing,
             target: 0.0,
@@ -714,7 +719,7 @@ struct SLUniversalActionPanel: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var dragOffset: CGFloat = 0
+    @GestureState private var dragOffset: CGFloat = 0
 
     private static let backdropMist = Color(red: 16.0 / 255.0, green: 23.0 / 255.0, blue: 36.0 / 255.0)
     private let panelShape = RoundedRectangle(cornerRadius: 30, style: .continuous)
@@ -722,7 +727,7 @@ struct SLUniversalActionPanel: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Self.backdropMist
-                .opacity(0.24)
+                .opacity(0.24 * (1 - min(0.75, Double(dragOffset) / 300)))
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onDismiss)
@@ -733,7 +738,8 @@ struct SLUniversalActionPanel: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
                 .offset(y: dragOffset)
-                .gesture(dismissDragGesture)
+                .animation(dragOffset == 0 && !reduceMotion ? SLStudyMotion.settle : nil, value: dragOffset == 0)
+                .simultaneousGesture(dismissDragGesture)
                 .transition(
                     reduceMotion
                         ? .opacity
@@ -743,22 +749,22 @@ struct SLUniversalActionPanel: View {
                 )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("universal-action-panel")
+        .accessibilityAction(.escape) { onDismiss() }
     }
 
     private var dismissDragGesture: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .local)
-            .onChanged { value in
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($dragOffset) { value, offset, _ in
                 let dy = value.translation.height
-                dragOffset = dy > 0 ? dy : dy * 0.14
+                guard offset > 0 || dy > abs(value.translation.width) * 1.25 else { return }
+                offset = max(0, dy)
             }
             .onEnded { value in
+                guard value.translation.height > abs(value.translation.width) * 1.25 else { return }
                 if value.translation.height > 56 || value.predictedEndTranslation.height > 140 {
                     onDismiss()
-                } else {
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.88)) {
-                        dragOffset = 0
-                    }
                 }
             }
     }
@@ -791,6 +797,11 @@ struct SLUniversalActionPanel: View {
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(SLUniversalRegularGlassModifier(shape: panelShape, scheme: scheme, reduceTransparency: reduceTransparency))
+        .background {
+            if activeSpaceID == "learn" {
+                panelShape.fill(scheme == .dark ? SLPalette.charcoal : SLPalette.paper)
+            }
+        }
     }
 
     @ViewBuilder
@@ -811,21 +822,23 @@ struct SLUniversalActionPanel: View {
     }
 
     private var scrollingSpaceRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(spaces) { space in
-                    spaceChip(space, flexible: false)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(spaces) { space in
+                        spaceChip(space, flexible: false).id(space.id)
+                    }
+                    addSpaceButton
                 }
-                addSpaceButton
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
+            .onAppear { proxy.scrollTo(activeSpaceID, anchor: .center) }
         }
     }
 
     private func spaceChip(_ space: Space, flexible: Bool) -> some View {
         let isCurrent = space.id == activeSpaceID
         return Button {
-            SLStudyHaptics.triggerSelection()
             onSelectSpace(space)
         } label: {
             HStack(spacing: 5) {
@@ -838,7 +851,7 @@ struct SLUniversalActionPanel: View {
             }
             .foregroundStyle(isCurrent ? Color(red: 248.0 / 255.0, green: 248.0 / 255.0, blue: 246.0 / 255.0) : Color.primary)
             .padding(.horizontal, 11)
-            .frame(maxWidth: flexible ? .infinity : nil, minHeight: 40)
+            .frame(maxWidth: flexible ? .infinity : nil, minHeight: 44)
             .background {
                 if isCurrent {
                     Capsule(style: .continuous).fill(Color.black)
@@ -946,6 +959,7 @@ struct SLUniversalActionPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(dimmed)
         .accessibilityIdentifier(id)
     }
 }

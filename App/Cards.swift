@@ -9,9 +9,9 @@ struct ReviewCards: View {
     @State private var editing: Card?
     @State private var hint = false
     @State private var now = Date()
-    private var pending: [Card] { study.dueCards(subject: study.progress.cardSubject, at: now) }
 
     var body: some View {
+        let pending = study.dueCards(subject: study.progress.cardSubject, at: now)
         VStack(spacing: 16) {
             HStack {
                 SubjectMenu(value: $study.progress.cardSubject, all: true, own: true)
@@ -23,7 +23,7 @@ struct ReviewCards: View {
                     Image(systemName: "plus")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .background(scheme == .dark ? Color.white.opacity(0.08) : SLMistPalette.ceramicGrey, in: Circle())
                 }
                 .buttonStyle(SLObsidianPressStyle())
@@ -32,40 +32,51 @@ struct ReviewCards: View {
 
             if let card = pending.first {
                 let subjectColor = SLStudyPalette.subjectColor(id: card.subject_id)
-                ScrollView {
-                    SLStudyCard(cornerRadius: 26, padding: 22) {
-                        VStack(alignment: .leading, spacing: 20) {
-                            HStack(spacing: 8) {
-                                Circle().fill(subjectColor).frame(width: 7, height: 7)
-                                Text(study.seed.subject(card.subject_id))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(subjectColor)
-                                Spacer()
-                                if card.id < 0 {
-                                    Button("编辑") { editing = card }
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
-                                }
-                            }
-
-                            StudyText(card.front_md, heading: true)
-
-                            if !card.mnemonic_hint.isEmpty {
-                                SLStudyInset(cornerRadius: 16, padding: 12) {
-                                    DisclosureGroup("记忆提示", isExpanded: $hint) {
-                                        StudyText(card.mnemonic_hint).padding(.top, 8)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        SLStudyCard(cornerRadius: 26, padding: 22) {
+                            VStack(alignment: .leading, spacing: 20) {
+                                HStack(spacing: 8) {
+                                    Circle().fill(subjectColor).frame(width: 7, height: 7)
+                                    Text(study.seed.subject(card.subject_id))
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(subjectColor)
+                                    Spacer()
+                                    if card.id < 0 {
+                                        Button("编辑") { editing = card }
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                                            .frame(minWidth: 44, minHeight: 44)
                                     }
-                                    .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                                }
+
+                                StudyText(card.front_md, heading: true)
+
+                                if !card.mnemonic_hint.isEmpty {
+                                    SLStudyInset(cornerRadius: 16, padding: 12) {
+                                        DisclosureGroup("记忆提示", isExpanded: $hint) {
+                                            StudyText(card.mnemonic_hint).padding(.top, 8)
+                                        }
+                                        .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                                        .frame(minWidth: 44, minHeight: 44)
+                                    }
+                                }
+
+                                if revealed {
+                                    SLStudyDivider().id("answer")
+                                    StudyText(card.back_md)
+                                        .transition(.opacity.combined(with: .offset(y: reduced ? 0 : 6)))
                                 }
                             }
-
-                            if revealed {
-                                SLStudyDivider()
-                                StudyText(card.back_md)
-                                    .transition(.opacity.combined(with: .offset(y: reduced ? 0 : 6)))
+                            .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
+                        }
+                    }
+                    .onChange(of: revealed) { _, visible in
+                        if visible {
+                            withAnimation(reduced ? nil : .easeOut(duration: 0.22)) {
+                                proxy.scrollTo("answer", anchor: .top)
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
                     }
                 }
                 .id(card.id)
@@ -75,7 +86,9 @@ struct ReviewCards: View {
                         ForEach(1...4, id: \.self) { rating in
                             let isGood = rating == 3
                             Button {
+                                let previousCount = study.progress.ratings.count
                                 study.review(card, rating: rating)
+                                guard study.progress.ratings.count > previousCount else { return }
                                 now = .now
                                 revealed = false
                                 hint = false
@@ -105,24 +118,37 @@ struct ReviewCards: View {
                     }
                 } else {
                     MainButton(title: "翻开答案", icon: "rectangle.portrait.rotate") {
-                        withAnimation(reduced ? nil : .snappy) { revealed = true }
+                        withAnimation(reduced ? nil : SLStudyMotion.settle) { revealed = true }
                     }
                     .accessibilityIdentifier("reveal")
                 }
             } else {
-                ContentUnavailableView(
-                    "暂时没有待背卡片",
-                    systemImage: "checkmark.circle",
-                    description: Text("到期后会自动出现，也可以添加自己的卡片。")
-                )
+                ContentUnavailableView {
+                    Label("暂时没有待背卡片", systemImage: "checkmark.circle")
+                } description: {
+                    Text("到期后会自动出现，也可以添加自己的卡片。")
+                } actions: {
+                    if study.progress.cardSubject != 0 {
+                        Button("查看全部科目") { study.progress.cardSubject = 0 }
+                    }
+                    Button("新建卡片") { adding = true }
+                }
             }
         }
         .padding(20)
-        .onChange(of: study.progress.cardSubject) { _, _ in revealed = false; hint = false }
+        .onChange(of: pending.first?.id) { _, _ in
+            revealed = false
+            hint = false
+        }
+        .onChange(of: study.progress.cardSubject) { _, _ in
+            revealed = false
+            hint = false
+            now = .now
+        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
-                if !revealed { now = .now }
+                if !Task.isCancelled && !revealed && !hint { now = .now }
             }
         }
         .sheet(isPresented: $adding) {
@@ -173,7 +199,8 @@ struct CardEditor: View {
                         else { study.progress.cards.insert(card, at: 0) }
                         dismiss()
                     }
-                    .disabled(card.front_md.isEmpty || card.back_md.isEmpty)
+                    .disabled(card.front_md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              card.back_md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

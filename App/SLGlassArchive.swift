@@ -2133,6 +2133,7 @@ struct SLGlassArchiveView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var pinchStartInspectK: Double? = nil
+    @GestureState private var pinching = false
     @State private var lastReportedGlobalRect: CGRect = .zero
 
     private var placeLabelBelowStage: Bool {
@@ -2180,7 +2181,7 @@ struct SLGlassArchiveView: View {
                             showFloatingLabel: !placeLabelBelowStage,
                             isRenderingActive: isRenderingActive && scenePhase == .active,
                             lowPower: lowPower,
-                            gestureEnabled: !isInspecting,
+                            gestureEnabled: isRenderingActive && !isInspecting,
                             onPanBegan: {
                                 focusController.beginDrag()
                             },
@@ -2237,7 +2238,7 @@ struct SLGlassArchiveView: View {
                         }
 
                         SLArchiveStageGestureBridge(
-                            isEnabled: !isInspecting,
+                            isEnabled: isRenderingActive && !isInspecting,
                             onPanBegan: {
                                 focusController.beginDrag()
                             },
@@ -2268,7 +2269,7 @@ struct SLGlassArchiveView: View {
                 .frame(width: stageWidth, height: stageHeight)
                 .clipped()
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
-                    guard isRenderingActive, !rect.isEmpty else { return }
+                    guard !rect.isEmpty else { return }
                     let moved = abs(rect.minX - lastReportedGlobalRect.minX) > 0.5 ||
                         abs(rect.minY - lastReportedGlobalRect.minY) > 0.5 ||
                         abs(rect.width - lastReportedGlobalRect.width) > 0.5 ||
@@ -2340,6 +2341,11 @@ struct SLGlassArchiveView: View {
         .onChange(of: isInspecting) { _, inspecting in
             focusController.setInspectTarget(inspecting, reduceMotion: reduceMotion)
         }
+        .onChange(of: pinching) { _, active in
+            guard !active, pinchStartInspectK != nil else { return }
+            pinchStartInspectK = nil
+            focusController.setInspectTarget(isInspecting, reduceMotion: reduceMotion || !isRenderingActive || scenePhase != .active)
+        }
         .onChange(of: isRenderingActive) { _, active in
             if !active {
                 focusController.pause()
@@ -2377,7 +2383,8 @@ struct SLGlassArchiveView: View {
                 )
                 let isFocal = item.index == committedIdx
                 Color.clear
-                    .frame(width: max(36, 44 * pose.scaleA), height: max(44, SLGlassArchiveProjection.sliceBaseHeight * pose.scaleB))
+                    .frame(width: isFocal ? SLGlassArchiveProjection.sliceBaseWidth * pose.scaleB : max(44, 44 * pose.scaleA),
+                           height: max(44, SLGlassArchiveProjection.sliceBaseHeight * pose.scaleB))
                     .slArchiveZoomSource(id: item.route, in: zoomNamespace, enabled: !reduceMotion)
                     .position(x: pose.centerX, y: pose.centerY)
                     .accessibilityElement(children: .ignore)
@@ -2573,6 +2580,7 @@ struct SLGlassArchiveView: View {
     private var pinchMagnifyGesture: some Gesture {
         let travel = Double(SLGlassArchiveProjection.maxInspectZoom - 1)
         return MagnifyGesture()
+            .updating($pinching) { _, active, _ in active = true }
             .onChanged { value in
                 guard focusController.isSettled else { return }
                 if pinchStartInspectK == nil {

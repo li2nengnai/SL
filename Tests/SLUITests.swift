@@ -248,6 +248,29 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(app.buttons["archive-open"].firstMatch.waitForExistence(timeout: 5))
         openArchiveModule(in: app, from: "archive-open")
         XCTAssertTrue(app.descendants(matching: .any)["knowledge-map"].firstMatch.waitForExistence(timeout: 8))
+        let mode = app.buttons["knowledge-map-mode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 5))
+        let scope = app.descendants(matching: .any)["map-subject-filter"].firstMatch
+        XCTAssertTrue(scope.buttons["全部"].firstMatch.isSelected)
+        XCTAssertTrue(app.staticTexts["88 节点 · 153 关联"].firstMatch.exists)
+        mode.tap()
+        let node = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'knowledge-node-'")).firstMatch
+        XCTAssertTrue(node.waitForExistence(timeout: 5))
+        node.tap()
+        let close = app.buttons["关闭节点详情"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        mode.tap()
+        XCTAssertTrue(app.buttons["重置视图"].firstMatch.waitForExistence(timeout: 5))
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("ZZZ_NO_MATCH_999")
+        XCTAssertTrue(app.staticTexts["没有匹配的节点"].firstMatch.waitForExistence(timeout: 5))
+        search.buttons.firstMatch.tap()
+        let cancel = app.buttons["取消"].firstMatch
+        if cancel.exists && cancel.isHittable { cancel.tap() }
+        XCTAssertTrue(mode.waitForExistence(timeout: 5))
         returnToModules(in: app)
 
         // 3. Slice 08 信息演练 (/it-lab) -> wait until settled -> BinaryLab -128 two's complement boundary verification
@@ -340,6 +363,21 @@ final class SLUITests: XCTestCase {
         app.buttons["close-study"].firstMatch.tap()
         XCTAssertTrue(spacesButton.waitForExistence(timeout: 8))
         XCTAssertTrue(spacesButton.label.contains("创作"))
+
+        spacesButton.tap()
+        let learn = app.buttons["space-learn"].firstMatch
+        XCTAssertTrue(learn.waitForExistence(timeout: 6))
+        learn.tap()
+        let back = app.buttons["close-study"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 6))
+        XCTAssertTrue(back.label.contains("创作"))
+        back.tap()
+        XCTAssertTrue(app.buttons["home-status"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(spacesButton.label.contains("创作"))
+        spacesButton.tap()
+        let personal = app.buttons["space-personal"].firstMatch
+        XCTAssertTrue(personal.waitForExistence(timeout: 6))
+        personal.tap()
     }
 
     @MainActor
@@ -438,11 +476,42 @@ final class SLUITests: XCTestCase {
         }
         XCTAssertTrue(retryAllButton.waitForExistence(timeout: 6))
 
-        // Cleanup bookmark so sandbox errors stay clean for subsequent runs
         retryAllButton.tap()
-        if app.buttons["标记到错题本"].firstMatch.waitForExistence(timeout: 6) {
-            app.buttons["标记到错题本"].firstMatch.tap()
-        }
+        let remove = app.buttons["取消错题标记"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 6))
+        remove.tap()
+        XCTAssertTrue(bookmarkButton.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["还没有错题"].firstMatch.waitForExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["home-status"].firstMatch.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    func testCardRevealAndSubjectChange() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["SL_CHECK_PATH"] = "/flashcards"
+        app.launch()
+        let reveal = app.buttons["reveal"].firstMatch
+        XCTAssertTrue(reveal.waitForExistence(timeout: 8))
+        reveal.tap()
+        let rating = app.buttons["rate-3"].firstMatch
+        XCTAssertTrue(rating.waitForExistence(timeout: 5))
+        let subject = app.buttons["subject"].firstMatch
+        let next = subject.label.contains("英语") ? "政治" : "英语"
+        subject.tap()
+        let option = app.buttons[next].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
+        XCTAssertTrue(reveal.waitForExistence(timeout: 5))
+        XCTAssertFalse(rating.exists)
+        subject.tap()
+        let all = app.buttons["全部科目"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        all.tap()
     }
 
     @MainActor
@@ -460,6 +529,9 @@ final class SLUITests: XCTestCase {
         mainAction.press(forDuration: 0.50)
         let panel = app.descendants(matching: .any)["universal-action-panel"].firstMatch
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        let reset = app.buttons["universal-reset-primary"].firstMatch
+        XCTAssertTrue(reset.exists)
+        XCTAssertFalse(reset.isEnabled)
         XCTAssertFalse(app.textViews["note-editor"].firstMatch.exists)
 
         // Persistent space switch inside Universal Panel -> Make space default action is "新建草稿"
@@ -468,6 +540,10 @@ final class SLUITests: XCTestCase {
         makeChip.tap()
         XCTAssertTrue(app.buttons["spaces"].firstMatch.label.contains("创作"))
         XCTAssertTrue(mainAction.label.contains("新建草稿"))
+        app.buttons["spaces"].firstMatch.tap()
+        let personal = app.buttons["space-personal"].firstMatch
+        XCTAssertTrue(personal.waitForExistence(timeout: 6))
+        personal.tap()
     }
 
     @MainActor
@@ -512,6 +588,20 @@ final class SLUITests: XCTestCase {
         filters.buttons["高数一"].firstMatch.tap()
         XCTAssertTrue(english.label.hasPrefix("展开"))
         XCTAssertTrue(action.label.contains("刷高数一"))
+        let math = app.buttons["pocket-toggle-3"].firstMatch
+        XCTAssertTrue(math.label.hasPrefix("收起"))
+        action.tap()
+        XCTAssertTrue(subject.waitForExistence(timeout: 6))
+        XCTAssertTrue(subject.label.contains("高等数学"))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(math.waitForExistence(timeout: 6))
+        XCTAssertTrue(math.label.hasPrefix("收起"))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(open.waitForExistence(timeout: 6))
+        open.tap()
+        XCTAssertTrue(gallery.waitForExistence(timeout: 6))
+        XCTAssertTrue(filters.buttons["高数一"].firstMatch.isSelected)
+        XCTAssertTrue(math.label.hasPrefix("收起"))
         filters.buttons["全部"].firstMatch.tap()
         picker.buttons["专题"].firstMatch.tap()
         XCTAssertEqual(all.label, "全部学科专题")
@@ -564,6 +654,7 @@ final class SLUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(shelf.waitForExistence(timeout: 6))
         XCTAssertTrue(expand.waitForExistence(timeout: 5))
+        XCTAssertTrue(expand.label.hasPrefix("收起"))
         XCTAssertFalse(openCard.exists)
 
         // Search hides pocket shelf cleanly and resets expansion; clearing search restores pocket shelf

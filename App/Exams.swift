@@ -3,17 +3,13 @@ import SwiftUI
 struct Exams: View {
     @EnvironmentObject private var study: Learning
     @Environment(\.colorScheme) private var scheme
-    @State private var subject: Int
+    @Binding var subject: Int
     @State private var limit = 5
     @State private var standard = false
     @State private var minutes = 20
     @State private var endEarly = false
     @State private var confirm = false
     @State private var presentReport = false
-
-    init(initialSubject: Int = 0) {
-        _subject = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
-    }
 
     var body: some View {
         Group {
@@ -241,21 +237,27 @@ struct Exams: View {
             .padding(20)
         }
         .id(paper.index)
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             SLStudyActionBar {
                 HStack {
-                    Button("上一题") { study.progress.exam?.index -= 1 }
-                        .disabled(paper.index == paper.range.lowerBound)
-                        .frame(minHeight: 40)
+                    Button { study.progress.exam?.index = paper.index - 1 } label: {
+                        Text("上一题").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .disabled(paper.index == paper.range.lowerBound)
                     Spacer()
                     Text("\(paper.index + 1 - paper.range.lowerBound) / \(paper.range.count)")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
                     Spacer()
                     if paper.index + 1 == paper.range.upperBound {
-                        Button("交卷") { confirm = true }.frame(minHeight: 40)
+                        Button { confirm = true } label: {
+                            Text("交卷").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
                     } else {
-                        Button("下一题") { study.progress.exam?.index += 1 }.frame(minHeight: 40)
+                        Button { study.progress.exam?.index = paper.index + 1 } label: {
+                            Text("下一题").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
                     }
                 }
                 .font(.headline)

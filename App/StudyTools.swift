@@ -4,8 +4,7 @@ import UniformTypeIdentifiers
 // MARK: - Knowledge (Notes / Chapters / Interactive 2D Map)
 
 struct Knowledge: View {
-    var initialTab: Int = 0
-    var initialSubject: Int = 0
+    @Binding var scope: SLStudyScope
     @EnvironmentObject private var model: Learning
     @Environment(\.colorScheme) private var scheme
     @State private var subject: Int
@@ -14,15 +13,15 @@ struct Knowledge: View {
     @State private var editor: Article?
     @State private var expandedPocketSubjectID: Int? = nil
     @State private var selectedArticleID: Int? = nil
+    @Namespace private var pocketNamespace
     @State private var showsList = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(initialTab: Int = 0, initialSubject: Int = 0, showsList: Bool = false) {
-        self.initialTab = initialTab
-        self.initialSubject = initialSubject
+    init(initialTab: Int, scope: Binding<SLStudyScope>, showsList: Bool = false) {
+        _scope = scope
         _tab = State(initialValue: initialTab)
         _showsList = State(initialValue: showsList)
-        _subject = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
+        _subject = State(initialValue: scope.wrappedValue.subject)
     }
 
     private var trimmedSearch: String {
@@ -30,16 +29,20 @@ struct Knowledge: View {
     }
 
     private var filteredNotes: [Article] {
-        model.articles.filter { entry in
+        let keyword = trimmedSearch
+        return model.articles.filter { entry in
             (subject == 0 || entry.subject_id == subject) &&
-            (search.isEmpty || (entry.title + entry.raw_text_md).localizedCaseInsensitiveContains(search))
+            (keyword.isEmpty || entry.title.localizedCaseInsensitiveContains(keyword) ||
+             entry.raw_text_md.localizedCaseInsensitiveContains(keyword))
         }
     }
 
     private var filteredTopics: [Topic] {
-        model.seed.knowledge_nodes.filter { topic in
+        let keyword = trimmedSearch
+        return model.seed.knowledge_nodes.filter { topic in
             (subject == 0 || topic.subject_id == subject) &&
-            (search.isEmpty || topic.title.localizedCaseInsensitiveContains(search))
+            (keyword.isEmpty || topic.title.localizedCaseInsensitiveContains(keyword) ||
+             topic.summary_md.localizedCaseInsensitiveContains(keyword))
         }
     }
 
@@ -56,34 +59,33 @@ struct Knowledge: View {
 
     var body: some View {
         let groups = pocketGroups
-        ScrollView {
-            VStack(spacing: 6) {
-                knowledgeToolbar
-
-                if !groups.isEmpty {
-                    SLNotePocketShelfView(
-                        groups: groups,
-                        expandedSubjectID: $expandedPocketSubjectID,
-                        onOpenArticle: { article in
-                            expandedPocketSubjectID = nil
-                            selectedArticleID = article.id
-                        }
-                    )
-                    .id(tab)
-                    .padding(.vertical, 18)
-                } else {
-                    Group {
-                        switch tab {
-                        case 0: notesList
-                        case 1: chaptersList
-                        default: SLKnowledgeMap(subject: $subject)
-                        }
+        VStack(spacing: 6) {
+            knowledgeToolbar
+            if tab == 2 {
+                SLKnowledgeMap(subject: $subject, query: trimmedSearch,
+                               layout: SLKnowledgeLayout(seed: model.seed, subjectID: max(0, subject)))
+                    .padding(.horizontal, 16)
+            } else {
+                ScrollView {
+                    if !groups.isEmpty {
+                        SLNotePocketShelfView(
+                            groups: groups,
+                            expandedSubjectID: $expandedPocketSubjectID,
+                            zoomNamespace: pocketNamespace,
+                            onOpenArticle: { selectedArticleID = $0.id }
+                        )
+                        .padding(.vertical, 18)
+                    } else if tab == 0 {
+                        notesList.padding(.horizontal, 18)
+                    } else {
+                        chaptersList.padding(.horizontal, 18)
                     }
-                    .padding(.horizontal, 18)
                 }
+                .id(tab)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .padding(.vertical, 8)
         }
+        .padding(.vertical, 8)
         .background {
             if !groups.isEmpty {
                 Canvas { context, size in
@@ -99,23 +101,28 @@ struct Knowledge: View {
                 .ignoresSafeArea()
             }
         }
-        .searchable(text: $search, prompt: "搜索知识点")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: Text(tab == 0 ? "搜索笔记标题或正文" : "搜索专题或内容"))
+        .slStudyDepth(covered: selectedArticleID != nil)
         .navigationDestination(item: $selectedArticleID) { articleID in
-            if let article = pocketEntries.first(where: { $0.id == articleID }) {
-                SLArticleReader(entry: article, isTopic: tab == 1)
-            }
+            SLArticleReader(id: articleID, isTopic: tab == 1)
+                .modifier(SLStudyZoomDestinationModifier(source: groups.zoomSource(for: articleID), namespace: pocketNamespace))
         }
-        .onChange(of: subject) { _, _ in expandedPocketSubjectID = nil }
+        .onChange(of: subject) { _, next in
+            expandedPocketSubjectID = nil
+            scope.subject = max(0, next)
+        }
         .onChange(of: search) { _, _ in expandedPocketSubjectID = nil }
         .onChange(of: tab) { _, next in
             expandedPocketSubjectID = nil
             if next != 0 && subject < 0 { subject = 0 }
+            if next != 2 { scope.kind = next }
         }
         .sheet(item: $editor) { ArticleEditor(note: $0) }
     }
 
     private var knowledgeToolbar: some View {
-        let tabs = ["笔记", "章节", "图谱"]
+        let tabs = ["笔记", "专题", "图谱"]
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading))
             : AnyLayout(HStackLayout(spacing: 0))
@@ -196,7 +203,7 @@ struct Knowledge: View {
                     .padding(.top, 36)
             } else {
                 SLStudyCard(cornerRadius: 24, padding: 0) {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, entry in
                             if idx > 0 { SLStudyDivider(horizontalInset: 16) }
                             Button {
@@ -235,7 +242,10 @@ struct Knowledge: View {
     private var chaptersList: some View {
         let topics = filteredTopics
         return SLStudyCard(cornerRadius: 24, padding: 0) {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
+                if topics.isEmpty {
+                    ContentUnavailableView("没有匹配的专题", systemImage: "text.magnifyingglass")
+                }
                 ForEach(Array(topics.enumerated()), id: \.element.id) { idx, topic in
                     if idx > 0 { SLStudyDivider(horizontalInset: 16) }
                     DisclosureGroup {
@@ -280,14 +290,23 @@ private struct SLRelatedPractice: View {
     }
 }
 
-private struct SLArticleReader: View {
-    let entry: Article
+struct SLArticleReader: View {
+    let id: Int
     let isTopic: Bool
     @EnvironmentObject private var model: Learning
     @Environment(\.colorScheme) private var scheme
     @State private var editor: Article?
 
     var body: some View {
+        if let entry = isTopic ? model.seed.knowledge_nodes.first(where: { $0.id == id })?.pocketArticle
+                               : model.articles.first(where: { $0.id == id }) {
+            reader(entry)
+        } else {
+            ContentUnavailableView("内容已移除", systemImage: "doc")
+        }
+    }
+
+    private func reader(_ entry: Article) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text(entry.title)
@@ -319,15 +338,25 @@ extension Topic {
     }
 }
 
+private extension Array where Element == SLNotePocketGroup {
+    func zoomSource(for articleID: Int) -> String? {
+        first { group in group.previewArticles.contains { $0.id == articleID } }
+            .map { SLStudyScope.pocket($0.subjectID) }
+    }
+}
+
 struct SLHallPocketGallery: View {
     let snapshot: SLStudyHallSnapshot
     let focusedItem: SLGlassArchiveItem
-    let onOpenSubjectModule: (String, Int) -> Void
+    @Binding var subject: Int
+    @Binding var kind: Int
+    @Binding var expanded: Int?
+    let zoomNamespace: Namespace.ID
+    let onOpenSubjectModule: (String, Int, String) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var subject = 0
-    @State private var kind = 0
-    @State private var expanded: Int?
+    @EnvironmentObject private var learning: Learning
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection: Int?
 
     private var topics: Bool { kind == 1 }
@@ -343,8 +372,8 @@ struct SLHallPocketGallery: View {
         GeometryReader { geo in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 12) {
-                    galleryHeader
-                    subjectLens
+                    galleryHeader.zIndex(2)
+                    subjectLens.zIndex(2)
                     Spacer(minLength: 0)
                     SLNotePocketShelfView(
                         groups: groups,
@@ -352,9 +381,9 @@ struct SLHallPocketGallery: View {
                         appearance: .archiveHall,
                         moduleMetrics: snapshot.subjectMetricsByModule[focusedItem.kind] ?? [:],
                         highlightedSubjectID: subject == 0 ? focusedItem.fixedSubjectID : subject,
-                        hasActiveSpotlightScope: subject > 0 || focusedItem.fixedSubjectID != nil
+                        hasActiveSpotlightScope: subject > 0 || focusedItem.fixedSubjectID != nil,
+                        zoomNamespace: zoomNamespace
                     ) { article in
-                        expanded = nil
                         selection = article.id
                     }
                     .id(kind)
@@ -370,10 +399,18 @@ struct SLHallPocketGallery: View {
             moduleAction
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
+                .background {
+                    let tone = SLArchiveOpticalPalette.voidBottom
+                    LinearGradient(colors: [.clear, tone, tone], startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea(edges: .bottom)
+                }
         }
         .background {
             SLHallBackdrop()
-            RadialGradient(colors: [accent.opacity(0.11), .clear], center: .top, startRadius: 0, endRadius: 280)
+            let lightX = subject == 0 ? 0.5 : CGFloat(2 * subject + 1) / 10
+            RadialGradient(colors: [accent.opacity(0.15), .clear],
+                           center: UnitPoint(x: lightX, y: 0.12), startRadius: 0, endRadius: 280)
+                .animation(reduceMotion ? nil : SLStudyMotion.settle, value: subject)
         }
         .environment(\.colorScheme, .dark)
         .toolbarColorScheme(.dark, for: .navigationBar)
@@ -384,17 +421,14 @@ struct SLHallPocketGallery: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hall-pocket-gallery")
         .onChange(of: kind) { _, _ in expanded = nil }
-        .onChange(of: subject) { _, value in
-            if expanded != value { expanded = nil }
-        }
         .onChange(of: expanded) { _, value in
-            if let value { subject = value }
+            if let value, value > 0 { subject = value }
         }
+        .slStudyDepth(covered: selection != nil)
         .navigationDestination(item: $selection) { id in
-            if let entry = groups.lazy.flatMap(\.previewArticles).first(where: { $0.id == id }) {
-                SLArticleReader(entry: entry, isTopic: topics)
-                    .navigationBarTitleDisplayMode(.inline)
-            }
+            SLArticleReader(id: id, isTopic: topics)
+                .modifier(SLStudyZoomDestinationModifier(source: groups.zoomSource(for: id), namespace: zoomNamespace))
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 
@@ -413,11 +447,12 @@ struct SLHallPocketGallery: View {
                 .frame(width: 124)
                 .accessibilityIdentifier("hall-pocket-kind")
             if focusedItem.kind != .notes {
-                Button { onOpenSubjectModule(listRoute, subject) } label: {
+                Button { onOpenSubjectModule(listRoute, subject, "hall-list") } label: {
                     Image(systemName: "list.bullet")
                         .frame(width: 44, height: 44)
                         .slGlass(in: Circle(), style: .clear, interactive: true)
                 }
+                .slArchiveZoomSource(id: "hall-list", in: zoomNamespace)
                 .accessibilityLabel(listTitle)
                 .accessibilityIdentifier("hall-knowledge-list")
             }
@@ -426,12 +461,20 @@ struct SLHallPocketGallery: View {
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
+    private var selectedSubject: Binding<Int> {
+        Binding(get: { subject }, set: { next in
+            let wasOpen = expanded == next
+            subject = next
+            expanded = next == 0 || wasOpen ? nil : next
+        })
+    }
+
     @ViewBuilder
     private var subjectLens: some View {
         let options = SLStudyHallSnapshot.subjectFilterOptions
         if dynamicTypeSize.isAccessibilitySize {
             Menu {
-                Picker("学科", selection: $subject) {
+                Picker("学科", selection: selectedSubject) {
                     ForEach(options) { option in Text(option.title).tag(option.id) }
                 }
             } label: {
@@ -442,7 +485,7 @@ struct SLHallPocketGallery: View {
             }
             .accessibilityIdentifier("hall-subject-filter")
         } else {
-            SLHallLens(titles: options.map { $0.id == 0 ? "全部" : $0.title }, selection: $subject)
+            SLHallLens(titles: options.map { $0.id == 0 ? "全部" : $0.title }, selection: selectedSubject)
                 .padding(.horizontal, 4)
                 .accessibilityIdentifier("hall-subject-filter")
         }
@@ -454,23 +497,34 @@ struct SLHallPocketGallery: View {
     }
 
     private var moduleAction: some View {
-        let scope = subject == 0 ? focusedItem.fixedSubjectID ?? 0 : subject
+        let defaultSubject = focusedItem.kind == .practice ? learning.progress.subject : (focusedItem.fixedSubjectID ?? 0)
+        let scope = subject == 0 ? defaultSubject : subject
         let metric = snapshot.subjectMetric(for: focusedItem.kind, subjectID: scope)
         let target = metric?.targetRoute ?? focusedItem.route
         let opensList = target == "/knowledge"
+        let resumeExam = focusedItem.kind == .mockExam && snapshot.hasUnfinishedExam
         let title = opensList ? "查看\(listTitle)" : (metric?.quickActionTitle ?? focusedItem.ctaTitle)
         let summary = opensList ? listCount : (metric?.moduleBadge ?? focusedItem.metricSummary)
+        let actionTitle = resumeExam ? "继续未交卷模考" : title
+        let actionSummary = resumeExam ? focusedItem.metricSummary : summary
         return Button {
-            onOpenSubjectModule(opensList ? listRoute : target, scope)
+            let source = subject == 0 ? "hall-action" : SLStudyScope.pocket(subject)
+            onOpenSubjectModule(opensList ? listRoute : target, scope, source)
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline)
-                    Text(summary)
+                    Text(actionTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                        .contentTransition(.interpolate)
+                    Text(actionSummary)
+                        .contentTransition(.numericText())
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(SLHallSmokedPocketPalette.secondaryInk)
                         .lineLimit(2)
                 }
+                .animation(reduceMotion ? nil : SLStudyMotion.settle, value: actionTitle)
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.right")
                     .font(.headline)
@@ -487,13 +541,14 @@ struct SLHallPocketGallery: View {
             .slGlass(in: Capsule(), style: .clear, interactive: true)
             .contentShape(Capsule())
         }
-        .accessibilityLabel(title)
-        .accessibilityValue(summary)
+        .slArchiveZoomSource(id: "hall-action", in: zoomNamespace)
+        .accessibilityLabel(actionTitle)
+        .accessibilityValue(actionSummary)
         .accessibilityIdentifier("hall-subject-module-open")
     }
 }
 
-private struct SLHallLens: View {
+struct SLHallLens: View {
     let titles: [String]
     @Binding var selection: Int
     @Namespace private var lens
@@ -504,7 +559,10 @@ private struct SLHallLens: View {
         HStack(spacing: 0) {
             ForEach(titles.indices, id: \.self) { index in
                 let selected = selection == index
-                Button { selection = index } label: {
+                Button {
+                    if !selected { SLStudyHaptics.triggerSelection() }
+                    selection = index
+                } label: {
                     Text(titles[index])
                         .font(.subheadline.weight(selected ? .semibold : .medium))
                         .foregroundStyle(selected ? Color.white : SLHallSmokedPocketPalette.secondaryInk)
@@ -537,8 +595,7 @@ private struct SLHallLens: View {
         .padding(.horizontal, 4)
         .background(.white.opacity(0.055), in: Capsule())
         .slGlass(in: Capsule(), style: .clear)
-        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: selection)
-        .sensoryFeedback(.selection, trigger: selection)
+        .animation(reduceMotion ? nil : SLStudyMotion.settle, value: selection)
         .accessibilityElement(children: .contain)
     }
 }
@@ -573,7 +630,8 @@ struct ArticleEditor: View {
                         }
                         dismiss()
                     }
-                    .disabled(note.title.isEmpty || note.raw_text_md.isEmpty)
+                    .disabled(note.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              note.raw_text_md.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

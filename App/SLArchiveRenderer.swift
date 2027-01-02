@@ -421,9 +421,11 @@ final class SLArchiveGlyphTextureCache {
     private var archivePrint: MTLTexture?
     private var printedItems: [SLGlassArchiveItem] = []
     private var atlasPrebakeInFlight = false
+    private var bakingLabels: Set<String> = []
+    private weak var waitingStage: MTKView?
 
-    fileprivate static func makeLabelKey(row: SLArchiveAtlasRowSpec, widthPt: CGFloat, scale: CGFloat) -> String {
-        "\(row.index)|\(row.title)|\(row.heroNumber)|\(row.heroUnit)|\(row.floatingCaption)|\(Int(widthPt.rounded()))@\(Int(scale.rounded()))"
+    private static func makeLabelKey(row: SLGlassArchiveItem, scale: CGFloat) -> String {
+        "\(row.index)|\(row.title)|\(row.heroNumber)|\(row.heroUnit)|\(row.floatingCaption)@\(Int(scale.rounded()))"
     }
 
     func prebakeAsync(device: MTLDevice, items: [SLGlassArchiveItem], focalIndex: Int, scale: CGFloat) async {
@@ -432,10 +434,10 @@ final class SLArchiveGlyphTextureCache {
         let clampedFocus = min(max(0, focalIndex), rows.count - 1)
         let focalRow = rows[clampedFocus]
         let labelSize = CGSize(width: 256, height: 256 * SLGlassArchiveProjection.labelHeightRatio)
-        let labelKey = Self.makeLabelKey(row: focalRow, widthPt: labelSize.width, scale: scale)
+        let labelKey = Self.makeLabelKey(row: items[clampedFocus], scale: scale)
 
         let needAtlas = (archivePrint == nil || printedItems != items) && !atlasPrebakeInFlight
-        let needLabel = labels[focalRow.index]?.key != labelKey
+        let needLabel = labels[focalRow.index]?.key != labelKey && bakingLabels.insert(labelKey).inserted
         guard needAtlas || needLabel else { return }
 
         if needAtlas { atlasPrebakeInFlight = true }
@@ -462,33 +464,31 @@ final class SLArchiveGlyphTextureCache {
             archivePrint = atlasTex
             printedItems = items
         }
+        if needLabel { bakingLabels.remove(labelKey) }
         if let labelTex = baked.value.1 {
             labels[focalRow.index] = (labelKey, labelTex)
         }
+        if let stage = waitingStage, baked.value.0 != nil || baked.value.1 != nil {
+            waitingStage = nil
+            stage.draw()
+        }
     }
 
-    // Each row holds a spine on the left and three 56 pt page headers on the right.
-    func printAtlas(device: MTLDevice, items: [SLGlassArchiveItem]) -> MTLTexture? {
-        if let archivePrint, printedItems == items { return archivePrint }
-        let image = Self.renderAtlasUIImage(rows: items.map(SLArchiveAtlasRowSpec.init))
-        archivePrint = SLMetalTextureBaker.uploadImageToTexture(image, device: device)
-        printedItems = items
-        return archivePrint
-    }
-
-    func labelTexture(
-        device: MTLDevice,
-        item: SLGlassArchiveItem,
-        sizePt: CGSize,
-        scale: CGFloat
-    ) -> MTLTexture? {
-        let row = SLArchiveAtlasRowSpec(item: item)
-        let key = Self.makeLabelKey(row: row, widthPt: sizePt.width, scale: scale)
-        if let label = labels[row.index], label.key == key { return label.texture }
-        let uiImage = Self.renderLabelUIImage(row: row, sizePt: sizePt, scale: scale)
-        let texture = SLMetalTextureBaker.uploadImageToTexture(uiImage, device: device)
-        if let texture { labels[row.index] = (key, texture) }
-        return texture
+    // A paused stage needs one redraw when a cold or edited label arrives. Morph frames drive themselves.
+    func textures(device: MTLDevice, items: [SLGlassArchiveItem], focalIndex: Int, scale: CGFloat,
+                  stage: MTKView?) -> (atlas: MTLTexture?, label: MTLTexture?) {
+        let item = items[focalIndex]
+        let key = Self.makeLabelKey(row: item, scale: scale)
+        let label = labels[item.index]
+        let needsAtlas = archivePrint == nil || printedItems != items
+        let needsLabel = label?.key != key
+        if needsAtlas || needsLabel {
+            if let stage { waitingStage = stage }
+            if (needsAtlas && !atlasPrebakeInFlight) || (needsLabel && !bakingLabels.contains(key)) {
+                Task { await self.prebakeAsync(device: device, items: items, focalIndex: focalIndex, scale: scale) }
+            }
+        }
+        return (archivePrint, needsLabel ? nil : label?.texture)
     }
 
     func buttonGlyphTexture(
@@ -539,6 +539,7 @@ final class SLArchiveGlyphTextureCache {
     }
 
     func clear() {
+        waitingStage = nil
         archivePrint = nil
         printedItems.removeAll()
         labels.removeAll()
@@ -877,7 +878,9 @@ private final class SLArchiveCoreDrawer {
 
         // Atlas rows stay bound to module IDs, including when the outermost pane wraps.
         let viewport = CGSize(width: totalW, height: totalH)
-        let atlas = glyphCache.printAtlas(device: device, items: frame.items) ?? fallbackTex
+        let glyphs = glyphCache.textures(device: device, items: frame.items, focalIndex: clampedFocusIdx,
+                                          scale: scale, stage: poolRole == .stage ? mtkView : nil)
+        let atlas = glyphs.atlas ?? fallbackTex
         let sorted = poses.sorted { $0.zIndex < $1.zIndex }
         let slices = sorted.compactMap { pose -> SLArchiveSliceUniformsGPU? in
             let isFocus = pose.index == clampedFocusIdx
@@ -989,13 +992,7 @@ private final class SLArchiveCoreDrawer {
             // The glass remains on screen through a swipe. Only the ink crosses zero at the midpoint.
             let ink = SLStudyLaunchGeometry.smoothstep(edge0: 0.0, edge1: 0.095,
                                                        x: CGFloat(0.5 - abs(frame.continuousQ - Double(clampedFocusIdx))))
-            let displayedItem = frame.items[clampedFocusIdx]
-            let glyphTex = glyphCache.labelTexture(
-                device: device,
-                item: displayedItem,
-                sizePt: CGSize(width: 256, height: 256 * SLGlassArchiveProjection.labelHeightRatio),
-                scale: scale
-            ) ?? fallbackTex
+            let glyphTex = glyphs.label ?? fallbackTex
 
             let cornerR = 0.13 * Float(labelRectInStage.width)
             var labelU = SLArchiveLabelUniformsGPU(
@@ -1273,15 +1270,10 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
     let onTap: (CGPoint) -> Void
 
     private func needsDraw(since previous: SLArchiveMetalStageView) -> Bool {
-        guard previous.isRenderingActive, previous.committedIndex == committedIndex,
-              previous.items.indices.contains(committedIndex), items.indices.contains(committedIndex) else { return true }
-        let old = previous.items[committedIndex]
-        let new = items[committedIndex]
-        return continuousQ != previous.continuousQ || inspectProgress != previous.inspectProgress ||
+        !previous.isRenderingActive || committedIndex != previous.committedIndex ||
+            continuousQ != previous.continuousQ || inspectProgress != previous.inspectProgress ||
             pageProgress != previous.pageProgress || browsePageSettle != previous.browsePageSettle ||
-            showFloatingLabel != previous.showFloatingLabel ||
-            lowPower != previous.lowPower || old.heroNumber != new.heroNumber || old.heroUnit != new.heroUnit ||
-            old.floatingCaption != new.floatingCaption || old.title != new.title || old.code != new.code
+            showFloatingLabel != previous.showFloatingLabel || lowPower != previous.lowPower || items != previous.items
     }
 
     func makeCoordinator() -> Coordinator {
@@ -1468,17 +1460,7 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
         context.coordinator.parent = self
         let size = uiView.bounds.size
         guard size.width >= 16, size.height >= 16 else { return }
-        let key = String(
-            format: "%.4f|%d|%.1f,%.1f,%.1f,%.1f|%.0fx%.0f",
-            morphState.progress,
-            focusIndex,
-            stageRectInRoot.origin.x,
-            stageRectInRoot.origin.y,
-            stageRectInRoot.width,
-            stageRectInRoot.height,
-            size.width,
-            size.height
-        )
+        let key = FrameKey(state: morphState, focus: focusIndex, stage: stageRectInRoot, size: size)
         if key != context.coordinator.lastKey {
             context.coordinator.lastKey = key
             uiView.draw()
@@ -1490,11 +1472,18 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
         coordinator.drawer.releaseMorphOnlyIfNeeded()
     }
 
+    struct FrameKey: Equatable {
+        let state: SLStudyLaunchMorphState
+        let focus: Int
+        let stage: CGRect
+        let size: CGSize
+    }
+
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate {
         var parent: SLArchiveMorphMetalView
         fileprivate let drawer = SLArchiveCoreDrawer(poolRole: .morph)
-        var lastKey: String = ""
+        var lastKey: FrameKey?
 
         init(parent: SLArchiveMorphMetalView) {
             self.parent = parent
@@ -1502,7 +1491,7 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             guard size.width >= 16, size.height >= 16 else { return }
-            lastKey = ""
+            lastKey = nil
             view.draw()
         }
 
@@ -2360,10 +2349,10 @@ struct SLPocketMetalView: UIViewRepresentable {
                 }
                 activePullCardID = cardID
                 parent.onPullBegan(cardID)
-                parent.onPullChanged(cardID, max(0, -translation.y), -velocity.y)
+                parent.onPullChanged(cardID, -translation.y, -velocity.y)
             case .changed:
                 guard let cardID = activePullCardID else { return }
-                parent.onPullChanged(cardID, max(0, -translation.y), -velocity.y)
+                parent.onPullChanged(cardID, -translation.y, -velocity.y)
             case .ended, .cancelled, .failed:
                 guard let cardID = activePullCardID else { return }
                 activePullCardID = nil

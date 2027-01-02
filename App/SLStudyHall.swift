@@ -6,7 +6,8 @@ final class SLStudyHallCache {
     private var stamp: SLStudyHallProgressStamp?
     private(set) var current: SLStudyHallSnapshot?
 
-    func snapshot(from study: Learning) -> SLStudyHallSnapshot {
+    func snapshot(from study: Learning, active: Bool = true) -> SLStudyHallSnapshot {
+        if !active, let current { return current }
         let day = Int(Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate)
         let next = SLStudyHallProgressStamp(from: study, subjectFilter: 0, dayStamp: day)
         if let current, stamp == next { return current }
@@ -55,6 +56,7 @@ struct SLStudyHall: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isInspecting = false
+    @State private var showingTools = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @StateObject private var focusController = SLArchiveFocusController()
 
@@ -97,6 +99,7 @@ struct SLStudyHall: View {
             if !morphOverlayMode { SLHallBackdrop() }
         }
         .environment(\.colorScheme, .dark)
+        .slStudyDepth(covered: showingTools)
         .allowsHitTesting(!morphOverlayMode)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("study-hall")
@@ -122,7 +125,7 @@ struct SLStudyHall: View {
                 motionState: focusController.motionState,
                 isInspecting: $isInspecting,
                 stageHeight: stage.height,
-                isRenderingActive: isRenderingActive,
+                isRenderingActive: isRenderingActive && !showingTools,
                 lowPower: lowPower,
                 zoomNamespace: zoomNamespace,
                 onStageFrameChange: onStageFrameChange,
@@ -192,27 +195,61 @@ struct SLStudyHall: View {
                 .accessibilityLabel("继续未交卷模考")
                 .accessibilityIdentifier("study-hall-resume")
             }
-            Menu {
-                ForEach(Self.overflowRoutes) { entry in
-                    Button(entry.name, systemImage: entry.icon) { onNavigate(entry.route) }
-                }
-            } label: {
+            Button { showingTools = true } label: {
                 Image(systemName: "ellipsis")
                     .frame(width: 44, height: 44)
                     .slGlass(in: Circle(), style: .clear, interactive: true)
             }
             .accessibilityLabel("更多学习工具")
             .accessibilityIdentifier("study-more")
+            .popover(isPresented: $showingTools, arrowEdge: .top) {
+                toolsMenu
+                    .presentationCompactAdaptation(.popover)
+                    .presentationBackground(SLArchiveOpticalPalette.voidTop)
+            }
         }
         .overlay {
-            Text("学习模块").font(.subheadline.weight(.semibold)).tracking(1.5)
+            Text(isInspecting ? "近看模块" : "学习模块").font(.subheadline.weight(.semibold)).tracking(1.5)
                 .foregroundStyle(SLHallSmokedPocketPalette.secondaryInk)
                 .accessibilityAddTraits(.isHeader)
+                .allowsHitTesting(false)
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .padding(.horizontal, 16)
         .foregroundStyle(.white)
         .buttonStyle(.plain)
+    }
+
+    private var toolsMenu: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                ForEach(Self.overflowRoutes) { entry in
+                    Button {
+                        showingTools = false
+                        onNavigate(entry.route)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: entry.icon)
+                                .foregroundStyle(SLArchiveOpticalPalette.lightColor(.practice))
+                                .frame(width: 24)
+                            Text(entry.name)
+                            Spacer()
+                        }
+                        .frame(minHeight: 46)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(entry.name)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 244, height: 334)
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .environment(\.colorScheme, .dark)
     }
 
     private func accessibilityEightModuleList(items: [SLGlassArchiveItem], focusedIndex: Int) -> some View {
@@ -281,6 +318,8 @@ private struct SLArchiveRuler: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Namespace private var rulerLens
+
     private var index: Int { min(items.count - 1, max(0, Int(motion.continuousQ.rounded()))) }
     private var accent: Color { SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource) }
 
@@ -317,7 +356,7 @@ private struct SLArchiveRuler: View {
                 .contentShape(Rectangle())
             }
             .offset(x: reduceMotion ? 0 : -CGFloat(drift) * 16)
-            .opacity(reduceMotion ? 1 : 1 - min(1, abs(drift) * 1.6))
+            .opacity(reduceMotion ? 1 : 1 - Double(SLStudyLaunchGeometry.smoothstep(edge0: 0.24, edge1: 0.5, x: CGFloat(abs(drift)))))
             .disabled(!controller.isSettled)
             .accessibilityLabel("查看\(item.title)学科档案")
             .accessibilityIdentifier("archive-open-focused")
@@ -334,12 +373,14 @@ private struct SLArchiveRuler: View {
                                 .foregroundStyle(.black.opacity(0.86))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.76)
-                                .padding(.horizontal, 11)
-                                .frame(height: 24)
+                                .padding(.horizontal, 4)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 26)
                                 .background {
                                     Capsule().fill(accent.gradient)
                                         .overlay { Capsule().strokeBorder(.white.opacity(0.36), lineWidth: 0.6) }
                                         .shadow(color: accent.opacity(0.20), radius: 6, y: 1)
+                                        .matchedGeometryEffect(id: "module", in: rulerLens)
                                 }
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
@@ -357,6 +398,7 @@ private struct SLArchiveRuler: View {
                 }
             }
             .frame(height: 44)
+            .animation(reduceMotion ? nil : SLStudyMotion.settle, value: index)
             track
         }
         .padding(.horizontal, 16)
@@ -451,7 +493,7 @@ private struct SLArchiveRuler: View {
                     onPanEnded: { vx in
                         controller.endDrag(velocityX: -vx * gain, stageWidth: 393, reduceMotion: reduceMotion)
                     },
-                    onTap: { point in onSelect(min(items.count - 1, Int(point.x / interval))) }
+                    onTap: { point in onSelect(min(items.count - 1, max(0, Int(point.x / interval)))) }
                 )
             }
         }
