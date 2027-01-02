@@ -687,9 +687,9 @@ enum SLGlassArchiveProjection {
         let settle = min(1.0, max(0.0, browseSettle))
         // Ordered back (tier 2) -> mid (tier 1) -> front (tier 0)
         let rawConfigs: [(tier: Int, w: CGFloat, h: CGFloat, browseExp: CGFloat, inspectExp: CGFloat, dx: CGFloat, yaw: Double, roll: Double, zOff: CGFloat, p: Double)] = [
-            (2, 132, 157, -29.0,   3.0, -13.0, -2.0,  1.8, -1.6, pageProgress.x),
-            (1, 135, 159, -34.0,  -4.0,   0.0,  0.0,  0.0,  0.0, pageProgress.y),
-            (0, 138, 161, -39.0, -11.0,  12.0,  2.0, -1.4,  1.6, pageProgress.z)
+            (2, 132, 157, -21.0,   3.0, -13.0, -2.0,  1.8, -1.6, pageProgress.x),
+            (1, 135, 159, -30.0,  -7.0,   0.0,  0.0,  0.0,  0.0, pageProgress.y),
+            (0, 138, 161, -39.0, -17.0,  12.0,  2.0, -1.4,  1.6, pageProgress.z)
         ]
         return rawConfigs.map { cfg in
             let restExp: CGFloat = -44

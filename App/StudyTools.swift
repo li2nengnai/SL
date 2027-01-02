@@ -17,10 +17,11 @@ struct Knowledge: View {
     @State private var showsList = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    init(initialTab: Int = 0, initialSubject: Int = 0) {
+    init(initialTab: Int = 0, initialSubject: Int = 0, showsList: Bool = false) {
         self.initialTab = initialTab
         self.initialSubject = initialSubject
         _tab = State(initialValue: initialTab)
+        _showsList = State(initialValue: showsList)
         _subject = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
     }
 
@@ -45,42 +46,12 @@ struct Knowledge: View {
     // Topic previews are read-only. Their IDs belong to the knowledge graph, not the note store.
     private var pocketEntries: [Article] {
         guard tab == 1 else { return filteredNotes }
-        return filteredTopics.map {
-            Article(id: $0.id, subject_id: $0.subject_id, title: $0.title,
-                    raw_text_md: $0.summary_md, node_id: $0.id)
-        }
+        return filteredTopics.map(\.pocketArticle)
     }
 
     private var pocketGroups: [SLNotePocketGroup] {
         guard tab != 2, trimmedSearch.isEmpty, !showsList else { return [] }
-        let items = pocketEntries
-        guard !items.isEmpty else { return [] }
-
-        var orderedSubjectIDs: [Int] = []
-        if subject == 0 {
-            for s in model.seed.subjects {
-                orderedSubjectIDs.append(s.id)
-            }
-            for entry in items where !orderedSubjectIDs.contains(entry.subject_id) {
-                orderedSubjectIDs.append(entry.subject_id)
-            }
-        } else {
-            orderedSubjectIDs = [subject]
-        }
-
-        return orderedSubjectIDs.compactMap { sid in
-            let bucket = items.filter { $0.subject_id == sid }
-            guard !bucket.isEmpty else { return nil }
-            let name = sid < 0 ? "自建" : model.seed.subject(sid)
-            return SLNotePocketGroup(
-                subjectID: sid,
-                title: name,
-                tone: SLNotePocketTone.tone(forSubjectID: sid),
-                totalCount: bucket.count,
-                previewArticles: Array(bucket.prefix(5)),
-                isTopic: tab == 1
-            )
-        }
+        return SLNotePocketGroup.grouped(pocketEntries, seed: model.seed, isTopic: tab == 1)
     }
 
     var body: some View {
@@ -131,7 +102,7 @@ struct Knowledge: View {
         .searchable(text: $search, prompt: "搜索知识点")
         .navigationDestination(item: $selectedArticleID) { articleID in
             if let article = pocketEntries.first(where: { $0.id == articleID }) {
-                articleDetailView(for: article)
+                SLArticleReader(entry: article, isTopic: tab == 1)
             }
         }
         .onChange(of: subject) { _, _ in expandedPocketSubjectID = nil }
@@ -216,29 +187,6 @@ struct Knowledge: View {
         .padding(.horizontal, 12)
     }
 
-    private func articleDetailView(for entry: Article) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text(entry.title)
-                    .font(.title2.bold())
-                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
-                SLStudyCard(cornerRadius: 22, padding: 18) {
-                    StudyText(entry.raw_text_md.replacingOccurrences(of: "## ", with: "").replacingOccurrences(of: "# ", with: ""))
-                }
-                if let node = entry.node_id { linked(node) }
-                if tab == 0 && entry.id < 0 {
-                    Button { editor = entry } label: {
-                        SLStudyPill { Label("编辑笔记", systemImage: "pencil") }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(20)
-        }
-        .slStudyBackdrop(.studioPaper)
-        .navigationTitle(model.seed.subject(entry.subject_id))
-        .accessibilityIdentifier("article-detail-view")
-    }
 
     private var notesList: some View {
         let items = filteredNotes
@@ -293,7 +241,7 @@ struct Knowledge: View {
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 10) {
                             StudyText(topic.summary_md)
-                            linked(topic.id)
+                            SLRelatedPractice(id: topic.id)
                         }
                         .padding(.top, 8)
                     } label: {
@@ -313,8 +261,13 @@ struct Knowledge: View {
             }
         }
     }
+}
 
-    @ViewBuilder private func linked(_ id: Int) -> some View {
+private struct SLRelatedPractice: View {
+    let id: Int
+    @EnvironmentObject private var model: Learning
+
+    var body: some View {
         let pool = model.questions.filter { $0.node == id }.map(\.id)
         if !pool.isEmpty {
             NavigationLink { Practice(fixed: pool) } label: {
@@ -323,6 +276,155 @@ struct Knowledge: View {
                 }
             }
             .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct SLArticleReader: View {
+    let entry: Article
+    let isTopic: Bool
+    @EnvironmentObject private var model: Learning
+    @Environment(\.colorScheme) private var scheme
+    @State private var editor: Article?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text(entry.title)
+                    .font(.title2.bold())
+                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                SLStudyCard(cornerRadius: 22, padding: 18) {
+                    StudyText(entry.raw_text_md.replacingOccurrences(of: "## ", with: "").replacingOccurrences(of: "# ", with: ""))
+                }
+                if let node = entry.node_id { SLRelatedPractice(id: node) }
+                if !isTopic && entry.id < 0 {
+                    Button { editor = entry } label: {
+                        SLStudyPill { Label("编辑笔记", systemImage: "pencil") }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(20)
+        }
+        .slStudyBackdrop(.studioPaper)
+        .navigationTitle(model.seed.subject(entry.subject_id))
+        .accessibilityIdentifier("article-detail-view")
+        .sheet(item: $editor) { ArticleEditor(note: $0) }
+    }
+}
+
+extension Topic {
+    var pocketArticle: Article {
+        Article(id: id, subject_id: subject_id, title: title, raw_text_md: summary_md, node_id: id)
+    }
+}
+
+struct SLHallPocketGallery: View {
+    let moduleTitle: String
+    let viewportHeight: CGFloat
+    let isActive: Bool
+    let onShowDetail: () -> Void
+    @EnvironmentObject private var model: Learning
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var topics = false
+    @State private var expanded: Int?
+    @State private var selection: Int?
+    @State private var mounted = false
+    @State private var presentedFan = false
+
+    var body: some View {
+        let entries = topics ? model.seed.knowledge_nodes.map(\.pocketArticle) : model.articles
+        let groups = SLNotePocketGroup.grouped(entries, seed: model.seed, isTopic: topics)
+        VStack(spacing: 0) {
+            HStack {
+                NavigationLink {
+                    Knowledge(initialTab: topics ? 1 : 0, showsList: true)
+                        .navigationTitle("知识库")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar(.visible, for: .navigationBar)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("学科档案").font(.headline)
+                        Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
+                    }
+                    .frame(minHeight: 44)
+                }
+                .accessibilityLabel(topics ? "全部学科专题" : "全部学科笔记")
+                .accessibilityIdentifier("hall-knowledge-list")
+                Spacer()
+                Picker("档案类别", selection: $topics) {
+                    Text("笔记").tag(false)
+                    Text("专题").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 132)
+                .accessibilityIdentifier("hall-pocket-kind")
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .zIndex(2)
+
+            if mounted {
+                SLNotePocketShelfView(groups: groups, expandedSubjectID: $expanded) { article in
+                    expanded = nil
+                    selection = article.id
+                }
+                .id(topics)
+            } else {
+                Color.clear.aspectRatio(SLNotePocketShelfView.aspect(for: groups.count), contentMode: .fit)
+            }
+
+            Button(action: onShowDetail) {
+                HStack(spacing: 5) {
+                    Text("\(moduleTitle)详情")
+                    Image(systemName: "chevron.down")
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .accessibilityIdentifier("hall-module-details")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color(white: 0.12))
+        .background {
+            Canvas { context, size in
+                var dots = Path()
+                for x in stride(from: CGFloat(5), to: size.width, by: 10) {
+                    for y in stride(from: CGFloat(5), to: size.height, by: 10) {
+                        dots.addEllipse(in: CGRect(x: x, y: y, width: 0.9, height: 0.9))
+                    }
+                }
+                context.fill(dots, with: .color(.black.opacity(0.105)))
+            }
+            .background(LinearGradient(colors: [Color(white: 0.995), Color(red: 0.92, green: 0.91, blue: 0.89)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+        .environment(\.colorScheme, .light)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("hall-pocket-gallery")
+        .task(id: isActive) {
+            if isActive { mounted = true }
+        }
+        .onGeometryChange(for: Bool.self) { [viewportHeight] proxy in
+            proxy.frame(in: .named("sl-hall-scroll")).minY < viewportHeight * 0.50
+        } action: { visible in
+            if visible && !presentedFan {
+                presentedFan = true
+                if !reduceMotion && expanded == nil { expanded = groups.first?.subjectID }
+            }
+        }
+        .onChange(of: topics) { _, _ in
+            presentedFan = true
+            expanded = nil
+        }
+        .navigationDestination(item: $selection) { id in
+            if let entry = entries.first(where: { $0.id == id }) {
+                SLArticleReader(entry: entry, isTopic: topics)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar(.visible, for: .navigationBar)
+            }
         }
     }
 }

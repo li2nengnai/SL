@@ -73,12 +73,12 @@ enum SLNotePocketGeometry {
     static let bottomCornerRatio: CGFloat = 0.075
     static let backWallExtraRatio: CGFloat = 0.245
 
-    static let cardWidthAt276: CGFloat = 194.0
-    static let cardHeightAt276: CGFloat = 139.0
+    static let cardWidthAt276: CGFloat = 206.0
+    static let cardHeightAt276: CGFloat = 137.0
     static let cardCornerAt276: CGFloat = 10.0
 
-    static let expandOmega: Double = 18.5
-    static let expandZeta: Double = 0.58
+    static let expandOmega: Double = 19.5
+    static let expandZeta: Double = 0.59
     static let collapseOmega: Double = 17.5
     static let collapseZeta: Double = 0.68
     static let pullLiftOmega: Double = 18.5
@@ -89,7 +89,7 @@ enum SLNotePocketGeometry {
     static let slotReorderZeta: Double = 0.84
     static let concealOmega: Double = 20.0
     static let concealZeta: Double = 0.86
-    static let expandStaggerSec: Double = 0.033
+    static let expandStaggerSec: Double = 0.042
     static let collapseStaggerSec: Double = 0.020
     static let maxCollapseSinkRatio: Double = -0.08
     static let maxExpandOvershootRatio: Double = 1.16
@@ -157,16 +157,15 @@ enum SLNotePocketGeometry {
         let frac: Double = (n == 1) ? 0.5 : (pos / Double(n - 1))
 
         // The rear cover peeks out above the next one, even before the spring starts.
-        let restExpose = CGFloat(66 - 30 * frac) * scale
+        let restExpose = CGFloat(66 - 24 * frac) * scale
         let restX = CGFloat(5 * t) * scale
         let restAngle = 1.5 * t
 
-        // Fan-out (Spec 7.4): θ = 13°·t, x = 46·sin(θ)/sin(13°), lift = 78 - 19·t²
-        let thetaDeg = 13.0 * t
+        // Angles and offsets are measured at the foot of the tilted cover, not its centre.
+        let thetaDeg = 12.6 * t
         let thetaRad = thetaDeg * .pi / 180.0
-        let sin13 = sin(13.0 * .pi / 180.0)
-        let fanX = CGFloat(46.0 * sin(thetaRad) / max(1e-5, sin13)) * scale
-        let fanLift = CGFloat(78.0 - 19.0 * t * t) * scale
+        let fanX = CGFloat(41 * sin(thetaRad) / sin(12.6 * Double.pi / 180.0)) * scale
+        let fanLift = CGFloat(75 - 16 * t * t) * scale
 
         return CardPoseTarget(
             restExposePt: restExpose,
@@ -210,7 +209,7 @@ enum SLNotePocketGeometry {
         u >= pullLinearThresholdPt || (u >= pullVelocityMinPullPt && v >= pullVelocityThresholdPtPerSec)
     }
 
-    /// Returns a guaranteed tap point inside the exposed upper region of `card` using the exact render matrix.
+    /// An upper card point. Overlaps still resolve front to back in hitTestExposedCard.
     static func exposedTapPoint(
         for card: SLPocketRenderCardInput,
         pocketBottomCenter: CGPoint
@@ -248,9 +247,11 @@ enum SLNotePocketGeometry {
             // Inverse of `(rotX = ca*lx + sa*ly, rotYUp = -sa*lx + ca*ly)`
             let lx = ca * dx - sa * dyUp
             let lyFromFoot = sa * dx + ca * dyUp
-            let halfW = card.widthPt * 0.5 * card.scale + 4.0
-            let fullH = card.heightPt * card.scale + 4.0
-            if abs(lx) <= halfW && lyFromFoot >= -4.0 && lyFromFoot <= fullH {
+            let halfW = card.widthPt * 0.5 * card.scale
+            let fullH = card.heightPt * card.scale
+            let normalizedX = lx / halfW
+            let bend = card.topBendPt * (1 - 0.35 * normalizedX * normalizedX)
+            if abs(lx) <= halfW && lyFromFoot >= 0 && lyFromFoot <= fullH + bend {
                 return card.articleID
             }
         }
@@ -356,26 +357,41 @@ enum SLNoteCoverRenderer {
             cg.scaleBy(x: rect.width / 194, y: rect.height / 139)
             let art = CGRect(x: 0, y: 0, width: 194, height: 139)
             switch (subjectID, slot) {
-        case (4, _):
-            drawNight(in: cg, rect: art, phase: phase, rain: slot == 2 || slot == 5)
-        case (1, 5), (2, 3):
-            drawIris(in: cg, rect: art, phase: phase)
-        case (3, 4...), (2, 4):
-            drawWaves(in: cg, rect: art, phase: phase)
-        case (1, 2...3), (2, 2), (3, 3):
-            drawMountains(in: cg, rect: art, phase: phase)
-        case (1, 4):
-            drawCanopy(in: cg, rect: art, phase: phase, autumn: true)
-        default:
-            drawCanopy(in: cg, rect: art, phase: phase, autumn: false)
+            case (4, _):
+                drawNight(in: cg, rect: art, phase: phase, rain: slot == 2 || slot == 5)
+            case (_, 1):
+                let navy = UIColor(red: 0.07, green: 0.15, blue: 0.29, alpha: 1)
+                let brick = UIColor(red: 0.57, green: 0.16, blue: 0.12, alpha: 1)
+                let ink = subjectID == 1 ? brick : navy
+                drawLinearFill(cg, rect: art, top: .white,
+                               bottom: UIColor(red: 0.89, green: 0.85, blue: 0.80, alpha: 1))
+                cg.setFillColor(ink.withAlphaComponent(0.34).cgColor)
+                for y in stride(from: CGFloat(33), through: 128, by: 12) {
+                    cg.fill(CGRect(x: 10, y: y, width: 174, height: 0.65))
+                }
+                let section = String(format: "%02d", max(0, subjectID))
+                (section as NSString).draw(at: CGPoint(x: 9, y: 32), withAttributes: [
+                    .font: UIFont(name: "Georgia", size: 35) ?? UIFont.systemFont(ofSize: 35, weight: .light),
+                    .foregroundColor: ink
+                ])
+                for i in 0..<3 {
+                    cg.setFillColor(ink.withAlphaComponent(0.86 - 0.21 * CGFloat(i)).cgColor)
+                    cg.fillEllipse(in: CGRect(x: CGFloat(105 + i * 19), y: 40, width: 35, height: 35))
+                }
+            case (1, 5), (2, 3):
+                drawIris(in: cg, rect: art, phase: phase)
+            case (3, 5), (2, 4):
+                drawWaves(in: cg, rect: art, phase: phase)
+            case (1, 2), (2, 2), (3, 3):
+                drawMountains(in: cg, rect: art, phase: phase)
+            case (1, 4), (3, 4):
+                drawCanopy(in: cg, rect: art, phase: phase, autumn: true)
+            default:
+                drawCanopy(in: cg, rect: art, phase: phase, autumn: false)
             }
 
-            drawCoverTypography(
-                in: cg,
-                rect: art,
-                title: title,
-                indexBadge: indexBadge
-            )
+            drawCoverTypography(in: cg, rect: art, title: title, indexBadge: indexBadge,
+                                onPaper: slot == 1 && subjectID != 4)
             cg.restoreGState()
         }
     }
@@ -423,7 +439,9 @@ enum SLNoteCoverRenderer {
         let indigo = UIColor(red: 0.12, green: 0.08, blue: 0.32, alpha: 1)
         let lavender = UIColor(red: 0.77, green: 0.70, blue: 0.92, alpha: 1)
         drawLinearFill(cg, rect: rect, top: lavender, bottom: indigo)
-        cg.translateBy(x: 115 + 30 * phase, y: 76)
+        cg.saveGState()
+        defer { cg.restoreGState() }
+        cg.translateBy(x: 115 + 30 * phase, y: 70)
         for petal in 0..<7 {
             cg.saveGState()
             cg.rotate(by: CGFloat(petal) * 0.90 + phase)
@@ -602,17 +620,18 @@ enum SLNoteCoverRenderer {
         in cg: CGContext,
         rect: CGRect,
         title: String,
-        indexBadge: String
+        indexBadge: String,
+        onPaper: Bool
     ) {
-        // Subtle top legibility scrim so white cover title stays readable over bright spots
+        let ink: UIColor = onPaper ? .black : .white
         let scrimColors = [UIColor.black.withAlphaComponent(0.54).cgColor, UIColor.black.withAlphaComponent(0.0).cgColor] as CFArray
-        if let scrim = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: scrimColors, locations: [0, 1]) {
+        if !onPaper, let scrim = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: scrimColors, locations: [0, 1]) {
             cg.drawLinearGradient(scrim, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: rect.height * 0.56), options: [])
         }
 
         let badgeAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.monospacedSystemFont(ofSize: 9, weight: .medium),
-            .foregroundColor: UIColor.white.withAlphaComponent(0.92)
+            .foregroundColor: ink.withAlphaComponent(0.92)
         ]
         (indexBadge as NSString).draw(at: CGPoint(x: rect.maxX - 24, y: 10), withAttributes: badgeAttrs)
 
@@ -620,11 +639,11 @@ enum SLNoteCoverRenderer {
         titleParagraph.lineBreakMode = .byTruncatingTail
         titleParagraph.lineSpacing = 1.5
         let titleAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 12.5, weight: .medium),
-            .foregroundColor: UIColor.white,
+            .font: UIFont.systemFont(ofSize: 12.5, weight: .semibold),
+            .foregroundColor: ink,
             .paragraphStyle: titleParagraph
         ]
-        let titleRect = CGRect(x: 10, y: 8, width: rect.width - 43, height: 32)
+        let titleRect = CGRect(x: 10, y: 8, width: rect.width - 43, height: onPaper ? 18 : 33)
         (title as NSString).draw(in: titleRect, withAttributes: titleAttrs)
     }
 }
@@ -712,6 +731,7 @@ final class SLNotePocketController: ObservableObject {
     @Published private(set) var isAnimating: Bool = false
 
     private(set) var orderedArticleIDs: [Int] = []
+    private var holdsPreview = false
     private var concealVel: Double = 0.0
     private var concealSpring: (spring: SLArchiveSpring, start: CFTimeInterval)? = nil
     private var expandSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
@@ -726,6 +746,7 @@ final class SLNotePocketController: ObservableObject {
         reduceMotion: Bool = false,
         now: CFTimeInterval = CACurrentMediaTime()
     ) {
+        holdsPreview = articles.first.map { SLNotePocketTone.tone(forSubjectID: $0.subject_id).isDark } ?? false
         let incoming = articles.prefix(5).map(\.id)
         if Set(incoming) == Set(orderedArticleIDs) && incoming.count == orderedArticleIDs.count {
             return
@@ -900,7 +921,7 @@ final class SLNotePocketController: ObservableObject {
                 SLArchiveSpring(omega: omega, zeta: zeta, initialPosition: st.expand, initialVelocity: st.expandVel, target: target),
                 now + delay
             )
-            if !expanded && (st.lift > 0.001 || st.pullPt > 0.001) {
+            if !expanded && (liftSprings[id] != nil || st.zPromoted || st.lift > 0 || st.pullPt != 0) {
                 liftSprings[id] = (
                     SLArchiveSpring(omega: SLNotePocketGeometry.reboundOmega, zeta: SLNotePocketGeometry.reboundZeta, initialPosition: st.lift, initialVelocity: st.liftVel, target: 0.0),
                     now
@@ -955,9 +976,9 @@ final class SLNotePocketController: ObservableObject {
         return false
     }
 
-    func dropLiftedCard(reduceMotion: Bool, now: CFTimeInterval = CACurrentMediaTime()) {
+    func dropLiftedCard(reduceMotion: Bool, now: CFTimeInterval = CACurrentMediaTime(), keepSelection: Bool = false) {
         guard let lifted = liftedArticleID else { return }
-        liftedArticleID = nil
+        if !keepSelection { liftedArticleID = nil }
 
         // B05 selection reorder: dropping a lifted rear/middle card promotes it smoothly to the front-right slot.
         if let fromIdx = orderedArticleIDs.firstIndex(of: lifted), fromIdx != orderedArticleIDs.count - 1 {
@@ -1074,7 +1095,7 @@ final class SLNotePocketController: ObservableObject {
             var st = cardStates[id] ?? CardAnimState()
             st.expand = isExpanded ? 1.0 : 0.0
             st.expandVel = 0
-            st.lift = (liftedArticleID == id) ? 1.0 : 0.0
+            st.lift = (liftedArticleID == id && (holdsPreview || st.lift >= 0.5)) ? 1.0 : 0.0
             st.liftVel = 0
             st.pullPt = 0
             st.pullVel = 0
@@ -1082,7 +1103,7 @@ final class SLNotePocketController: ObservableObject {
             st.slotVel = 0
             st.entrySlide = 0
             st.entryVel = 0
-            st.zPromoted = (liftedArticleID == id)
+            st.zPromoted = st.lift > 0
             cardStates[id] = st
         }
     }
@@ -1203,6 +1224,11 @@ final class SLNotePocketController: ObservableObject {
         }
 
         cardStates = updated
+        // Light folders cross the lip and reseat the card on the right. Night holds a still preview.
+        if !holdsPreview, let id = liftedArticleID, pullingArticleID == nil,
+           let lift = liftSprings[id], lift.spring.target == 1, timestamp - lift.start >= 0.25 {
+            dropLiftedCard(reduceMotion: false, now: timestamp, keepSelection: true)
+        }
         if !keepRunning && concealSpring == nil &&
             expandSprings.isEmpty && liftSprings.isEmpty &&
             pullSprings.isEmpty && slotSprings.isEmpty && entrySprings.isEmpty {
@@ -1246,7 +1272,7 @@ final class SLNotePocketController: ObservableObject {
             let pullPt = CGFloat(st.pullPt)
             let entryT = CGFloat(st.entrySlide)
 
-            let fan = expT >= 0 ? expT * (0.62 + 0.38 * expT) : expT * 0.24
+            let fan = expT >= 0 ? expT * (0.72 + 0.28 * expT) : expT
             let arc = posExp <= 1.0 ? 4 * posExp * (1 - posExp) : 0
             let restFoot = max(3.5 * scale, wallH - lipMidY + pose.restExposePt - cardH)
             let fanFoot = wallH - lipMidY + 38 * scale + pose.fanLiftPt - cardH
@@ -1262,22 +1288,26 @@ final class SLNotePocketController: ObservableObject {
                 guard r > 0.001 else { continue }
                 let dist = CGFloat(idx - other)
                 give += r / dist
-                let extractionPulse = 4.0 * r * (1.0 - r) * 0.78 + 0.22 * r
-                neighborDuck += extractionPulse / abs(dist)
+                let clearance = SLStudyLaunchGeometry.smoothstep(edge0: 0.08, edge1: 0.92, x: r)
+                neighborDuck += clearance / (1 + 0.12 * (abs(dist) - 1))
             }
             let activeMask = (1 - relief[idx]) * posExp
             give *= activeMask
             neighborDuck = min(1.35, neighborDuck) * activeMask
 
-            // B05: Pull straight upward along fan angle first (0..0.38), then swing toward 0° center above the lip.
-            let centering = SLStudyLaunchGeometry.smoothstep(edge0: 0.38, edge1: 0.96, x: relief[idx])
+            // A night preview keeps its original tilt until the user actually pulls it out.
+            let pullFraction = min(1, max(0, pullPt / 54))
+            let turn = holdsPreview ? pullFraction : relief[idx]
+            let centering = SLStudyLaunchGeometry.smoothstep(edge0: 0.38, edge1: 0.96, x: turn)
             let rawX = pose.restOffsetXPt + (pose.fanOffsetXPt - pose.restOffsetXPt) * fan
-            let finalX = rawX * (1 - (1 - SLNotePocketGeometry.tapCenterXRetainRatio) * centering) + 4 * scale * give
+            let finalX = rawX * (1 - (1 - SLNotePocketGeometry.tapCenterXRetainRatio) * centering) + 6 * scale * give
             let rawAngle = pose.restAngleDeg + (pose.fanAngleDeg - pose.restAngleDeg) * Double(fan)
             let finalAngleDeg = rawAngle * (1 - (1 - SLNotePocketGeometry.tapAngleRetainRatio) * Double(centering))
             let finalScale = 1.0 + (SLNotePocketGeometry.tapLiftScale - 1.0) * relief[idx]
             let bendPt = SLNotePocketGeometry.maxPullBendPt * scale * max(relief[idx], 0.6 * arc)
-            let rank = st.zPromoted ? (pullingArticleID == article.id ? 60 : (liftedArticleID == article.id ? 40 : 20)) : 0
+            // Keep a reseating cover in front until its moving slot passes the other covers.
+            let reseating = slotSprings[article.id] != nil && orderedArticleIDs.last == article.id
+            let rank = (st.zPromoted || reseating) ? (pullingArticleID == article.id ? 60 : (liftedArticleID == article.id ? 40 : 20)) : 0
             let zOrder = Double(rank) + slotPos
             let lift = SLNotePocketGeometry.tapLiftPt * scale * liftT + pullPt
             let cardOpacity = max(0.0, 1.0 - 0.72 * concealT)
@@ -1286,9 +1316,9 @@ final class SLNotePocketController: ObservableObject {
                 articleID: article.id,
                 subjectID: article.subject_id,
                 title: article.title,
-                indexBadge: String(format: "%02d", Int(slotPos.rounded()) + 1),
+                indexBadge: String(format: "%02d", (pool.firstIndex { $0.id == article.id } ?? idx) + 1),
                 xOffsetPt: finalX,
-                liftAboveBottomPt: elevation + lift - 10.5 * scale * neighborDuck,
+                liftAboveBottomPt: elevation + lift - 51 * scale * neighborDuck,
                 angleRadians: finalAngleDeg * .pi / 180.0,
                 scale: finalScale,
                 widthPt: cardW,
@@ -1337,11 +1367,22 @@ struct SLNotePocketGroup: Identifiable, Equatable {
     var countLabel: String { "\(totalCount) " + (isTopic ? "个专题" : "篇笔记") }
     var id: Int { subjectID }
 
+    static func grouped(_ entries: [Article], seed: Seed, isTopic: Bool) -> [Self] {
+        let buckets = Dictionary(grouping: entries, by: \.subject_id)
+        let standard = seed.subjects.map(\.id)
+        let extra = buckets.keys.filter { !standard.contains($0) }.sorted()
+        return (standard + extra).compactMap { id in
+            guard let entries = buckets[id] else { return nil }
+            return Self(subjectID: id, title: seed.subject(id), tone: .tone(forSubjectID: id),
+                        totalCount: entries.count, previewArticles: Array(entries.prefix(5)), isTopic: isTopic)
+        }
+    }
+
     static func == (lhs: SLNotePocketGroup, rhs: SLNotePocketGroup) -> Bool {
         lhs.subjectID == rhs.subjectID &&
             lhs.title == rhs.title &&
             lhs.tone == rhs.tone &&
-        lhs.totalCount == rhs.totalCount && lhs.isTopic == rhs.isTopic &&
+            lhs.totalCount == rhs.totalCount && lhs.isTopic == rhs.isTopic &&
             lhs.previewArticles.map(\.id) == rhs.previewArticles.map(\.id) &&
             lhs.previewArticles.map(\.title) == rhs.previewArticles.map(\.title)
     }
@@ -1356,9 +1397,13 @@ struct SLNotePocketShelfView: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    static func aspect(for count: Int) -> CGFloat {
+        let rows = CGFloat(count + 1) * 0.5
+        return (count == 1 ? 1 : 2) / (rows * 0.97)
+    }
+
     var body: some View {
         let single = groups.count == 1
-        let rows = CGFloat(groups.count + 1) * 0.5
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(spacing: 12) {
@@ -1382,7 +1427,7 @@ struct SLNotePocketShelfView: View {
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 }
-                .aspectRatio((single ? 1 : 2) / (rows * 0.97), contentMode: .fit)
+                .aspectRatio(Self.aspect(for: groups.count), contentMode: .fit)
                 .frame(maxWidth: single ? 357 : 714)
                 .frame(maxWidth: .infinity)
             }
@@ -1459,7 +1504,7 @@ private struct SLNotePocketUnitView: View {
             controller.syncArticles(group.previewArticles, reduceMotion: true)
             if isExpanded {
                 liveMetalMounted = true
-                controller.setExpanded(true, reduceMotion: true)
+                controller.setExpanded(true, reduceMotion: reduceMotion)
             }
         }
         .onChange(of: group.previewArticles.map(\.id)) { _, _ in
@@ -1617,7 +1662,6 @@ private struct SLNotePocketUnitView: View {
         .shadow(color: .black.opacity(0.13), radius: 2 * scale, y: 2 * scale)
         .shadow(color: .black.opacity(0.17), radius: 9 * scale, y: 7 * scale)
         .frame(width: slotW, height: expandedH, alignment: .bottom)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-pocket-\(group.subjectID)")
         .accessibilityLabel("\(group.title)，共\(group.countLabel)，\(controller.isConcealed ? "袋口已收拢" : (isExpanded ? "已展开" : "已收起"))")
@@ -1631,7 +1675,7 @@ private struct SLNotePocketUnitView: View {
         wallHeight: CGFloat
     ) -> some View {
         let concealTag = controller.isConcealed ? "locked" : "open"
-        let orderedSig = frame.cards.map { "\($0.articleID):\($0.title.hashValue)" }.joined(separator: ",")
+        let orderedSig = frame.cards.map { "\($0.articleID):\($0.title.hashValue):\($0.indexBadge)" }.joined(separator: ",")
         let key = "s\(group.subjectID)|\(group.tone.rawValue)|\(concealTag)|\(orderedSig)|\(Int(frame.canvasSizePt.width))x\(Int(frame.canvasSizePt.height))@\(Int(frame.scale))"
         Group {
             if let snapshot = SLPocketStaticSnapshotCache.shared.snapshot(for: frame, key: key) {
@@ -1671,18 +1715,18 @@ private struct SLNotePocketUnitView: View {
         pocketWidth: CGFloat, wallHeight: CGFloat, bottomPad: CGFloat, lifted: Article?
     ) -> some View {
         let inset = pocketWidth * 0.071
-        let buttonSize = max(26, pocketWidth * 0.16)
+        let buttonSize = max(24, pocketWidth * 0.16)
         let locked = controller.isConcealed
         let icon: String = {
             if locked { return "lock.fill" }
             if lifted != nil { return "arrow.up.right" }
-            return isExpanded ? "minus" : "plus"
+            return isExpanded ? "minus" : (group.isTopic ? "book" : "plus")
         }()
         let subtitle: String = {
             if locked { return "已收拢袋口" }
             if let lifted { return lifted.title }
-            let prefix = group.subjectID > 0 ? String(format: "%02d  /  ", group.subjectID) : ""
-            return prefix + group.countLabel + (group.isTopic ? " · 只读" : "")
+            let count = String(format: "%02d", group.totalCount)
+            return count + (group.isTopic ? "  /  专题" : "  /  笔记")
         }()
         let invertedPearlLock = (group.tone == .pearl && locked)
         let buttonFill: Color = {
@@ -1694,18 +1738,19 @@ private struct SLNotePocketUnitView: View {
             return group.tone == .pearl ? group.tone.primaryInk : group.tone.color
         }()
 
-        return HStack(alignment: .bottom, spacing: 2) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(group.title)
-                    .font(.system(size: max(14, pocketWidth * 0.078), weight: .semibold))
+        return HStack(alignment: group.tone.isDark ? .top : .bottom, spacing: 2) {
+            VStack(alignment: group.tone.isDark ? .trailing : .leading, spacing: 3) {
+                Text(SLStudyHallSnapshot.shortSubjectName(for: group.subjectID, fallback: group.title))
+                    .font(.system(size: max(13, pocketWidth * 0.078), weight: .semibold))
                     .foregroundStyle(group.tone.primaryInk)
                 Text(subtitle)
-                    .font(.system(size: max(9, pocketWidth * 0.043), weight: .regular, design: .monospaced))
+                    .font(.system(size: max(9, pocketWidth * 0.043), weight: .medium, design: .monospaced))
                     .foregroundStyle(group.tone.secondaryInk)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsHitTesting(false)
+            .environment(\.layoutDirection, .leftToRight)
 
             Spacer(minLength: 0)
             Button {
@@ -1762,9 +1807,10 @@ private struct SLNotePocketUnitView: View {
                     : (lifted.map { "打开" + $0.title } ?? (isExpanded ? "收起" : "展开") + group.title)
             )
         }
+        .environment(\.layoutDirection, group.tone.isDark ? .rightToLeft : .leftToRight)
         .padding(.horizontal, inset)
-        .padding(.bottom, inset)
-        .frame(width: pocketWidth, height: wallHeight, alignment: .bottom)
+        .padding(.vertical, inset)
+        .frame(width: pocketWidth, height: wallHeight, alignment: group.tone.isDark ? .top : .bottom)
         .padding(.bottom, bottomPad)
     }
 

@@ -30,6 +30,7 @@ struct SliceUniforms {
 struct PageUniforms {
     float4 centerAndScale;      // x = X_pt, y = Y_pt, z = Z_pt, w = f_pt
     float4 sizeAndAngles;       // x = halfW_pt, y = halfH_pt, z = yawRad, w = pitchRad
+    float4 printRegion;         // uv origin and extent of this page's header
     float4 pageTransform;       // x = liftPt, y = shiftXPt, z = localYawRad, w = rollRad
     float4 pageBendAndDepth;    // x = tipBendPt, y = localZOffsetPt, z = cornerRadiusPt, w = pocketBottomLocalY
     float4 lightColor;          // xyz = linear RGB, w = alpha
@@ -106,23 +107,24 @@ inline float2 sdRoundedBoxGrad(float2 p, float2 b, float r) {
 }
 
 // Coordinates on one printed insert, with the origin at its top left.
-inline float documentInk(float2 p, float aa) {
-    float y = clamp(round((p.y - 13.0) / 11.0), 0.0, 2.0);
-    float d = sdRoundedBox(p - float2(53.0, 13.0 + 11.0 * y), float2(44.0, 2.7), 2.1);
-    return 1.0 - smoothstep(-aa, aa, d);
-}
-
-inline float silverInserts(float2 face, float aa) {
-    float2 p = (float2(face.x, -face.y) + 1.0) * float2(76.0, 89.0);
-    float lip = 1.0 - smoothstep(73.0 - aa, 78.0 + aa, p.y + 0.03 * p.x);
-    if (lip <= 0.0 || p.y < 25.0) { return 0.0; }
+// Unlit folders share the same three printed headers as the hinged, illuminated pages.
+inline float silverInserts(float2 pt, float aa, float2 row, texture2d<float> atlas) {
+    constexpr sampler lin(address::clamp_to_edge, filter::linear);
+    float lip = 1.0 - smoothstep(78.0 - aa, 92.0 + aa, pt.y + 0.035 * pt.x);
+    if (lip <= 0.0 || pt.y < 19.0) { return 0.0; }
     float light = 0.0;
     for (int i = 0; i < 3; ++i) {
-        float2 local = p - float2(12.0 + 19.0 * i, 31.0 + 4.0 * i);
-        float d = sdRoundedBox(local - float2(45.0, 35.0), float2(45.0, 35.0), 5.0);
+        float2 paperPt = pt - float2(9.0 + 15.0 * i, 22.0 + 8.5 * i);
+        float d = sdRoundedBox(paperPt - float2(50.0, 36.0), float2(50.0, 36.0), 4.5);
         float sheet = 1.0 - smoothstep(-aa, aa, d);
-        float shadow = exp(-0.44 * abs(d)) * 0.20;
-        light = mix(light, 0.22 + 0.038 * i - 0.27 * documentInk(local, aa), sheet) - shadow;
+        float cut = exp(-abs(d + 0.9) / aa);
+        float shadow = 0.26 * exp(-max(0.0, d) * 0.54);
+        float2 uv = clamp(paperPt / float2(100.0, 50.0), 0.005, 0.995);
+        uv.x = 0.5 + 0.5 * uv.x;
+        uv.y = (row.x + (2.0 - i + uv.y) * (56.0 / 178.0)) * row.y;
+        float ink = atlas.sample(lin, uv, level(0.0)).a;
+        float paper = 0.17 + 0.09 * i + 0.21 * cut - 0.54 * ink;
+        light = mix(light - shadow, paper, sheet);
     }
     return light * lip;
 }
@@ -355,7 +357,8 @@ vertex SLArchivePageOut slArchive_pageVertex(
 
 fragment float4 slArchive_pageFragment(
     SLArchivePageOut in [[stage_in]],
-    constant PageUniforms &p [[buffer(0)]]
+    constant PageUniforms &p [[buffer(0)]],
+    texture2d<float> printAtlas [[texture(0)]]
 ) {
     float2 halfSize = p.sizeAndAngles.xy;
     float r = p.pageBendAndDepth.z;
@@ -363,11 +366,10 @@ fragment float4 slArchive_pageFragment(
     float aa = max(fwidth(d), 0.35);
     float scale = r / 8.0;
     float2 pagePt = (in.localXY * float2(1, -1) + halfSize) / scale;
-    // Continue the rows past the lens when the raised page turns toward the viewer.
-    float lift = smoothstep(-30.0, 0.0, (p.pageTransform.x + halfSize.y) / scale - 89.0);
-    pagePt.x *= 0.76;
-    pagePt.y -= 15.0 * lift;
-    float ink = documentInk(pagePt, max(0.3, aa / scale));
+    constexpr sampler lin(address::clamp_to_edge, filter::linear);
+    float2 pageUV = float2(in.uv.x, pagePt.y / 52.0);
+    float2 atlasUV = p.printRegion.xy + clamp(pageUV, 0.005, 0.995) * p.printRegion.zw;
+    float ink = printAtlas.sample(lin, atlasUV).a;
     float mask = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
     if (mask <= 0.002) {
         discard_fragment();
@@ -390,7 +392,9 @@ fragment float4 slArchive_pageFragment(
     float3 edgeLight = float3(0.62, 1.0, 0.83);
     float3 litSheet = mix(paper, edgeLight, (0.026 + 0.047 * tier) * wash);
     float seam = exp(-abs(d + 1.6 * scale) * 0.66 / scale);
-    litSheet *= 1.0 - 0.79 * ink - 0.42 * seam;
+    float fold = smoothstep(0.0, 3.5, pagePt.y) * exp(-pagePt.y * 0.029);
+    litSheet = mix(litSheet, edgeLight, 0.14 * fold);
+    litSheet *= (1.0 - 0.91 * ink) * (1.0 - 0.42 * seam);
     float rim = 1.0 - smoothstep(0.12, 1.32, abs(d) / aa);
     litSheet += edgeLight * (0.34 * rim + 0.06 * smoothstep(0.94, 1.0, in.uv.y));
 
@@ -509,17 +513,21 @@ fragment float4 slArchive_glassFragment(
     float inset = d + 0.58 * s.shapeParams.x;
     float frame = 1.0 - smoothstep(0.0, 1.14, abs(inset) / pixel);
     float paper = 1.0 - smoothstep(-pixel, pixel, inset);
-    float inserts = silverInserts(face, max(0.38, max(widthUV.x, widthUV.y) * 37.0));
+    float2 paperPt = float2(76.0, 89.0) * (float2(face.x, -face.y) + 1.0);
+    paperPt += delta * (0.9 + 0.36 * band);
+    float inserts = focus < 0.5 ? silverInserts(paperPt, max(0.40, widthUV.x * 38.0),
+                                                s.depthAndPass.zw, printAtlas) : 0.0;
     float sweepX = (face.x + 0.68 + 0.22 * face.y) * 3.0;
     float silk = exp(-sweepX * sweepX);
     float diffuse = (0.32 + 0.19 * band + 0.11 * upper + 0.11 * silk) * (0.60 + 0.40 * distanceFade);
     float through = dot(transmitted, float3(0.213, 0.715, 0.072));
     float3 liner = float3(0.975, 0.956, 1.0) * diffuse * (0.78 + 0.22 * paper);
-    liner += through * 0.19 + inserts * paper + 0.028 * frame;
+    liner += through * 0.14 + 0.048 * frame;
+    liner = max(float3(0.0), liner + inserts * paper);
     liner *= 1.0 - 0.925 * heel - 0.88 * crown;
     float pool = exp(-2.4 * (face.x + 0.12) * (face.x + 0.12));
-    float3 emerald = mix(dark, tint, 0.21 + 0.22 * pool) + float3(0.009, 0.0, 0.0);
-    emerald += transmitted * (0.40 + 0.18 * band) * (1.0 - fresnel);
+    float3 emerald = mix(dark, tint, 0.11 + 0.16 * pool) + float3(0.009, 0.0, 0.0);
+    emerald += transmitted * (0.56 + 0.26 * band) * (1.0 - fresnel);
     emerald *= 1.0 - 0.996 * heel - 0.98 * crown;
     float3 glass = mix(liner, emerald, focus);
     glass += edgeColor * frame * (0.016 + 0.017 * crown);
@@ -546,12 +554,17 @@ fragment float4 slArchive_glassFragment(
     float spill = s.opticalParams.z * g.focalLightColor.w * max(facingLight, contact);
     glass = mix(glass, glass * tint + tint * (0.42 + band), spill);
 
-    float2 printUV = face * float2(0.5, -0.5) + 0.5;
-    printUV.y = (s.depthAndPass.z + saturate(printUV.y)) * s.depthAndPass.w;
+    float2 printUV = clamp(face * float2(0.5, -0.5) + 0.5, 0.002, 0.998);
+    printUV.x *= 0.5;
+    printUV.y = (s.depthAndPass.z + printUV.y) * s.depthAndPass.w;
     float imprint = printAtlas.sample(lin, printUV).a;
+    // Only the focused pane has room for a complete metric beyond the printed spine.
+    float metric = smoothstep(52.0, 55.0, paperPt.x) * smoothstep(93.0, 96.0, paperPt.y)
+                 * (1.0 - smoothstep(123.0, 129.0, paperPt.y));
+    imprint *= 1.0 - metric * (1.0 - focus);
     float legibility = 1.0 - smoothstep(0.035, 0.16, widthUV.x);
-    float3 pigment = mix(float3(0.005, 0.006, 0.010), float3(0.84, 1.0, 0.89), focus);
-    glass = mix(glass, pigment, imprint * legibility * bend * (0.89 + 0.11 * distanceFade));
+    float3 pigment = mix(float3(0.004, 0.005, 0.009), float3(0.88, 1.0, 0.92), focus);
+    glass = mix(glass, pigment, imprint * legibility * bend * (0.96 + 0.04 * distanceFade));
     float3 capsule = mix(float3(0.003, 0.004, 0.006), float3(0.018, 0.025, 0.028), upper);
     float3 color = mix(glass, capsule + silver * rim * 0.14, s.shapeParams.w);
     float alpha = coverage * opacity * mix(0.83 + 0.17 * distanceFade, 1.0, s.shapeParams.w);
@@ -849,7 +862,8 @@ fragment float4 slPocket_cardFragment(
     float shadow = mix(0.52, 0.63, lift) * exp(-penumbra * penumbra);
     float3 col = coverTex.sample(linSampler, in.uv).rgb;
     float edge = 1.0 - smoothstep(0.0, aa * 1.6, abs(d));
-    col *= 1.0 - 0.09 * smoothstep(0.65, 1.0, in.uv.y);
+    float stock = pocketHash21(floor(in.uv * float2(412.0, 274.0))) - 0.5;
+    col *= 1.0 + 0.038 * stock - 0.09 * smoothstep(0.65, 1.0, in.uv.y);
     float sheen = in.uv.x + 0.38 * in.uv.y - (1.27 - 1.06 * lift);
     col += edge * (0.084 + 0.15 * lift);
     col += (0.003 + lift * 0.046) * exp(-23.0 * sheen * sheen);
@@ -927,7 +941,7 @@ fragment float4 slPocket_compositeFragment(
     transmitted = max(float3(1e-5), mix(float3(lum), transmitted, 1.16));
     float coat = 0.045 + 0.70 * smoothstep(0.0, 0.38, v) + 0.23 * smoothstep(0.36, 0.66, v);
     float3 day = mix(sqrt(transmitted), sqrt(bagCol), coat);
-    float3 night = mix(bagCol, transmitted, 0.16 * exp(-3.2 * v));
+    float3 night = mix(bagCol, transmitted, (0.22 + 0.06 * rise) * exp(-4.6 * v));
     float3 wallRGB = mix(day * day, night, isDarkBag);
     float skew = x - 0.29 * v;
     float sheen = skew - (0.13 + 0.39 * u.extraParams.w);
@@ -946,7 +960,12 @@ fragment float4 slPocket_compositeFragment(
     float glint = (0.88 + 0.10 * smoothstep(0.26, 0.6, x)) * mix(1.0, 0.44, isDarkBag);
     float shade = smoothstep(0.55, 1.6, depth) * (1.0 - smoothstep(1.6, 5.6, depth));
     wallRGB *= 1.0 - mix(0.31, 0.22, isDarkBag) * shade;
-    wallRGB += seamRGB * (0.054 * exp(-abs(depth - 1.1) * 2.0));
+    // The cut edge picks up the moving print underneath. Keep the second reflection inside the lip.
+    float shoulder = abs(lipInwardNorm.x);
+    float bounce = (0.055 + 0.095 * shoulder + 0.045 * rise) * exp(-abs(depth - 1.15) * 1.85);
+    wallRGB += seamRGB * bounce;
+    float bevelLight = exp(-abs(depth - 3.25) * 0.95) * (0.04 + 0.075 * shoulder);
+    wallRGB += mix(transmitted, bagCol, 0.42) * bevelLight;
     wallRGB = mix(wallRGB, float3(1.0, 0.99, 0.98), max(glint * lip, rim * mix(0.66, 0.26, isDarkBag)));
     float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * mix(0.011, 0.0014, isDarkBag);
     wallRGB = max(float3(0.0), wallRGB + grain);

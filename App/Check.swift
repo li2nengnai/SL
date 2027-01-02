@@ -304,9 +304,9 @@ extension Learning {
 
         let browsePages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(0, 0, 0))
         precondition(browsePages.count == 3)
-        precondition(browsePages.map(\.exposePt) == [-29, -34, -39])
+        precondition(browsePages.map(\.exposePt) == [-21, -30, -39])
         let inspectPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1, 1, 1))
-        precondition(inspectPages.map(\.exposePt) == [3, -4, -11])
+        precondition(inspectPages.map(\.exposePt) == [3, -7, -17])
         precondition(inspectPages.allSatisfy { $0.tipBendPt <= 4.5 + 1e-6 })
         let overshootPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1.35, 1.35, 1.35))
         for (peak, target) in zip(overshootPages, inspectPages) {
@@ -542,16 +542,16 @@ extension Learning {
 
         // R5.2: Distinct 1/2/3/5-card fan poses (cards 4 & 5 never collapse onto each other)
         let poseSingle = SLNotePocketGeometry.cardPoseTarget(index: 0, count: 1, scale: 1.0)
-        precondition(abs(poseSingle.fanOffsetXPt) < 1e-6 && abs(poseSingle.fanAngleDeg) < 1e-6 && abs(poseSingle.fanLiftPt - 78.0) < 1e-6)
+        precondition(abs(poseSingle.fanOffsetXPt) < 1e-6 && abs(poseSingle.fanAngleDeg) < 1e-6 && abs(poseSingle.fanLiftPt - 75.0) < 1e-6)
         let fivePoses = (0..<5).map { SLNotePocketGeometry.cardPoseTarget(index: $0, count: 5, scale: 1.0) }
         for i in 1..<5 {
             precondition(fivePoses[i].restExposePt < fivePoses[i - 1].restExposePt)
             precondition(fivePoses[i].fanOffsetXPt > fivePoses[i - 1].fanOffsetXPt + 15.0)
             precondition(fivePoses[i].fanAngleDeg > fivePoses[i - 1].fanAngleDeg + 5.0)
         }
-        precondition(abs(fivePoses[0].fanAngleDeg - (-13.0)) < 1e-6 && abs(fivePoses[4].fanAngleDeg - 13.0) < 1e-6)
-        precondition(abs(fivePoses[0].fanOffsetXPt - (-46.0)) < 1e-4 && abs(fivePoses[4].fanOffsetXPt - 46.0) < 1e-4)
-        precondition(abs(fivePoses[2].fanLiftPt - 78.0) < 1e-6 && abs(fivePoses[0].fanLiftPt - 59.0) < 1e-6)
+        precondition(abs(fivePoses[0].fanAngleDeg - (-12.6)) < 1e-6 && abs(fivePoses[4].fanAngleDeg - 12.6) < 1e-6)
+        precondition(abs(fivePoses[0].fanOffsetXPt - (-41.0)) < 1e-4 && abs(fivePoses[4].fanOffsetXPt - 41.0) < 1e-4)
+        precondition(abs(fivePoses[2].fanLiftPt - 75.0) < 1e-6 && abs(fivePoses[0].fanLiftPt - 59.0) < 1e-6)
 
         // R5.3: Pull displacement rubber-band & open release thresholds (68pt or 42pt + 650pt/s)
         precondition(abs(SLNotePocketGeometry.pullDisplacement(rawUpward: 40.0) - 40.0) < 1e-6)
@@ -564,7 +564,20 @@ extension Learning {
         precondition(SLNotePocketGeometry.shouldOpenOnPullRelease(upwardPull: 68.0, upwardVelocity: 0.0))
 
         // R5.4: Single-clock pocket controller staggered expand, lip-occluded hit-test, tap lift, pull rebound (<= 3pt overshoot) & collapse
-        let sampleNotes = Array(seed.notes.prefix(5))
+        let noteShelf = SLNotePocketGroup.grouped(seed.notes, seed: seed, isTopic: false)
+        let topicShelf = SLNotePocketGroup.grouped(seed.knowledge_nodes.map(\.pocketArticle), seed: seed, isTopic: true)
+        for shelf in [noteShelf, topicShelf] {
+            precondition(shelf.map(\.subjectID) == seed.subjects.map(\.id))
+            for group in shelf {
+                precondition(group.previewArticles.count == 5)
+                precondition(group.previewArticles.allSatisfy { $0.subject_id == group.subjectID })
+            }
+        }
+        precondition(noteShelf.reduce(0) { $0 + $1.totalCount } == seed.notes.count)
+        precondition(topicShelf.reduce(0) { $0 + $1.totalCount } == seed.knowledge_nodes.count)
+        precondition(topicShelf.allSatisfy { $0.isTopic && $0.previewArticles.allSatisfy { $0.node_id == $0.id } })
+
+        let sampleNotes = noteShelf[0].previewArticles
         precondition(sampleNotes.count == 5)
         let pocketCtrl = SLNotePocketController()
         pocketCtrl.syncArticles(sampleNotes)
@@ -649,6 +662,7 @@ extension Learning {
             pocketClock += (1.0 / 120.0)
             pocketCtrl.advanceClock(to: pocketClock)
         }
+        precondition(pocketCtrl.orderedArticleIDs.last == rearCardID && pocketCtrl.liftedArticleID == rearCardID)
         pocketCtrl.dropLiftedCard(reduceMotion: false, now: pocketClock)
         for _ in 0..<140 {
             pocketClock += (1.0 / 120.0)
@@ -657,6 +671,10 @@ extension Learning {
         precondition(pocketCtrl.orderedArticleIDs.last == rearCardID)
         let reorderedFan = pocketCtrl.buildRenderCards(articles: sampleNotes, pocketWidthPt: pocketW)
         precondition(reorderedFan.last?.articleID == rearCardID && (reorderedFan.last?.angleRadians ?? 0) > 0.18)
+        for card in reorderedFan {
+            let original = expandedCards.first { $0.articleID == card.articleID }
+            precondition(original?.indexBadge == card.indexBadge)
+        }
 
         // B06: Concealing (locking) pocket retracts all card peeks below the lip; unlocking restores peek
         pocketCtrl.setConcealed(true, reduceMotion: false, now: pocketClock)
@@ -678,6 +696,22 @@ extension Learning {
         precondition(pocketCtrl.isExpanded && !pocketCtrl.isAnimating)
         pocketCtrl.setExpanded(false, reduceMotion: true, now: pocketClock)
         precondition(!pocketCtrl.isExpanded && !pocketCtrl.isAnimating)
+
+        let nightNotes = noteShelf[3].previewArticles
+        pocketCtrl.syncArticles(nightNotes, reduceMotion: true, now: pocketClock)
+        pocketCtrl.setExpanded(true, reduceMotion: true, now: pocketClock)
+        let heldID = nightNotes[0].id
+        precondition(!pocketCtrl.tapCard(articleID: heldID, reduceMotion: false, now: pocketClock))
+        for _ in 0..<90 {
+            pocketClock += 1.0 / 120.0
+            pocketCtrl.advanceClock(to: pocketClock)
+        }
+        precondition(pocketCtrl.orderedArticleIDs.first == heldID)
+        precondition((pocketCtrl.cardStates[heldID]?.lift ?? 0) > 0.95)
+        let preview = pocketCtrl.buildRenderCards(articles: nightNotes, pocketWidthPt: pocketW)
+        precondition((preview.first?.angleRadians ?? 0) < -0.2)
+        precondition(preview.max(by: { $0.zOrder < $1.zOrder })?.articleID == heldID)
+        pocketCtrl.pause()
 
         // R5.5: Real cover texture left/right split-color diagnostic swap proof (Spec 7.3)
         func sampleRGB(_ img: UIImage, normX: CGFloat, normY: CGFloat) -> (Int, Int, Int) {

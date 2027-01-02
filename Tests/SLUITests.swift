@@ -433,6 +433,36 @@ final class SLUITests: XCTestCase {
     }
 
     @MainActor
+    func testHallHasFourSubjectFoldersAndSwitchesToTopics() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        let main = app.buttons["main-action"].firstMatch
+        XCTAssertTrue(main.waitForExistence(timeout: 10))
+        let start = main.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -140)))
+        let gallery = app.descendants(matching: .any)["hall-pocket-gallery"].firstMatch
+        XCTAssertTrue(gallery.waitForExistence(timeout: 8))
+        let picker = app.segmentedControls["hall-pocket-kind"].firstMatch
+        if !picker.isHittable { app.swipeUp() }
+        let all = app.buttons["hall-knowledge-list"].firstMatch
+        XCTAssertEqual(all.label, "全部学科笔记")
+        for subject in 1...4 {
+            XCTAssertTrue(gallery.descendants(matching: .any)["note-pocket-\(subject)"].firstMatch.waitForExistence(timeout: 5))
+        }
+        picker.buttons["专题"].tap()
+        XCTAssertEqual(all.label, "全部学科专题")
+        XCTAssertTrue(app.buttons["pocket-toggle-2"].firstMatch.waitForExistence(timeout: 5))
+        all.tap()
+        let layout = app.buttons["knowledge-layout"].firstMatch
+        XCTAssertTrue(layout.waitForExistence(timeout: 5))
+        XCTAssertEqual(layout.label, "显示档案袋")
+        layout.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["note-pocket-4"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testNotePocketExpandLiftOpenAndFilterReset() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

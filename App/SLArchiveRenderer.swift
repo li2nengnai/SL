@@ -30,6 +30,7 @@ private struct SLArchiveSliceUniformsGPU {
 private struct SLArchivePageUniformsGPU {
     var centerAndScale: SIMD4<Float>
     var sizeAndAngles: SIMD4<Float>
+    var printRegion: SIMD4<Float>
     var pageTransform: SIMD4<Float>
     var pageBendAndDepth: SIMD4<Float>
     var lightColor: SIMD4<Float>
@@ -115,7 +116,7 @@ final class SLArchiveMetalContext {
         assert(MemoryLayout<SIMD4<Float>>.alignment == 16)
         assert(MemoryLayout<SLArchiveGlobalUniformsGPU>.stride == 112)
         assert(MemoryLayout<SLArchiveSliceUniformsGPU>.stride == 112)
-        assert(MemoryLayout<SLArchivePageUniformsGPU>.stride == 112)
+        assert(MemoryLayout<SLArchivePageUniformsGPU>.stride == 128)
         assert(MemoryLayout<SLArchiveBlurUniformsGPU>.stride == 32)
         assert(MemoryLayout<SLArchiveLabelUniformsGPU>.stride == 80)
         assert(MemoryLayout<SLArchiveMeshVertexGPU>.stride == 16)
@@ -248,32 +249,62 @@ private final class SLArchiveGlyphTextureCache {
     private var cachedButtonTexture: MTLTexture?
     private var archivePrint: MTLTexture?
 
-    // Module names and marks stay fixed while the metrics on the floating lens change.
+    private var printedItems: [SLGlassArchiveItem] = []
+
+    // Each row holds a spine on the left and three 56 pt page headers on the right.
     func printAtlas(device: MTLDevice, items: [SLGlassArchiveItem]) -> MTLTexture? {
-        if let archivePrint { return archivePrint }
+        if let archivePrint, printedItems == items { return archivePrint }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.opaque = false
-        let size = CGSize(width: 152, height: 178 * CGFloat(items.count))
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        format.preferredRange = .standard
+        let size = CGSize(width: 304, height: 178 * CGFloat(items.count))
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            let line = NSMutableParagraphStyle()
+            line.lineBreakMode = .byTruncatingTail
+            func ink(_ value: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ font: UIFont, _ alpha: CGFloat = 1) {
+                (value as NSString).draw(
+                    in: CGRect(x: x, y: y, width: width, height: ceil(font.lineHeight) + 1),
+                    withAttributes: [.font: font, .foregroundColor: UIColor.white.withAlphaComponent(alpha),
+                                     .paragraphStyle: line]
+                )
+            }
             let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-            for (row, item) in items.enumerated() {
-                let y = CGFloat(row) * 178
+            for item in items {
+                cg.saveGState()
+                cg.translateBy(x: 0, y: 178 * CGFloat(item.index))
                 let symbol = UIImage(systemName: item.icon, withConfiguration: config)
-                symbol?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                    .draw(in: CGRect(x: 13, y: y + 108, width: 14, height: 14))
-                (item.code as NSString).draw(at: CGPoint(x: 30, y: y + 108), withAttributes: [
-                    .font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                    .foregroundColor: UIColor.white
-                ])
-                let spine = String(item.title.prefix(2)) as NSString
-                spine.draw(at: CGPoint(x: 13, y: y + 140), withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
-                    .foregroundColor: UIColor.white
-                ])
+                let mark = symbol?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                mark?.draw(in: CGRect(x: 12, y: 99, width: 15, height: 15))
+                ink(item.code, 30, 100, 23, .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+                let spine = item.route == "/knowledge/map" ? "图谱" : String(item.title.prefix(2))
+                ink(spine, 12, 131, 42, .systemFont(ofSize: 15, weight: .semibold))
+                ink(item.shortBadge, 13, 150, 111, .systemFont(ofSize: 8, weight: .medium), 0.85)
+                ink(item.heroNumber, 55, 97, 74, .monospacedDigitSystemFont(ofSize: 14, weight: .medium))
+                ink(item.heroUnit, 56, 114, 76, .systemFont(ofSize: 8, weight: .medium), 0.82)
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.38).cgColor)
+                cg.fill(CGRect(x: 13, y: 124, width: 34, height: 0.8))
+
+                let headings = [item.title, item.shortBadge, item.code]
+                let captions = [item.floatingCaption, item.metricSummary, item.detailLine]
+                for tier in 0..<3 {
+                    let x: CGFloat = 152
+                    let y = CGFloat(tier * 56)
+                    ink(headings[tier], x + 9, y + 5, 110, .systemFont(ofSize: 11, weight: .semibold))
+                    ink(String(format: "%02d", tier + 1), x + 128, y + 6, 18,
+                        .monospacedSystemFont(ofSize: 9, weight: .medium), 0.82)
+                    cg.setFillColor(UIColor.white.withAlphaComponent(0.55).cgColor)
+                    cg.fill(CGRect(x: x + 9, y: y + 21, width: 134, height: 0.85))
+                    ink(captions[tier], x + 9, y + 25, 134, .systemFont(ofSize: 8.5, weight: .medium), 0.86)
+                    let detail = item.inspectHighlights.dropFirst(tier).first ?? item.shortBadge
+                    ink(detail, x + 9, y + 38, 134, .systemFont(ofSize: 8, weight: .regular), 0.65)
+                }
+                cg.restoreGState()
             }
         }
         archivePrint = Self.uploadBGRAImage(image, device: device)
+        printedItems = items
         return archivePrint
     }
 
@@ -690,6 +721,7 @@ private final class SLArchiveCoreDrawer {
             let reveal = Float(focalPose.focusWeight * paperOpacity)
             guard rear, reveal > 0.001 else { return }
             enc.setRenderPipelineState(pagePipe)
+            enc.setFragmentTexture(atlas, index: 0)
             enc.setVertexBuffer(pageVerts, offset: 0, index: 0)
             let pages = SLGlassArchiveProjection.innerPageSpecs(
                 scaleB: focalPose.scaleB, browseSettle: frame.browsePageSettle,
@@ -697,7 +729,7 @@ private final class SLArchiveCoreDrawer {
             )
             for page in pages {
                 var paper = makePageUniforms(
-                    pose: focalPose, spec: page, module: source, alpha: reveal,
+                    pose: focalPose, spec: page, module: source, alpha: reveal, rows: frame.items.count,
                     stageOrigin: stageOrigin, totalViewport: viewport, morph: morph
                 )
                 enc.setVertexBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 2)
@@ -875,6 +907,7 @@ private final class SLArchiveCoreDrawer {
         spec: SLGlassArchiveProjection.InnerPageSpec,
         module: SLStudyModuleKind,
         alpha: Float,
+        rows: Int,
         stageOrigin: CGPoint,
         totalViewport: CGSize,
         morph: SLStudyLaunchMorphState?
@@ -897,9 +930,12 @@ private final class SLArchiveCoreDrawer {
             pitchRad = Float((pose.pitchDegrees * .pi / 180.0) * Double(morph.perspectiveWeight))
         }
 
+        let atlasHeight = Float(rows * 178)
+        let rowOrigin = Float(pose.index * 178 + spec.tier * 56)
         return SLArchivePageUniformsGPU(
             centerAndScale: SIMD4<Float>(cx, cy, cz, Float(pose.focalLength)),
             sizeAndAngles: SIMD4<Float>(Float(spec.width * 0.5), Float(spec.height * 0.5), yawRad, pitchRad),
+            printRegion: SIMD4<Float>(0.5, rowOrigin / atlasHeight, 0.5, 56 / atlasHeight),
             pageTransform: SIMD4<Float>(Float(liftPt), Float(spec.shiftXPt), Float(spec.localYawDegrees * .pi / 180.0), Float(spec.rollDegrees * .pi / 180.0)),
             pageBendAndDepth: SIMD4<Float>(Float(spec.tipBendPt), Float(spec.localZOffsetPt), Float(8.0 * pose.scaleB), Float(-pocketHalfH + 4.0 * pose.scaleB)),
             lightColor: SIMD4<Float>(lightLin, alpha * (0.90 - 0.045 * Float(spec.tier))),
@@ -1775,7 +1811,15 @@ final class SLPocketStaticSnapshotCache {
     }
 }
 
-/// Live explicit-draw `MTKView` host mounted EXCLUSIVELY for the single currently active note pocket (Spec 7.1 & 8.2).
+// The draw surface includes headroom for a pull. Its clear pixels can overlap the next folder.
+private final class SLPocketSurface: MTKView {
+    var acceptsTouch: ((CGPoint) -> Bool)?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) && (acceptsTouch?(point) ?? true)
+    }
+}
+
 /// Supports exposed-card vertical pull-out (`7pt` / `1.25x` upward lock) without blocking parent scrolling on pocket body/empty space.
 struct SLPocketMetalView: UIViewRepresentable {
     let frame: SLPocketRenderFrame
@@ -1792,7 +1836,18 @@ struct SLPocketMetalView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> MTKView {
-        let view = MTKView(frame: .zero, device: SLArchiveMetalContext.shared.device)
+        let view = SLPocketSurface(frame: .zero, device: SLArchiveMetalContext.shared.device)
+        view.acceptsTouch = { [weak coord = context.coordinator] point in
+            guard let coord else { return false }
+            let pocket = coord.parent.frame
+            let width = pocket.pocketWidthPt
+            let height = width * SLNotePocketGeometry.wallHeightRatio
+            let origin = CGPoint(x: pocket.pocketBottomCenterPt.x - width / 2,
+                                 y: pocket.pocketBottomCenterPt.y - height)
+            return SLNotePocketGeometry.pocketEnvelopeContains(
+                point: point, pocketOriginLT: origin, pocketWidth: width, wallHeight: height
+            ) || coord.parent.hitTestExposedCard(point) != nil
+        }
         view.isPaused = true
         view.enableSetNeedsDisplay = false
         view.framebufferOnly = true

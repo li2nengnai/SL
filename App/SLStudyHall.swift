@@ -233,16 +233,32 @@ struct SLStudyHall: View {
                                     }
                                 )
 
-                                SLArchiveDetailCanvas(
-                                    snapshot: snap,
-                                    motion: focusController.motionState,
-                                    subject: subjectFilterBinding,
-                                    isSettled: focusController.isSettled,
-                                    canvasWidth: containerGeo.size.width - 24,
-                                    minimumHeight: max(390, availableHeight - SLArchiveRuler.compactHeight - 30),
-                                    onNavigate: onNavigate
-                                )
+                                SLHallPocketGallery(
+                                    moduleTitle: focusedItem.title,
+                                    viewportHeight: availableHeight,
+                                    isActive: isRenderingActive && !morphOverlayMode
+                                ) {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.42)) {
+                                        scrollProxy.scrollTo("hall-detail-page", anchor: .top)
+                                    }
+                                }
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 14)
+                            .opacity(morphDetailOpacity)
+                            .offset(y: morphDetailOffsetY)
+                            .allowsHitTesting(!morphOverlayMode && !isInspectingBinding.wrappedValue)
+                            .accessibilityHidden(morphOverlayMode || isInspectingBinding.wrappedValue)
+
+                            SLArchiveDetailCanvas(
+                                snapshot: snap,
+                                motion: focusController.motionState,
+                                subject: subjectFilterBinding,
+                                isSettled: focusController.isSettled,
+                                canvasWidth: containerGeo.size.width - 24,
+                                minimumHeight: max(390, availableHeight * 0.79),
+                                onNavigate: onNavigate
+                            )
                             .padding(.horizontal, 12)
                             .padding(.bottom, 16)
                             .id("hall-detail-page")
@@ -449,9 +465,6 @@ private struct SLArchiveSubjectMenu: View {
 }
 
 private struct SLArchiveRuler: View {
-    // Header, selector and ruler each retain a 44pt hit target.
-    static let compactHeight: CGFloat = 3 * 44 + 2 * 8
-
     let items: [SLGlassArchiveItem]
     @ObservedObject var controller: SLArchiveFocusController
     @ObservedObject var motion: SLArchiveMotionState
@@ -695,8 +708,8 @@ private struct SLArchiveDetailCanvas: View {
     }
 
     private func innerSheetLayouts(width w: CGFloat, reveal: CGFloat, drift: CGFloat) -> [InnerSheetLayout] {
-        let angles: [Double] = [-4.6, -2.1, -0.35]
-        let xRatios: [CGFloat] = [0.095, 0.248, 0.415]
+        let angles: [Double] = [-8, -4, 0]
+        let xRatios: [CGFloat] = [0.11, 0.255, 0.40]
         let yRatios: [CGFloat] = [0.54, 0.39, 0.22]
         let widths: [CGFloat] = [w * 0.45, w * 0.47, w * 0.50]
         return (0..<3).map { layer in
