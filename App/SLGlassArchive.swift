@@ -19,6 +19,90 @@ struct SLNotePreviewRow: Identifiable, Equatable {
     let title: String
 }
 
+/// Per-subject live context projected from the active top glass module onto the 4 subject pockets below.
+struct SLSubjectModuleMetric: Equatable, Sendable {
+    let subjectID: Int
+    let subjectName: String
+    let moduleBadge: String
+    let quickActionTitle: String
+    let targetRoute: String
+    let isAlerted: Bool
+    let isBoundTarget: Bool
+}
+
+/// Zero-heap-allocation O(1) mutation fingerprint replacing full-string joining on every `SLStudyHall.body` pass.
+struct SLStudyHallProgressStamp: Equatable {
+    let subjectFilter: Int
+    let dayStamp: Int
+    let practiceCount: Int
+    let latestPracticeID: UUID?
+    let latestPracticeScoreBits: UInt64
+    let ratingsCount: Int
+    let latestRatingID: UUID?
+    let userCardsCount: Int
+    let userCardsDigest: Int
+    let userNotesCount: Int
+    let userNotesDigest: Int
+    let additionalCount: Int
+    let bookmarkedDigest: Int
+    let examsCount: Int
+    let latestExamID: UUID?
+    let latestExamScoreBits: UInt64
+    let goal: Int
+    let activeExamID: UUID?
+    let activeExamIndex: Int
+    let activeExamAnswersCount: Int
+    let activeExamSubmitted: Bool
+
+    @MainActor
+    init(from study: Learning, subjectFilter: Int, dayStamp: Int) {
+        let p = study.progress
+        self.subjectFilter = subjectFilter
+        self.dayStamp = dayStamp
+        self.practiceCount = p.practice.count
+        self.latestPracticeID = p.practice.first?.id
+        self.latestPracticeScoreBits = (p.practice.first?.score ?? 0).bitPattern
+        self.ratingsCount = p.ratings.count
+        self.latestRatingID = p.ratings.last?.id
+        self.userCardsCount = p.cards.count
+        var cHash = Hasher()
+        for c in p.cards {
+            cHash.combine(c.id)
+            cHash.combine(c.subject_id)
+            cHash.combine(c.front_md)
+            cHash.combine(c.back_md.count)
+        }
+        self.userCardsDigest = cHash.finalize()
+
+        self.userNotesCount = p.notes.count
+        var nHash = Hasher()
+        for n in p.notes {
+            nHash.combine(n.id)
+            nHash.combine(n.subject_id)
+            nHash.combine(n.title)
+            nHash.combine(n.raw_text_md.count)
+        }
+        self.userNotesDigest = nHash.finalize()
+
+        self.additionalCount = p.additional.count
+        var bHash = Hasher()
+        bHash.combine(p.bookmarked.count)
+        var bXor = 0
+        for id in p.bookmarked { bXor ^= id.hashValue }
+        bHash.combine(bXor)
+        self.bookmarkedDigest = bHash.finalize()
+
+        self.examsCount = p.exams.count
+        self.latestExamID = p.exams.first?.id
+        self.latestExamScoreBits = (p.exams.first?.score ?? 0).bitPattern
+        self.goal = p.goal
+        self.activeExamID = p.exam?.id
+        self.activeExamIndex = p.exam?.index ?? -1
+        self.activeExamAnswersCount = p.exam?.answers.count ?? 0
+        self.activeExamSubmitted = p.exam?.submitted != nil
+    }
+}
+
 enum SLArchiveDetailPayload: Equatable {
     case notes(recent: [SLNotePreviewRow], bySubject: [SLSubjectSliceMetric])
     case knowledgeMap(nodesBySubject: [SLSubjectSliceMetric], sampleTopics: [String], edgeCount: Int)
@@ -168,87 +252,212 @@ struct SLStudyHallSnapshot: Equatable {
     var accuracyText: String { activityBySubject[subjectFilter]?.accuracyText ?? "暂无" }
     var answeredRecordCount: Int { activityBySubject[subjectFilter]?.answered ?? 0 }
     let items: [SLGlassArchiveItem]
+    let notePocketGroups: [SLNotePocketGroup]
+    let topicPocketGroups: [SLNotePocketGroup]
+    let subjectMetricsByModule: [SLStudyModuleKind: [Int: SLSubjectModuleMetric]]
+
+    func subjectMetric(for module: SLStudyModuleKind, subjectID: Int) -> SLSubjectModuleMetric? {
+        subjectMetricsByModule[module]?[subjectID]
+    }
 
     @MainActor
     static func capture(from study: Learning, subjectFilter: Int = 0, now: Date = .now) -> SLStudyHallSnapshot {
         let filter = (0...4).contains(subjectFilter) ? subjectFilter : 0
         let filterTitle = shortSubjectName(for: filter)
+        let cal = Calendar.current
 
+        // Single materialization of merged Learning collections (avoids 5-7x repeated filter/sort passes).
         let allQuestions = study.questions
         let allCards = study.cards
         let allArticles = study.articles
-        let allErrors = study.errors
         let allNodes = study.seed.knowledge_nodes
         let allEdges = study.seed.knowledge_edges
+        let bookmarked = study.progress.bookmarked
 
-        let questionSubjectMap: [Int: Int] = Dictionary(
-            uniqueKeysWithValues: allQuestions.map { ($0.id, $0.subject) }
-        )
-
-        func matchesSubject(_ subjectID: Int) -> Bool {
-            filter == 0 || subjectID == filter
+        var questionSubjectMap = [Int: Int](minimumCapacity: allQuestions.count)
+        var questionsTotalBySub = [Int: Int]()
+        var scopedQuestionsCount = 0
+        var bookmarkedScoped = 0
+        for q in allQuestions {
+            questionSubjectMap[q.id] = q.subject
+            questionsTotalBySub[q.subject, default: 0] += 1
+            if filter == 0 || q.subject == filter {
+                scopedQuestionsCount += 1
+                if bookmarked.contains(q.id) {
+                    bookmarkedScoped += 1
+                }
+            }
         }
 
-        let scopedQuestions = filter == 0 ? allQuestions : allQuestions.filter { $0.subject == filter }
-        let scopedCards = filter == 0 ? allCards : allCards.filter { $0.subject_id == filter }
-        let scopedArticles = filter == 0 ? allArticles : allArticles.filter { $0.subject_id == filter }
-        let scopedErrors = filter == 0 ? allErrors : allErrors.filter { $0.subject == filter }
-        let scopedNodes = filter == 0 ? allNodes : allNodes.filter { $0.subject_id == filter }
-        let scopedEdges = filter == 0 ? allEdges : allEdges.filter { $0.subject_id == filter }
-
+        // Single pass over practice + submitted exam results: accumulates activity, answered set, and latest status per question.
         let goal = max(1, study.progress.goal)
-        let allSubmittedResults = study.progress.practice + study.progress.exams.flatMap(\.results)
-        // A lab is bound to its own subject. Accumulate both scopes once, outside the animation loop.
-        var activity: [Int: Activity] = [0: Activity(due: study.dueCards(subject: 0, at: now).count)]
-        for item in study.progress.practice where Calendar.current.isDateInToday(item.date) {
-            activity[0, default: Activity()].today += 1
-            if let id = questionSubjectMap[item.question], id > 0 {
-                activity[id, default: Activity()].today += 1
+        var activity: [Int: Activity] = [0: Activity()]
+        var answeredQuestionIDs = Set<Int>()
+        var latestResultByQuestion = [Int: ResultItem]()
+
+        func ingestResult(_ item: ResultItem, isPractice: Bool) {
+            if isPractice && cal.isDateInToday(item.date) {
+                activity[0, default: Activity()].today += 1
+                if let sid = questionSubjectMap[item.question], sid > 0 {
+                    activity[sid, default: Activity()].today += 1
+                }
+            }
+            if item.status != "unanswered" {
+                answeredQuestionIDs.insert(item.question)
+                if item.status != "pending_review" {
+                    let score = item.total > 0 ? item.score / item.total : (item.status == "correct" ? 1.0 : 0.0)
+                    activity[0, default: Activity()].answered += 1
+                    activity[0, default: Activity()].earned += score
+                    if let sid = questionSubjectMap[item.question], sid > 0 {
+                        activity[sid, default: Activity()].answered += 1
+                        activity[sid, default: Activity()].earned += score
+                    }
+                }
+            }
+            if let cur = latestResultByQuestion[item.question] {
+                if cur.date < item.date {
+                    latestResultByQuestion[item.question] = item
+                }
+            } else {
+                latestResultByQuestion[item.question] = item
             }
         }
-        for item in allSubmittedResults where item.status != "unanswered" && item.status != "pending_review" {
-            let score = item.total > 0 ? item.score / item.total : (item.status == "correct" ? 1.0 : 0.0)
-            activity[0, default: Activity()].answered += 1
-            activity[0, default: Activity()].earned += score
-            if let id = questionSubjectMap[item.question], id > 0 {
-                activity[id, default: Activity()].answered += 1
-                activity[id, default: Activity()].earned += score
+
+        for item in study.progress.practice {
+            ingestResult(item, isPractice: true)
+        }
+        for examPaper in study.progress.exams {
+            for item in examPaper.results {
+                ingestResult(item, isPractice: false)
             }
         }
+
+        // Single pass over allQuestions to compute answered-per-subject, errors-per-subject, and first scoped mistake stem.
+        var practiceDoneBySub = [Int: Int]()
+        var errorsBySub = [Int: Int]()
+        var scopedErrorsCount = 0
+        var firstScopedMistake: Question? = nil
+        for q in allQuestions {
+            if answeredQuestionIDs.contains(q.id) {
+                practiceDoneBySub[q.subject, default: 0] += 1
+            }
+            let isErr: Bool = {
+                if bookmarked.contains(q.id) { return true }
+                guard let last = latestResultByQuestion[q.id] else { return false }
+                return last.status == "wrong" || last.status == "partial" || last.status == "unanswered"
+            }()
+            if isErr {
+                errorsBySub[q.subject, default: 0] += 1
+                if filter == 0 || q.subject == filter {
+                    scopedErrorsCount += 1
+                    if firstScopedMistake == nil {
+                        firstScopedMistake = q
+                    }
+                }
+            }
+        }
+
+        // Single pass over ratings + allCards for due counts and today's reviewed count (exact match with Learning.dueCards).
+        var cardSubjectMap = [Int: Int](minimumCapacity: allCards.count)
+        var cardsTotalBySub = [Int: Int]()
+        var scopedCardsCount = 0
+        for c in allCards {
+            cardSubjectMap[c.id] = c.subject_id
+            cardsTotalBySub[c.subject_id, default: 0] += 1
+            if filter == 0 || c.subject_id == filter {
+                scopedCardsCount += 1
+            }
+        }
+
+        var dueByCardID = [Int: Date](minimumCapacity: study.progress.ratings.count)
+        var todayReviewedCards = 0
+        for rating in study.progress.ratings {
+            dueByCardID[rating.card] = rating.due
+            if cal.isDateInToday(rating.date) {
+                if filter == 0 || cardSubjectMap[rating.card] == filter {
+                    todayReviewedCards += 1
+                }
+            }
+        }
+
+        var dueBySub = [Int: Int]()
+        var totalDueAll = 0
+        for c in allCards {
+            let isDue: Bool = {
+                guard let d = dueByCardID[c.id] else { return true }
+                return d <= now
+            }()
+            if isDue {
+                totalDueAll += 1
+                dueBySub[c.subject_id, default: 0] += 1
+            }
+        }
+        activity[0, default: Activity()].due = totalDueAll
+
+        // Single pass over articles, nodes, and edges.
+        var notesCountBySub = [Int: Int]()
+        var scopedArticlesCount = 0
+        var recentNotes: [SLNotePreviewRow] = []
+        recentNotes.reserveCapacity(2)
+        for art in allArticles {
+            notesCountBySub[art.subject_id, default: 0] += 1
+            if filter == 0 || art.subject_id == filter {
+                scopedArticlesCount += 1
+                if recentNotes.count < 2 {
+                    recentNotes.append(
+                        SLNotePreviewRow(
+                            id: art.id,
+                            subjectID: art.subject_id,
+                            subjectName: shortSubjectName(for: art.subject_id, fallback: study.seed.subject(art.subject_id)),
+                            title: art.title
+                        )
+                    )
+                }
+            }
+        }
+
+        var nodesCountBySub = [Int: Int]()
+        var scopedNodesCount = 0
+        var sampleTopics: [String] = []
+        sampleTopics.reserveCapacity(3)
+        for node in allNodes {
+            nodesCountBySub[node.subject_id, default: 0] += 1
+            if filter == 0 || node.subject_id == filter {
+                scopedNodesCount += 1
+                if node.parent_id == nil && sampleTopics.count < 3 {
+                    sampleTopics.append(node.title)
+                }
+            }
+        }
+
+        var edgesCountBySub = [Int: Int]()
+        var scopedEdgesCount = 0
+        for edge in allEdges {
+            edgesCountBySub[edge.subject_id, default: 0] += 1
+            if filter == 0 || edge.subject_id == filter {
+                scopedEdgesCount += 1
+            }
+        }
+
         let todayCount = activity[filter, default: Activity()].today
         let answeredCount = activity[filter, default: Activity()].answered
         let accuracyText = activity[filter, default: Activity()].accuracyText
 
-        // Reviewed cards today
-        let cardSubjectMap = Dictionary(uniqueKeysWithValues: allCards.map { ($0.id, $0.subject_id) })
-        let todayReviewedCards = study.progress.ratings.filter { rating in
-            guard Calendar.current.isDateInToday(rating.date) else { return false }
-            guard filter != 0 else { return true }
-            return cardSubjectMap[rating.card] == filter
-        }.count
-
-        // Four-subject distributions for detail cards
+        // Four-subject distributions
         let subjectIDs = [1, 2, 3, 4]
         let notesBySubject: [SLSubjectSliceMetric] = subjectIDs.map { sid in
-            let c = allArticles.filter { $0.subject_id == sid }.count
-            return SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: c, secondaryValue: 0)
+            SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: notesCountBySub[sid, default: 0], secondaryValue: 0)
         }
         let nodesBySubject: [SLSubjectSliceMetric] = subjectIDs.map { sid in
-            let nCount = allNodes.filter { $0.subject_id == sid }.count
-            let eCount = allEdges.filter { $0.subject_id == sid }.count
-            return SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: nCount, secondaryValue: eCount)
+            SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: nodesCountBySub[sid, default: 0], secondaryValue: edgesCountBySub[sid, default: 0])
         }
         let dueBySubject: [SLSubjectSliceMetric] = subjectIDs.map { sid in
-            let dCount = study.dueCards(subject: sid, at: now).count
+            let dCount = dueBySub[sid, default: 0]
             activity[sid, default: Activity()].due = dCount
-            let tCount = allCards.filter { $0.subject_id == sid }.count
-            return SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: dCount, secondaryValue: tCount)
+            return SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: dCount, secondaryValue: cardsTotalBySub[sid, default: 0])
         }
-        let answeredQuestionIDs = Set(allSubmittedResults.filter { $0.status != "unanswered" }.map(\.question))
         let practiceBySubject: [SLSubjectSliceMetric] = subjectIDs.map { sid in
-            let qs = allQuestions.filter { $0.subject == sid }
-            let done = qs.filter { answeredQuestionIDs.contains($0.id) }.count
-            return SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: qs.count, secondaryValue: done)
+            SLSubjectSliceMetric(id: sid, shortName: shortSubjectName(for: sid), value: questionsTotalBySub[sid, default: 0], secondaryValue: practiceDoneBySub[sid, default: 0])
         }
 
         // Default 500-point exam profile weights
@@ -274,23 +483,8 @@ struct SLStudyHallSnapshot: Equatable {
             ]
         }()
 
-        let recentNotes: [SLNotePreviewRow] = scopedArticles.prefix(2).map { art in
-            SLNotePreviewRow(
-                id: art.id,
-                subjectID: art.subject_id,
-                subjectName: shortSubjectName(for: art.subject_id, fallback: study.seed.subject(art.subject_id)),
-                title: art.title
-            )
-        }
-
-        let sampleTopics: [String] = scopedNodes
-            .filter { $0.parent_id == nil }
-            .prefix(3)
-            .map(\.title)
-
-        let bookmarkedScoped = scopedQuestions.filter { study.progress.bookmarked.contains($0.id) }.count
-        let wrongOnlyScoped = max(0, scopedErrors.count - bookmarkedScoped)
-        let latestMistakeStem: String? = scopedErrors.first.map { q in
+        let wrongOnlyScoped = max(0, scopedErrorsCount - bookmarkedScoped)
+        let latestMistakeStem: String? = firstScopedMistake.map { q in
             q.text
                 .replacingOccurrences(of: "\n", with: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -299,6 +493,9 @@ struct SLStudyHallSnapshot: Equatable {
         let examCount = study.progress.exams.count
         let paper = (study.progress.exam?.submitted == nil) ? study.progress.exam : nil
         let activeExam = paper != nil
+        let activeExamSubjectID: Int? = paper.flatMap { p in
+            p.sections.indices.contains(p.currentPart) ? p.sections[p.currentPart].subject : nil
+        }
         let latestExam = study.progress.exams.first?.summary
         let unfinishedSectionLabel: String? = paper.map { p in
             if p.sections.indices.contains(p.currentPart) {
@@ -308,13 +505,127 @@ struct SLStudyHallSnapshot: Equatable {
             return "已答 \(p.answers.count)/\(p.ids.count) 题"
         }
 
-        let notesCount = scopedArticles.count
-        let nodesCount = scopedNodes.count
-        let edgesCount = scopedEdges.count
+        let notesCount = scopedArticlesCount
+        let nodesCount = scopedNodesCount
+        let edgesCount = scopedEdgesCount
         let dueCount = activity[filter, default: Activity()].due
-        let cardsTotal = scopedCards.count
-        let qTotal = scopedQuestions.count
-        let errCount = scopedErrors.count
+        let cardsTotal = scopedCardsCount
+        let qTotal = scopedQuestionsCount
+        let errCount = scopedErrorsCount
+
+        // Precompute pocket groups once so Hall gallery never filters/regroups on body render.
+        let pregroupedNotes = SLNotePocketGroup.grouped(allArticles, seed: study.seed, isTopic: false)
+        let pregroupedTopics = SLNotePocketGroup.grouped(allNodes.map(\.pocketArticle), seed: study.seed, isTopic: true)
+
+        // Precompute 8-module x 4-subject bidirectional linkage badges and quick-launch targets.
+        let examPointsBySub = Dictionary(uniqueKeysWithValues: examProfilePoints.map { ($0.id, $0) })
+        var metricsMatrix = [SLStudyModuleKind: [Int: SLSubjectModuleMetric]]()
+        for kind in SLStudyModuleKind.allCases {
+            var perSub = [Int: SLSubjectModuleMetric](minimumCapacity: 4)
+            for sid in subjectIDs {
+                let sName = shortSubjectName(for: sid)
+                let nCnt = notesCountBySub[sid, default: 0]
+                let ndCnt = nodesCountBySub[sid, default: 0]
+                let edCnt = edgesCountBySub[sid, default: 0]
+                let dCnt = dueBySub[sid, default: 0]
+                let cCnt = cardsTotalBySub[sid, default: 0]
+                let qCnt = questionsTotalBySub[sid, default: 0]
+                let doneCnt = practiceDoneBySub[sid, default: 0]
+                let eCnt = errorsBySub[sid, default: 0]
+                let prof = examPointsBySub[sid]
+
+                let metric: SLSubjectModuleMetric
+                switch kind {
+                case .notes:
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: String(format: "%02d  /  笔记", nCnt),
+                        quickActionTitle: "\(sName)笔记",
+                        targetRoute: "/knowledge",
+                        isAlerted: false,
+                        isBoundTarget: false
+                    )
+                case .knowledgeMap:
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: "\(ndCnt) 节点 · \(edCnt) 边",
+                        quickActionTitle: "\(sName)图谱",
+                        targetRoute: "/knowledge/map",
+                        isAlerted: false,
+                        isBoundTarget: false
+                    )
+                case .flashcards:
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: dCnt > 0 ? "待背 \(dCnt) / \(cCnt)" : "已清 · 共 \(cCnt)",
+                        quickActionTitle: "背\(sName)",
+                        targetRoute: "/flashcards",
+                        isAlerted: dCnt > 0,
+                        isBoundTarget: false
+                    )
+                case .practice:
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: "已练 \(doneCnt) / \(qCnt) 题",
+                        quickActionTitle: "刷\(sName)",
+                        targetRoute: "/practice",
+                        isAlerted: (activity[sid]?.today ?? 0) > 0,
+                        isBoundTarget: false
+                    )
+                case .mistakes:
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: eCnt > 0 ? "\(eCnt) 道待复盘" : "0 待复盘",
+                        quickActionTitle: eCnt > 0 ? "复盘\(sName)" : "\(sName)错题",
+                        targetRoute: "/wrong-book",
+                        isAlerted: eCnt > 0,
+                        isBoundTarget: false
+                    )
+                case .mockExam:
+                    let pts = prof?.value ?? (sid <= 2 ? 100 : 150)
+                    let mins = prof?.secondaryValue ?? (sid <= 2 ? 60 : 90)
+                    let isRunningSec = (activeExamSubjectID == sid)
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: isRunningSec ? "当前节 · \(pts) 分" : "\(pts) 分 · \(mins)m",
+                        quickActionTitle: isRunningSec ? "继续模考" : "\(sName)模考",
+                        targetRoute: "/mock-exam",
+                        isAlerted: isRunningSec,
+                        isBoundTarget: isRunningSec
+                    )
+                case .mathLab:
+                    let isMath = (sid == 3)
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: isMath ? "导数切线 · \(nCnt) 篇" : String(format: "%02d  /  笔记", nCnt),
+                        quickActionTitle: isMath ? "函数实验" : "\(sName)笔记",
+                        targetRoute: isMath ? "/math" : "/knowledge",
+                        isAlerted: isMath,
+                        isBoundTarget: isMath
+                    )
+                case .itLab:
+                    let isIT = (sid == 4)
+                    metric = SLSubjectModuleMetric(
+                        subjectID: sid,
+                        subjectName: sName,
+                        moduleBadge: isIT ? "8 位补码 · \(nCnt) 篇" : String(format: "%02d  /  笔记", nCnt),
+                        quickActionTitle: isIT ? "信息演练" : "\(sName)笔记",
+                        targetRoute: isIT ? "/it-lab" : "/knowledge",
+                        isAlerted: isIT,
+                        isBoundTarget: isIT
+                    )
+                }
+                perSub[sid] = metric
+            }
+            metricsMatrix[kind] = perSub
+        }
 
         let scopePrefix = filter == 0 ? "" : "\(filterTitle) · "
 
@@ -572,7 +883,10 @@ struct SLStudyHallSnapshot: Equatable {
             examRecordCount: examCount,
             hasUnfinishedExam: activeExam,
             latestExamSummary: latestExam,
-            items: archiveItems
+            items: archiveItems,
+            notePocketGroups: pregroupedNotes,
+            topicPocketGroups: pregroupedTopics,
+            subjectMetricsByModule: metricsMatrix
         )
     }
 }
@@ -1825,6 +2139,7 @@ struct SLGlassArchiveView: View {
     let isRenderingActive: Bool
     let lowPower: Bool
     var zoomNamespace: Namespace.ID? = nil
+    var isScrollAtTop: Bool = true
     var onStageFrameChange: ((CGRect) -> Void)? = nil
     let onOpenRoute: (String) -> Void
 
@@ -1834,6 +2149,7 @@ struct SLGlassArchiveView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var pinchStartInspectK: Double? = nil
+    @State private var lastReportedGlobalRect: CGRect = .zero
 
     private var placeLabelBelowStage: Bool {
         dynamicTypeSize >= .xxLarge && !dynamicTypeSize.isAccessibilitySize
@@ -1904,11 +2220,14 @@ struct SLGlassArchiveView: View {
                         )
                         .zIndex(10)
 
-                        // Native accessibility semantic mirrors (0 visual cost, exact projected coordinates for VoiceOver & UITests)
+                        // Native accessibility semantic mirrors (0 visual cost, settled coordinates only so 120Hz swipes skip ForEach churn)
                         metalAccessibilityMirrors(
                             stageWidth: stageWidth,
-                            floatingRect: floatingRect,
-                            inspectFit: inspectFit
+                            settledFloatingRect: SLGlassArchiveProjection.floatingLabelRect(
+                                stageWidth: stageWidth,
+                                stageHeight: stageHeight,
+                                inspectProgress: isInspecting ? 1.0 : 0.0
+                            )
                         )
                         .allowsHitTesting(false)
                         .zIndex(20)
@@ -1966,7 +2285,13 @@ struct SLGlassArchiveView: View {
                 .frame(width: stageWidth, height: stageHeight)
                 .clipped()
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
-                    if !rect.isEmpty {
+                    guard isScrollAtTop, !rect.isEmpty else { return }
+                    let moved = abs(rect.minX - lastReportedGlobalRect.minX) > 0.5 ||
+                        abs(rect.minY - lastReportedGlobalRect.minY) > 0.5 ||
+                        abs(rect.width - lastReportedGlobalRect.width) > 0.5 ||
+                        abs(rect.height - lastReportedGlobalRect.height) > 0.5
+                    if moved {
+                        lastReportedGlobalRect = rect
                         onStageFrameChange?(rect)
                     }
                 }
@@ -2052,18 +2377,19 @@ struct SLGlassArchiveView: View {
     @ViewBuilder
     private func metalAccessibilityMirrors(
         stageWidth: CGFloat,
-        floatingRect: CGRect,
-        inspectFit: SLGlassArchiveProjection.InspectFit
+        settledFloatingRect: CGRect
     ) -> some View {
         let committedIdx = focusController.committedIndex
+        let settledQ = Double(committedIdx)
+        let settledInspect: Double = isInspecting ? 1.0 : 0.0
         ZStack {
             ForEach(items) { item in
                 let pose = SLGlassArchiveProjection.pose(
                     index: item.index,
-                    q: motionState.continuousQ,
+                    q: settledQ,
                     stageWidth: stageWidth,
                     stageHeight: stageHeight,
-                    inspectProgress: motionState.inspectProgress
+                    inspectProgress: settledInspect
                 )
                 let isFocal = item.index == committedIdx
                 Color.clear
@@ -2086,8 +2412,8 @@ struct SLGlassArchiveView: View {
 
             if !placeLabelBelowStage && !isInspecting {
                 Color.clear
-                    .frame(width: floatingRect.width, height: floatingRect.height)
-                    .position(x: floatingRect.midX, y: floatingRect.midY)
+                    .frame(width: settledFloatingRect.width, height: settledFloatingRect.height)
+                    .position(x: settledFloatingRect.midX, y: settledFloatingRect.midY)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("archive-focus-label")
                     .accessibilityLabel("\(committedItem.code) \(committedItem.title)，\(committedItem.heroNumber) \(committedItem.heroUnit)，\(committedItem.floatingCaption)")

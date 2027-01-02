@@ -681,7 +681,7 @@ namespace slpocket {
 struct PocketGlobalUniforms {
     float4 canvasAndPocket;    // xy = canvasSizePt, z = pocketWidthPt, w = pocketWallHeightPt
     float4 pocketOriginAndR;   // xy = pocketBottomCenterPt, z = lipCornerR, w = bottomCornerR
-    float4 bagColorAndFlags;   // xyz = bagColorLinear, w = isDarkBag (0 or 1)
+    float4 bagColorAndFlags;   // xyz = bagColorLinear, w = styleFlag (0 = studioLight, 1 = studioDark, 2 = archiveHallSmoked)
     float4 extraParams;        // pixelsPerPoint, backWallExtraPt, card lift and fan progress
 };
 
@@ -784,8 +784,18 @@ fragment float4 slPocket_backWallFragment(
         return float4(0.0);
     }
 
-    float isDark = u.bagColorAndFlags.w;
+    float styleFlag = u.bagColorAndFlags.w;
     float vGrad = smoothstep(-backH * 0.5, backH * 0.5, local.y);
+    float ridge = 1.0 - smoothstep(0.0, max(0.65, aa), abs(d));
+    if (styleFlag > 1.5) {
+        float3 baseCol = max(u.bagColorAndFlags.rgb, float3(1e-4));
+        float3 topGlow = min(float3(0.88), baseCol * 1.85 + float3(0.036, 0.044, 0.052));
+        float3 sheen = topGlow + float3(0.030, 0.036, 0.044) * smoothstep(0.14, 0.86, x);
+        float3 col = mix(sheen, baseCol * 0.84, vGrad);
+        col += (1.0 - vGrad) * ridge * 0.28 * float3(0.94, 0.98, 1.0);
+        return float4(col * mask, mask);
+    }
+    float isDark = saturate(styleFlag);
     float pearl = smoothstep(0.70, 0.88, u.bagColorAndFlags.b);
     float film = 11.7 * (x - 0.38 * vGrad - 0.045 * u.extraParams.w);
     float3 silk = float3(0.79, 0.83, 0.94) + 0.095 * cos(float3(film) + float3(2.8, 1.35, 0.0));
@@ -793,7 +803,6 @@ fragment float4 slPocket_backWallFragment(
     float3 darkEmber = mix(float3(0.32, 0.060, 0.028), float3(0.14, 0.022, 0.026), smoothstep(0.06, 0.72, x));
     float3 tint = mix(mix(peach, silk, pearl), darkEmber, isDark);
     float3 col = mix(tint, u.bagColorAndFlags.rgb, vGrad);
-    float ridge = 1.0 - smoothstep(0.0, max(0.65, aa), abs(d));
     col += (1.0 - vGrad) * ridge * mix(0.32, 0.12, isDark);
     return float4(col * mask, mask);
 }
@@ -894,7 +903,9 @@ fragment float4 slPocket_compositeFragment(
     float lipR = u.pocketOriginAndR.z;
     float botR = u.pocketOriginAndR.w;
     float pxPerPt = max(1.0, u.extraParams.x);
-    float isDarkBag = u.bagColorAndFlags.w;
+    float styleFlag = u.bagColorAndFlags.w;
+    float isHallSmoked = step(1.5, styleFlag);
+    float isDarkBag = isHallSmoked > 0.5 ? 0.0 : saturate(styleFlag);
 
     float2 screenPt = in.uv * canvasPt;
     float2 pocketOriginLT = float2(botCenter.x - pocketW * 0.5, botCenter.y - wallH);
@@ -944,36 +955,76 @@ fragment float4 slPocket_compositeFragment(
     float3 transmitted = field.rgb + bagCol * (1.0 - saturate(field.a));
     float lum = dot(transmitted, float3(0.2126, 0.7152, 0.0722));
     transmitted = max(float3(1e-5), mix(float3(lum), transmitted, 1.16));
-    float coat = 0.045 + 0.70 * smoothstep(0.0, 0.38, v) + 0.23 * smoothstep(0.36, 0.66, v);
-    float3 day = mix(sqrt(transmitted), sqrt(bagCol), coat);
-    float3 night = mix(bagCol, transmitted, (0.22 + 0.06 * rise) * exp(-4.6 * v));
-    float3 wallRGB = mix(day * day, night, isDarkBag);
-    float skew = x - 0.29 * v;
-    float sheen = skew - (0.13 + 0.39 * u.extraParams.w);
-    float flash = skew - (0.93 - 0.91 * rise);
-    float frost = 0.032 * exp(-17.0 * sheen * sheen) + 0.052 * rise * exp(-130.0 * flash * flash);
-    wallRGB += frost * mix(1.0, 0.042, isDarkBag);
-    float inner = max(0.0, -wallSDF) / unitScale;
-    float foot = smoothstep(0.86, 1.0, pLT.y / wallH);
-    float bevel = exp(-inner / 2.8);
-    wallRGB += bevel * mix(0.15, 0.024, isDarkBag);
-    wallRGB += foot * exp(-abs(inner - 2.2)) * mix(0.20, 0.082, isDarkBag);
+    float3 wallRGB;
+    if (isHallSmoked > 0.5) {
+        // Dark optical hall smoked mineral pocket: vivid 0-35pt lip cover refraction melting into high-contrast mineral base.
+        float4 hallField = mix(mouth, body, smoothstep(0.06, 0.34, v));
+        float cardA = saturate(hallField.a);
+        float3 cardRGB = hallField.rgb / max(cardA, 1e-4);
+        float cardLum = dot(cardRGB, float3(0.2126, 0.7152, 0.0722));
+        float3 vividCard = max(float3(1e-5), mix(float3(cardLum), cardRGB, 1.24) * (1.18 - 0.12 * smoothstep(0.0, 0.45, v)));
+        float3 hallTrans = mix(bagCol * 1.14, vividCard, cardA);
+        float smokedCoat = 0.08 + 0.56 * smoothstep(0.0, 0.48, v) + 0.29 * smoothstep(0.42, 0.82, v);
+        float3 smokedSqrt = mix(sqrt(max(hallTrans, float3(1e-5))), sqrt(bagCol), smokedCoat);
+        wallRGB = smokedSqrt * smokedSqrt;
 
-    float thickness = max(aa, 1.23 * unitScale);
-    float rim = 1.0 - smoothstep(0.0, thickness, abs(wallSDF));
-    float lip = 1.0 - smoothstep(0.55 * thickness, 1.35 * thickness, abs(lipSignedDist));
-    float glint = (0.88 + 0.10 * smoothstep(0.26, 0.6, x)) * mix(1.0, 0.44, isDarkBag);
-    float shade = smoothstep(0.55, 1.6, depth) * (1.0 - smoothstep(1.6, 5.6, depth));
-    wallRGB *= 1.0 - mix(0.31, 0.22, isDarkBag) * shade;
-    // The cut edge picks up the moving print underneath. Keep the second reflection inside the lip.
-    float shoulder = abs(lipInwardNorm.x);
-    float bounce = (0.055 + 0.095 * shoulder + 0.045 * rise) * exp(-abs(depth - 1.15) * 1.85);
-    wallRGB += seamRGB * bounce;
-    float bevelLight = exp(-abs(depth - 3.25) * 0.95) * (0.04 + 0.075 * shoulder);
-    wallRGB += mix(transmitted, bagCol, 0.42) * bevelLight;
-    wallRGB = mix(wallRGB, float3(1.0, 0.99, 0.98), max(glint * lip, rim * mix(0.66, 0.26, isDarkBag)));
-    float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * mix(0.011, 0.0014, isDarkBag);
-    wallRGB = max(float3(0.0), wallRGB + grain);
+        float skew = x - 0.29 * v;
+        float sheen = skew - (0.13 + 0.39 * u.extraParams.w);
+        float flash = skew - (0.93 - 0.91 * rise);
+        float frost = 0.022 * exp(-17.0 * sheen * sheen) + 0.038 * rise * exp(-130.0 * flash * flash);
+        wallRGB += frost;
+        float inner = max(0.0, -wallSDF) / unitScale;
+        float foot = smoothstep(0.86, 1.0, pLT.y / wallH);
+        float bevel = exp(-inner / 2.8);
+        wallRGB += bevel * 0.068 * float3(0.92, 0.96, 1.0);
+        wallRGB += foot * exp(-abs(inner - 2.2)) * 0.115;
+
+        float thickness = max(aa, 1.25 * unitScale);
+        float rim = 1.0 - smoothstep(0.0, thickness, abs(wallSDF));
+        float lip = 1.0 - smoothstep(0.52 * thickness, 1.38 * thickness, abs(lipSignedDist));
+        float glint = 0.80 + 0.12 * smoothstep(0.24, 0.62, x);
+        float shade = smoothstep(0.55, 1.6, depth) * (1.0 - smoothstep(1.6, 5.6, depth));
+        wallRGB *= 1.0 - 0.21 * shade;
+        float shoulder = abs(lipInwardNorm.x);
+        float bounce = (0.065 + 0.105 * shoulder + 0.050 * rise) * exp(-abs(depth - 1.15) * 1.85);
+        wallRGB += seamRGB * bounce;
+        float bevelLight = exp(-abs(depth - 3.25) * 0.95) * (0.045 + 0.082 * shoulder);
+        wallRGB += mix(hallTrans, bagCol, 0.38) * bevelLight;
+        wallRGB = mix(wallRGB, float3(0.95, 0.98, 1.0), max(glint * lip, rim * 0.46));
+        float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * 0.0055;
+        wallRGB = max(float3(0.0), wallRGB + grain);
+    } else {
+        float coat = 0.045 + 0.70 * smoothstep(0.0, 0.38, v) + 0.23 * smoothstep(0.36, 0.66, v);
+        float3 day = mix(sqrt(transmitted), sqrt(bagCol), coat);
+        float3 night = mix(bagCol, transmitted, (0.22 + 0.06 * rise) * exp(-4.6 * v));
+        wallRGB = mix(day * day, night, isDarkBag);
+        float skew = x - 0.29 * v;
+        float sheen = skew - (0.13 + 0.39 * u.extraParams.w);
+        float flash = skew - (0.93 - 0.91 * rise);
+        float frost = 0.032 * exp(-17.0 * sheen * sheen) + 0.052 * rise * exp(-130.0 * flash * flash);
+        wallRGB += frost * mix(1.0, 0.042, isDarkBag);
+        float inner = max(0.0, -wallSDF) / unitScale;
+        float foot = smoothstep(0.86, 1.0, pLT.y / wallH);
+        float bevel = exp(-inner / 2.8);
+        wallRGB += bevel * mix(0.15, 0.024, isDarkBag);
+        wallRGB += foot * exp(-abs(inner - 2.2)) * mix(0.20, 0.082, isDarkBag);
+
+        float thickness = max(aa, 1.23 * unitScale);
+        float rim = 1.0 - smoothstep(0.0, thickness, abs(wallSDF));
+        float lip = 1.0 - smoothstep(0.55 * thickness, 1.35 * thickness, abs(lipSignedDist));
+        float glint = (0.88 + 0.10 * smoothstep(0.26, 0.6, x)) * mix(1.0, 0.44, isDarkBag);
+        float shade = smoothstep(0.55, 1.6, depth) * (1.0 - smoothstep(1.6, 5.6, depth));
+        wallRGB *= 1.0 - mix(0.31, 0.22, isDarkBag) * shade;
+        // The cut edge picks up the moving print underneath. Keep the second reflection inside the lip.
+        float shoulder = abs(lipInwardNorm.x);
+        float bounce = (0.055 + 0.095 * shoulder + 0.045 * rise) * exp(-abs(depth - 1.15) * 1.85);
+        wallRGB += seamRGB * bounce;
+        float bevelLight = exp(-abs(depth - 3.25) * 0.95) * (0.04 + 0.075 * shoulder);
+        wallRGB += mix(transmitted, bagCol, 0.42) * bevelLight;
+        wallRGB = mix(wallRGB, float3(1.0, 0.99, 0.98), max(glint * lip, rim * mix(0.66, 0.26, isDarkBag)));
+        float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * mix(0.011, 0.0014, isDarkBag);
+        wallRGB = max(float3(0.0), wallRGB + grain);
+    }
 
     // Composite front wall cleanly over exposed upper cards (never shows second sharp card inside wall!)
     float3 finalRGB = mix(sharpRGB, wallRGB, wallMask);

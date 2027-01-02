@@ -40,6 +40,11 @@ struct SLApp: App {
     @UIApplicationDelegateAdaptor(SLNotifications.self) private var notifications
     @StateObject private var desk = Desk()
     @StateObject private var learning = Learning()
+
+    init() {
+        SLArchiveMetalContext.kickOffBackgroundCompile()
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -97,6 +102,7 @@ struct Home: View {
     @EnvironmentObject private var desk: Desk
     @EnvironmentObject private var learning: Learning
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -133,6 +139,7 @@ struct Home: View {
     @State private var studyLaunch = SLStudyLaunchSession()
     @StateObject private var launchController = SLStudyLaunchController()
     @State private var morphSnapshotCache: SLStudyHallSnapshot?
+    @State private var morphSnapshotStamp: SLStudyHallProgressStamp?
     @State private var transientHallOriginSpaceID: String?
     @State private var mainActionLongPressTask: Task<Void, Never>?
     @State private var lastPullSampleTime: Date?
@@ -161,9 +168,9 @@ struct Home: View {
     private var isStudyHallVisible: Bool {
         (isTransientStudyHall || isPermanentLearnHall) && !launchController.isMorphActive
     }
-    /// True whenever the single hosted Study Hall should be mounted (settled, actively morphing, or pre-measuring on touch-down).
+    /// True whenever the single hosted Study Hall should be mounted (settled or actively morphing; never on ordinary main-action tap).
     private var isStudyHallMounted: Bool {
-        isTransientStudyHall || isPermanentLearnHall || launchController.isMorphActive || studyLaunch.phase == .tracking
+        isTransientStudyHall || isPermanentLearnHall || launchController.isMorphActive
     }
     private var isStudyNavActive: Bool { !studyNavPath.isEmpty }
     private var visibleSpaces: [Space] {
@@ -241,8 +248,27 @@ struct Home: View {
             return hallStageGlobalFrame.offsetBy(dx: -rootGlobalFrame.minX, dy: -rootGlobalFrame.minY)
         }
         let sz = rootViewportSize
-        return CGRect(x: 0, y: 174, width: sz.width, height: min(sz.width * 0.91, sz.height * 0.42))
+        let topSafeGuess: CGFloat = rootGlobalFrame.minY > 1 ? 0 : 59
+        let topChromeH: CGFloat = 48
+        let availH = max(320, sz.height - topSafeGuess - topChromeH)
+        let hallHeaderH = max(48, availH * 0.105)
+        let stageH = max(208, min(sz.width * 0.91, availH * 0.51))
+        return CGRect(x: 0, y: topSafeGuess + topChromeH + hallHeaderH, width: sz.width, height: stageH)
     }
+
+    @discardableResult
+    private func refreshMorphSnapshotIfNeeded() -> SLStudyHallSnapshot {
+        let day = Int(Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate)
+        let stamp = SLStudyHallProgressStamp(from: learning, subjectFilter: learnHallSubjectFilter, dayStamp: day)
+        if let cached = morphSnapshotCache, morphSnapshotStamp == stamp {
+            return cached
+        }
+        let snap = SLStudyHallSnapshot.capture(from: learning, subjectFilter: learnHallSubjectFilter)
+        morphSnapshotCache = snap
+        morphSnapshotStamp = stamp
+        return snap
+    }
+
     private var activeMorphItems: [SLGlassArchiveItem] {
         if let cached = morphSnapshotCache, cached.subjectFilter == learnHallSubjectFilter {
             return cached.items
@@ -351,7 +377,7 @@ struct Home: View {
                     morphTopBarOpacity: hallPreLayoutOnly ? 0.0 : morphTopBarOpacity,
                     morphDetailOpacity: hallPreLayoutOnly ? 0.0 : morphDetailOpacity,
                     morphDetailOffsetY: morphDetailOffsetY,
-                    isRenderingActive: (isStudyHallVisible || (morphActive && morphP > 0.90))
+                    isRenderingActive: isStudyHallVisible
                         && !homeForegroundHidden && !showUniversalPanel && !isStudyNavActive
                         && !remote && !studio && study == nil && !graph
                 )
@@ -510,6 +536,9 @@ struct Home: View {
                     studyLaunch.reset()
                     launchController.reset()
                 }
+                if phase == .background {
+                    SLArchiveMetalContext.shared.trimWorkingRenderTargets()
+                }
             } else if !remote && !studio && !pendingRemoteAfterStudio {
                 SLOrientationLocker.setLandscapeAllowed(false)
             }
@@ -564,9 +593,15 @@ struct Home: View {
         .onAppear {
             ensureVisibleSpace()
             SLArchiveMetalContext.shared.warmUpIfNeeded()
-            if morphSnapshotCache == nil {
-                morphSnapshotCache = SLStudyHallSnapshot.capture(from: learning, subjectFilter: learnHallSubjectFilter)
-            }
+            let snap = refreshMorphSnapshotIfNeeded()
+            SLStudyHallPrewarmer.shared.scheduleIdlePrewarm(
+                snapshot: snap,
+                viewportSize: rootViewportSize,
+                stageSize: localHallStageRect.size,
+                focusedIndex: learnHallFocusedIndex,
+                displayScale: displayScale,
+                lowPower: lowPower
+            )
             #if DEBUG && targetEnvironment(simulator)
             let env = ProcessInfo.processInfo.environment
             if env["SL_VALIDATE"] == "yes" {
@@ -700,6 +735,10 @@ struct Home: View {
                 onNavigate: { route in
                     navigateFromStudyHall(route)
                 },
+                onNavigateSubjectModule: { route, subjectID in
+                    navigateSubjectModuleFromStudyHall(route, subjectID: subjectID)
+                },
+                prewarmedSnapshot: morphSnapshotCache,
                 externalFocusedIndex: $learnHallFocusedIndex,
                 externalSubjectFilter: $learnHallSubjectFilter,
                 externalIsInspecting: $learnHallIsInspecting,
@@ -957,7 +996,7 @@ struct Home: View {
                         )
                         launchController.beginOrRegrabDrag(currentPull: max(0, -value.translation.height), viewportHeight: rootViewportHeight)
                     } else {
-                        morphSnapshotCache = SLStudyHallSnapshot.capture(from: learning, subjectFilter: learnHallSubjectFilter)
+                        refreshMorphSnapshotIfNeeded()
                         scheduleMainActionLongPress()
                     }
                 }
@@ -1132,7 +1171,7 @@ struct Home: View {
             hallScrollToTopNonce &+= 1
             return
         }
-        morphSnapshotCache = SLStudyHallSnapshot.capture(from: learning, subjectFilter: learnHallSubjectFilter)
+        refreshMorphSnapshotIfNeeded()
         transientHallOriginSpaceID = origin
         launchController.reset()
         desk.data.current = "learn"
@@ -1148,7 +1187,7 @@ struct Home: View {
             learnHallIsInspecting = false
         }
         let origin = transientHallOriginSpaceID
-        morphSnapshotCache = SLStudyHallSnapshot.capture(from: learning, subjectFilter: learnHallSubjectFilter)
+        refreshMorphSnapshotIfNeeded()
         // Restore origin space behind opaque morph first so `mainActionFrame` reflects the true return anchor `B` (Spec 3.2 & 4.2).
         if let origin, desk.data.spaces.contains(where: { $0.id == origin }) {
             desk.data.current = origin
@@ -1168,6 +1207,26 @@ struct Home: View {
             return
         }
         studyNavPath.append(route)
+    }
+
+    private func navigateSubjectModuleFromStudyHall(_ route: String, subjectID: Int) {
+        if (1...4).contains(subjectID) {
+            switch route {
+            case "/practice":
+                if learning.progress.subject != subjectID {
+                    learning.progress.subject = subjectID
+                }
+            case "/flashcards":
+                if learning.progress.cardSubject != subjectID {
+                    learning.progress.cardSubject = subjectID
+                }
+            case "/knowledge", "/knowledge/map", "/wrong-book", "/mock-exam":
+                learnHallSubjectFilter = subjectID
+            default:
+                break
+            }
+        }
+        navigateFromStudyHall(route)
     }
 
     private func reboundStudyLaunch(upwardVelocity: CGFloat) {

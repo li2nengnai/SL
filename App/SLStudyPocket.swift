@@ -58,6 +58,52 @@ enum SLNotePocketTone: String, Equatable, CaseIterable {
     }
 }
 
+enum SLPocketAppearance: String, Equatable, Sendable {
+    case studioPaper
+    case archiveHall
+}
+
+/// Calibrated smoked-mineral optical palette for the 4 subject pockets inside dark `SLStudyHall`.
+/// Keeps `0–35pt` frosted lip bright enough to refract vivid cover artwork while holding AAA contrast for white ink.
+enum SLHallSmokedPocketPalette {
+    static func sRGB(forSubjectID subjectID: Int) -> (Double, Double, Double) {
+        switch subjectID {
+        case 1: return (108.0 / 255.0, 68.0 / 255.0, 64.0 / 255.0)  // 政治 · 暖赭烟珀
+        case 2: return (58.0 / 255.0, 86.0 / 255.0, 112.0 / 255.0)  // 英语 · 雾青冷珀
+        case 3: return (78.0 / 255.0, 72.0 / 255.0, 112.0 / 255.0)  // 高数一 · 紫晶烟珀
+        case 4: return (46.0 / 255.0, 88.0 / 255.0, 73.0 / 255.0)   // 信息 · 松墨翠珀
+        default: return (70.0 / 255.0, 76.0 / 255.0, 86.0 / 255.0)
+        }
+    }
+
+    static func linearRGB(forSubjectID subjectID: Int) -> SIMD3<Float> {
+        let c = sRGB(forSubjectID: subjectID)
+        return SIMD3<Float>(
+            Float(SLArchiveOpticalPalette.sRGBToLinear(c.0)),
+            Float(SLArchiveOpticalPalette.sRGBToLinear(c.1)),
+            Float(SLArchiveOpticalPalette.sRGBToLinear(c.2))
+        )
+    }
+
+    static func baseColor(forSubjectID subjectID: Int) -> Color {
+        let c = sRGB(forSubjectID: subjectID)
+        return Color(red: c.0, green: c.1, blue: c.2)
+    }
+
+    static func accentColor(forSubjectID subjectID: Int) -> Color {
+        switch subjectID {
+        case 1: return Color(red: 238.0 / 255.0, green: 164.0 / 255.0, blue: 150.0 / 255.0)
+        case 2: return Color(red: 140.0 / 255.0, green: 198.0 / 255.0, blue: 238.0 / 255.0)
+        case 3: return Color(red: 184.0 / 255.0, green: 174.0 / 255.0, blue: 242.0 / 255.0)
+        case 4: return Color(red: 98.0 / 255.0, green: 234.0 / 255.0, blue: 172.0 / 255.0)
+        default: return Color.white.opacity(0.88)
+        }
+    }
+
+    static let primaryInk = Color(red: 247.0 / 255.0, green: 249.0 / 255.0, blue: 252.0 / 255.0)
+    static let secondaryInk = Color(red: 214.0 / 255.0, green: 224.0 / 255.0, blue: 234.0 / 255.0).opacity(0.88)
+}
+
 enum SLNotePocketGeometry {
     static let referenceCanvasWidth: CGFloat = 357.0
     static let referenceExpandedHeight: CGFloat = 344
@@ -317,9 +363,8 @@ struct SLPocketShape: InsettableShape {
     }
 }
 
-// MARK: - 2. Procedural 3-Layer Editorial Note Cover Renderer (Spec 7.1 — Zero Fake Bars)
+// MARK: - 2. Procedural 3-Layer Editorial Note Cover Renderer (Spec 7.1 — Zero Fake Bars, Nonisolated Thread-Safe)
 
-@MainActor
 enum SLNoteCoverRenderer {
     /// Generates a rich 3-layer cover (`large color field + structural motif + local bright highlight + crisp title`)
     /// uniquely seeded per `(articleID, subjectID, title)` or renders a diagnostic left/right split cover for Spec 7.3 checks.
@@ -1391,6 +1436,10 @@ struct SLNotePocketGroup: Identifiable, Equatable {
 struct SLNotePocketShelfView: View {
     let groups: [SLNotePocketGroup]
     @Binding var expandedSubjectID: Int?
+    var appearance: SLPocketAppearance = .studioPaper
+    var moduleMetrics: [Int: SLSubjectModuleMetric] = [:]
+    var highlightedSubjectID: Int? = nil
+    var hasActiveSpotlightScope: Bool = false
     let onOpenArticle: (Article) -> Void
 
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
@@ -1440,11 +1489,18 @@ struct SLNotePocketShelfView: View {
     }
 
     private func pocket(_ group: SLNotePocketGroup, width: CGFloat) -> some View {
-        SLNotePocketUnitView(
+        let metric = moduleMetrics[group.subjectID]
+        let isFocused = (highlightedSubjectID == group.subjectID) || (metric?.isBoundTarget == true)
+        let isDimmed = hasActiveSpotlightScope && !isFocused && (expandedSubjectID != group.subjectID)
+        return SLNotePocketUnitView(
             group: group,
             canvasWidth: width,
             isExpanded: expandedSubjectID == group.subjectID,
             lowPower: lowPower,
+            appearance: appearance,
+            moduleMetric: metric,
+            isFocusedSubject: isFocused,
+            isDimmedSubject: isDimmed,
             onToggleExpand: {
                 expandedSubjectID = expandedSubjectID == group.subjectID ? nil : group.subjectID
             },
@@ -1475,6 +1531,10 @@ private struct SLNotePocketUnitView: View {
     let canvasWidth: CGFloat
     let isExpanded: Bool
     let lowPower: Bool
+    var appearance: SLPocketAppearance = .studioPaper
+    var moduleMetric: SLSubjectModuleMetric? = nil
+    var isFocusedSubject: Bool = false
+    var isDimmedSubject: Bool = false
     let onToggleExpand: () -> Void
     let onOpenArticle: (Article) -> Void
 
@@ -1487,6 +1547,8 @@ private struct SLNotePocketUnitView: View {
 
     @StateObject private var controller = SLNotePocketController()
     @State private var liveMetalMounted = false
+    @State private var asyncSnapshot: UIImage? = nil
+    @State private var asyncSnapshotKey: String = ""
 
     private var usesMetalPocket: Bool {
         SLArchiveMetalContext.shared.isPocketAvailable && !reduceTransparency
@@ -1557,6 +1619,8 @@ private struct SLNotePocketUnitView: View {
         let pocketOriginLT = CGPoint(x: pocketBottomCenter.x - pocketW * 0.5, y: pocketBottomCenter.y - wallH)
         let renderCards = controller.buildRenderCards(articles: group.previewArticles, pocketWidthPt: pocketW)
         let renderFrame = SLPocketRenderFrame(
+            subjectID: group.subjectID,
+            appearance: appearance,
             canvasSizePt: CGSize(width: renderW, height: targetH),
             pocketWidthPt: pocketW,
             pocketBottomCenterPt: pocketBottomCenter,
@@ -1567,6 +1631,9 @@ private struct SLNotePocketUnitView: View {
             lowPower: lowPower
         )
         let liftedArticle = group.previewArticles.first { $0.id == controller.liftedArticleID }
+        let hallAccent = SLHallSmokedPocketPalette.accentColor(forSubjectID: group.subjectID)
+        let showFocusRim = (appearance == .archiveHall) && (isFocusedSubject || isExpanded || (moduleMetric?.isAlerted == true && !isDimmedSubject))
+        let focusRimStrong = (appearance == .archiveHall) && (isFocusedSubject || isExpanded)
 
         return ZStack(alignment: .bottom) {
             Group {
@@ -1628,6 +1695,26 @@ private struct SLNotePocketUnitView: View {
             }
             .frame(width: renderW, height: targetH)
 
+            if showFocusRim {
+                SLPocketShape()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                hallAccent.opacity(focusRimStrong ? 0.92 : 0.52),
+                                Color.white.opacity(focusRimStrong ? 0.36 : 0.18),
+                                hallAccent.opacity(focusRimStrong ? 0.34 : 0.14)
+                            ],
+                            startPoint: .topTrailing,
+                            endPoint: .bottomLeading
+                        ),
+                        lineWidth: focusRimStrong ? 1.45 : 0.95
+                    )
+                    .frame(width: pocketW, height: wallH)
+                    .padding(.bottom, bottomPad)
+                    .shadow(color: focusRimStrong ? hallAccent.opacity(0.24) : .clear, radius: 7, y: 1)
+                    .allowsHitTesting(false)
+            }
+
             pocketFrontLabelOverlay(
                 pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad, lifted: liftedArticle
             )
@@ -1659,12 +1746,15 @@ private struct SLNotePocketUnitView: View {
             }
         }
         .frame(width: slotW, height: targetH)
-        .shadow(color: .black.opacity(0.13), radius: 2 * scale, y: 2 * scale)
-        .shadow(color: .black.opacity(0.17), radius: 9 * scale, y: 7 * scale)
+        .opacity(isDimmedSubject ? 0.54 : 1.0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isDimmedSubject)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isFocusedSubject)
+        .shadow(color: .black.opacity(appearance == .archiveHall ? 0.26 : 0.13), radius: 2 * scale, y: 2 * scale)
+        .shadow(color: .black.opacity(appearance == .archiveHall ? 0.34 : 0.17), radius: 9 * scale, y: 7 * scale)
         .frame(width: slotW, height: expandedH, alignment: .bottom)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-pocket-\(group.subjectID)")
-        .accessibilityLabel("\(group.title)，共\(group.countLabel)，\(controller.isConcealed ? "袋口已收拢" : (isExpanded ? "已展开" : "已收起"))")
+        .accessibilityLabel("\(group.title)，共\(group.countLabel)\(moduleMetric.map { "，\($0.moduleBadge)" } ?? "")，\(controller.isConcealed ? "袋口已收拢" : (isExpanded ? "已展开" : "已收起"))")
     }
 
     @ViewBuilder
@@ -1674,23 +1764,30 @@ private struct SLNotePocketUnitView: View {
         pocketWidth: CGFloat,
         wallHeight: CGFloat
     ) -> some View {
-        let concealTag = controller.isConcealed ? "locked" : "open"
-        let orderedSig = frame.cards.map { "\($0.articleID):\($0.title.hashValue):\($0.indexBadge)" }.joined(separator: ",")
-        let key = "s\(group.subjectID)|\(group.tone.rawValue)|\(concealTag)|\(orderedSig)|\(Int(frame.canvasSizePt.width))x\(Int(frame.canvasSizePt.height))@\(Int(frame.scale))"
+        let key = SLPocketStaticSnapshotCache.makeCacheKey(for: frame, isConcealed: controller.isConcealed)
+        let readyImage = SLPocketStaticSnapshotCache.shared.cachedImage(forKey: key) ?? (asyncSnapshotKey == key ? asyncSnapshot : nil)
         Group {
-            if let snapshot = SLPocketStaticSnapshotCache.shared.snapshot(for: frame, key: key) {
+            if let snapshot = readyImage {
                 Image(uiImage: snapshot)
                     .resizable()
                     .frame(width: frame.canvasSizePt.width, height: frame.canvasSizePt.height)
             } else {
-                fallbackPocketCanvas(
+                // Zero-stall vector shell placeholder while background Metal snapshot finishes asynchronously (<12ms)
+                lightweightPocketShellPlaceholder(
                     canvasSize: frame.canvasSizePt,
                     pocketWidth: pocketWidth,
                     wallHeight: wallHeight,
-                    pocketBottomCenter: frame.pocketBottomCenterPt,
-                    pocketOriginLT: pocketOriginLT,
-                    renderCards: frame.cards
+                    pocketBottomCenter: frame.pocketBottomCenterPt
                 )
+            }
+        }
+        .task(id: key) {
+            if SLPocketStaticSnapshotCache.shared.cachedImage(forKey: key) != nil {
+                return
+            }
+            if let baked = await SLPocketStaticSnapshotCache.shared.snapshotAsync(for: frame, key: key) {
+                asyncSnapshotKey = key
+                asyncSnapshot = baked
             }
         }
         .contentShape(Rectangle())
@@ -1711,9 +1808,50 @@ private struct SLNotePocketUnitView: View {
         }
     }
 
+    @ViewBuilder
+    private func lightweightPocketShellPlaceholder(
+        canvasSize: CGSize,
+        pocketWidth: CGFloat,
+        wallHeight: CGFloat,
+        pocketBottomCenter: CGPoint
+    ) -> some View {
+        let isHall = (appearance == .archiveHall)
+        let fillTone = isHall ? SLHallSmokedPocketPalette.baseColor(forSubjectID: group.subjectID) : group.tone.color
+        let backH = wallHeight + pocketWidth * SLNotePocketGeometry.backWallExtraRatio
+        let hairline = 1.0 / max(1.0, displayScale)
+        ZStack {
+            RoundedRectangle(cornerRadius: pocketWidth * SLNotePocketGeometry.bottomCornerRatio, style: .continuous)
+                .fill(fillTone.opacity(isHall ? 0.72 : 0.86))
+                .frame(width: pocketWidth, height: backH)
+                .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - backH * 0.5)
+
+            SLPocketShape()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            fillTone.opacity(isHall ? 0.86 : 0.90),
+                            fillTone.opacity(isHall ? 0.96 : 0.95)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay {
+                    SLPocketShape().strokeBorder(
+                        Color.white.opacity(isHall ? 0.42 : (group.tone.isDark ? 0.22 : 0.78)),
+                        lineWidth: max(0.8, hairline)
+                    )
+                }
+                .frame(width: pocketWidth, height: wallHeight)
+                .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - wallHeight * 0.5)
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+    }
+
     private func pocketFrontLabelOverlay(
         pocketWidth: CGFloat, wallHeight: CGFloat, bottomPad: CGFloat, lifted: Article?
     ) -> some View {
+        let isHall = (appearance == .archiveHall)
         let inset = pocketWidth * 0.071
         let buttonSize = max(24, pocketWidth * 0.16)
         let locked = controller.isConcealed
@@ -1725,28 +1863,62 @@ private struct SLNotePocketUnitView: View {
         let subtitle: String = {
             if locked { return "已收拢袋口" }
             if let lifted { return lifted.title }
+            if isHall, let metric = moduleMetric {
+                if group.isTopic && metric.targetRoute == "/knowledge" {
+                    return String(format: "%02d  /  专题", group.totalCount)
+                }
+                return metric.moduleBadge
+            }
             let count = String(format: "%02d", group.totalCount)
             return count + (group.isTopic ? "  /  专题" : "  /  笔记")
         }()
-        let invertedPearlLock = (group.tone == .pearl && locked)
+        let hallAccent = SLHallSmokedPocketPalette.accentColor(forSubjectID: group.subjectID)
+        let primaryTextCol: Color = isHall ? SLHallSmokedPocketPalette.primaryInk : group.tone.primaryInk
+        let secondaryTextCol: Color = {
+            if isHall {
+                if !locked && lifted == nil && (isFocusedSubject || moduleMetric?.isAlerted == true) {
+                    return hallAccent
+                }
+                return SLHallSmokedPocketPalette.secondaryInk
+            }
+            return group.tone.secondaryInk
+        }()
+        let invertedPearlLock = (!isHall && group.tone == .pearl && locked)
         let buttonFill: Color = {
+            if isHall {
+                if isFocusedSubject || isExpanded {
+                    return hallAccent.opacity(0.24)
+                }
+                return Color.white.opacity(0.14)
+            }
             if invertedPearlLock { return group.tone.primaryInk }
             return group.tone == .pearl ? Color.white : group.tone.primaryInk
         }()
         let buttonForeground: Color = {
+            if isHall { return SLHallSmokedPocketPalette.primaryInk }
             if invertedPearlLock { return Color.white }
             return group.tone == .pearl ? group.tone.primaryInk : group.tone.color
         }()
+        let useDarkTopRightLayout = !isHall && group.tone.isDark
 
-        return HStack(alignment: group.tone.isDark ? .top : .bottom, spacing: 2) {
-            VStack(alignment: group.tone.isDark ? .trailing : .leading, spacing: 3) {
-                Text(SLStudyHallSnapshot.shortSubjectName(for: group.subjectID, fallback: group.title))
-                    .font(.system(size: max(13, pocketWidth * 0.078), weight: .semibold))
-                    .foregroundStyle(group.tone.primaryInk)
+        return HStack(alignment: useDarkTopRightLayout ? .top : .bottom, spacing: 2) {
+            VStack(alignment: useDarkTopRightLayout ? .trailing : .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    if isHall {
+                        Circle()
+                            .fill(hallAccent)
+                            .frame(width: 5.5, height: 5.5)
+                            .shadow(color: hallAccent.opacity(0.55), radius: 3)
+                    }
+                    Text(SLStudyHallSnapshot.shortSubjectName(for: group.subjectID, fallback: group.title))
+                        .font(.system(size: max(13, pocketWidth * 0.078), weight: .semibold))
+                        .foregroundStyle(primaryTextCol)
+                }
                 Text(subtitle)
                     .font(.system(size: max(9, pocketWidth * 0.043), weight: .medium, design: .monospaced))
-                    .foregroundStyle(group.tone.secondaryInk)
+                    .foregroundStyle(secondaryTextCol)
             }
+            .shadow(color: isHall ? .black.opacity(0.38) : .clear, radius: 1.5, y: 1)
             .lineLimit(1)
             .minimumScaleFactor(0.72)
             .allowsHitTesting(false)
@@ -1766,15 +1938,18 @@ private struct SLNotePocketUnitView: View {
             } label: {
                 Image(systemName: icon)
                     .contentTransition(.symbolEffect(.replace))
-                    .font(.system(size: buttonSize * 0.44, weight: .medium))
+                    .font(.system(size: buttonSize * 0.44, weight: .semibold))
                     .foregroundStyle(buttonForeground)
                     .frame(width: buttonSize, height: buttonSize)
                     .background {
                         let shape = RoundedRectangle(cornerRadius: buttonSize * 0.29, style: .continuous)
                         shape.fill(buttonFill)
-                        shape.strokeBorder(.white.opacity(0.32), lineWidth: 0.65)
+                        shape.strokeBorder(
+                            isHall ? (isFocusedSubject ? hallAccent.opacity(0.72) : .white.opacity(0.36)) : .white.opacity(0.32),
+                            lineWidth: isHall ? 0.8 : 0.65
+                        )
                     }
-                    .shadow(color: .black.opacity(0.19), radius: 3, y: 2)
+                    .shadow(color: .black.opacity(isHall ? 0.30 : 0.19), radius: 3, y: 2)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -1807,10 +1982,10 @@ private struct SLNotePocketUnitView: View {
                     : (lifted.map { "打开" + $0.title } ?? (isExpanded ? "收起" : "展开") + group.title)
             )
         }
-        .environment(\.layoutDirection, group.tone.isDark ? .rightToLeft : .leftToRight)
+        .environment(\.layoutDirection, useDarkTopRightLayout ? .rightToLeft : .leftToRight)
         .padding(.horizontal, inset)
         .padding(.vertical, inset)
-        .frame(width: pocketWidth, height: wallHeight, alignment: group.tone.isDark ? .top : .bottom)
+        .frame(width: pocketWidth, height: wallHeight, alignment: useDarkTopRightLayout ? .top : .bottom)
         .padding(.bottom, bottomPad)
     }
 
@@ -1877,12 +2052,14 @@ private struct SLNotePocketUnitView: View {
         pocketOriginLT: CGPoint,
         renderCards: [SLPocketRenderCardInput]
     ) -> some View {
+        let isHall = (appearance == .archiveHall)
+        let shellColor = isHall ? SLHallSmokedPocketPalette.baseColor(forSubjectID: group.subjectID) : group.tone.color
         let hairline = 1.0 / max(1.0, displayScale)
         let sorted = renderCards.sorted { $0.zOrder < $1.zOrder }
         ZStack {
             // Back wall
             RoundedRectangle(cornerRadius: pocketWidth * SLNotePocketGeometry.bottomCornerRatio, style: .continuous)
-                .fill(group.tone.color.opacity(group.tone.isDark ? 0.84 : 0.92))
+                .fill(shellColor.opacity(isHall ? 0.82 : (group.tone.isDark ? 0.84 : 0.92)))
                 .frame(width: pocketWidth, height: wallHeight + pocketWidth * SLNotePocketGeometry.backWallExtraRatio)
                 .position(x: pocketBottomCenter.x, y: pocketBottomCenter.y - (wallHeight + pocketWidth * SLNotePocketGeometry.backWallExtraRatio) * 0.5)
 
@@ -1924,10 +2101,10 @@ private struct SLNotePocketUnitView: View {
 
             // Opaque / high-contrast front pocket shell (Reduce Transparency & non-Metal safe fallback)
             SLPocketShape()
-                .fill(group.tone.color.opacity(reduceTransparency ? 0.98 : 0.88))
+                .fill(shellColor.opacity(reduceTransparency ? 0.98 : 0.88))
                 .overlay {
                     SLPocketShape().strokeBorder(
-                        group.tone.isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.80),
+                        isHall ? Color.white.opacity(0.45) : (group.tone.isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.80)),
                         lineWidth: max(0.75, hairline)
                     )
                 }

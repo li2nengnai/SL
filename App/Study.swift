@@ -129,6 +129,10 @@ struct StudyPage: View {
             case "/":
                 SLStudyHall(
                     onNavigate: onNavigate,
+                    onNavigateSubjectModule: { route, sid in
+                        applySubjectScope(route: route, subjectID: sid)
+                        onNavigate(route)
+                    },
                     externalFocusedIndex: hallFocusedIndex,
                     externalSubjectFilter: hallSubjectFilter,
                     hostMode: .standalone,
@@ -136,9 +140,9 @@ struct StudyPage: View {
                 )
             case "/practice": Practice()
             case "/flashcards": ReviewCards()
-            case "/mock-exam": Exams()
+            case "/mock-exam": Exams(initialSubject: activeSubjectFilter)
             case "/history": History()
-            case "/wrong-book": Mistakes()
+            case "/wrong-book": Mistakes(initialSubject: activeSubjectFilter)
             case "/knowledge": Knowledge(initialTab: 0, initialSubject: activeSubjectFilter)
             case "/knowledge/map": Knowledge(initialTab: 2, initialSubject: activeSubjectFilter)
             case "/plan": Focus()
@@ -152,6 +156,10 @@ struct StudyPage: View {
             default:
                 SLStudyHall(
                     onNavigate: onNavigate,
+                    onNavigateSubjectModule: { route, sid in
+                        applySubjectScope(route: route, subjectID: sid)
+                        onNavigate(route)
+                    },
                     externalFocusedIndex: hallFocusedIndex,
                     externalSubjectFilter: hallSubjectFilter,
                     hostMode: .standalone,
@@ -172,6 +180,20 @@ struct StudyPage: View {
             if ["/practice", "/flashcards", "/mock-exam", "/knowledge"].contains(canonicalRoute) && learning.progress.lastTask != canonicalRoute {
                 learning.progress.lastTask = canonicalRoute
             }
+        }
+    }
+
+    private func applySubjectScope(route: String, subjectID: Int) {
+        guard (1...4).contains(subjectID) else { return }
+        switch route {
+        case "/practice":
+            if learning.progress.subject != subjectID { learning.progress.subject = subjectID }
+        case "/flashcards":
+            if learning.progress.cardSubject != subjectID { learning.progress.cardSubject = subjectID }
+        case "/knowledge", "/knowledge/map", "/wrong-book", "/mock-exam":
+            hallSubjectFilter?.wrappedValue = subjectID
+        default:
+            break
         }
     }
 }

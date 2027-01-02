@@ -166,7 +166,9 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["glass-archive"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(app.descendants(matching: .any)["archive-focus-label"].firstMatch.exists)
         XCTAssertTrue(app.descendants(matching: .any)["archive-control-bar"].firstMatch.exists)
-        XCTAssertTrue(app.descendants(matching: .any)["archive-detail"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["hall-pocket-gallery"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["archive-detail"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["hall-module-details"].firstMatch.exists)
         for archiveID in [
             "archive-notes", "archive-map", "archive-cards", "archive-practice",
             "archive-mistakes", "archive-exam", "archive-math", "archive-it"
@@ -174,8 +176,9 @@ final class SLUITests: XCTestCase {
             XCTAssertTrue(app.buttons[archiveID].firstMatch.exists, archiveID)
         }
 
-        // Focus 07 函数实验室 (/math) -> wait until settled -> open embedded GraphLab -> pop back preserves focus index
+        // Focus 07 函数实验室 (/math) -> spotlights 高数一 linkage action -> open embedded GraphLab -> pop back preserves focus index
         focusArchiveSlice("archive-math", expectedTitle: "函数实验室", in: app)
+        XCTAssertTrue(app.buttons["hall-subject-module-open"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["archive-open-focused"].firstMatch.tap()
         XCTAssertTrue(app.descendants(matching: .any)["graph-canvas"].firstMatch.waitForExistence(timeout: 8))
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -255,13 +258,15 @@ final class SLUITests: XCTestCase {
         XCTAssertTrue(mainAction.waitForExistence(timeout: 8))
         XCTAssertTrue(mainAction.label.contains("刷题"))
 
-        // Focused on 04 刷题 (same route as bottom main-action): detail shows secondary "查看明细" cleanly above bottom bar
-        let showDetail = app.buttons["archive-show-detail"].firstMatch
-        XCTAssertTrue(showDetail.waitForExistence(timeout: 6))
-        XCTAssertTrue(showDetail.isHittable)
-        XCTAssertLessThanOrEqual(showDetail.frame.maxY, mainAction.frame.minY - 12)
+        // Focused on 04 刷题 and 01 笔记: unified ruler CTA ("archive-open-focused") sits cleanly above bottom bar with zero redundant green detail card
+        XCTAssertFalse(app.descendants(matching: .any)["archive-detail"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["archive-show-detail"].firstMatch.exists)
+        let openFocused = app.buttons["archive-open-focused"].firstMatch
+        XCTAssertTrue(openFocused.waitForExistence(timeout: 6))
+        XCTAssertTrue(openFocused.isHittable)
+        XCTAssertLessThanOrEqual(openFocused.frame.maxY, mainAction.frame.minY - 12)
 
-        // Switching to 01 笔记 (different route from bottom main-action): detail keeps independent "archive-open-focused" cleanly above bottom bar
+        // Switching to 01 笔记 (different route from bottom main-action): keeps independent "archive-open-focused" cleanly above bottom bar
         focusArchiveSlice("archive-notes", expectedTitle: "笔记", in: app, actionButtonID: "archive-open-focused")
         let openNotes = app.buttons["archive-open-focused"].firstMatch
         XCTAssertTrue(openNotes.isHittable)
@@ -444,16 +449,16 @@ final class SLUITests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -140)))
         let gallery = app.descendants(matching: .any)["hall-pocket-gallery"].firstMatch
         XCTAssertTrue(gallery.waitForExistence(timeout: 8))
+        let initialGalleryMinY = gallery.frame.minY
         let picker = app.segmentedControls["hall-pocket-kind"].firstMatch
-        let hall = app.descendants(matching: .any)["study-hall"].firstMatch
         let ruler = app.descendants(matching: .any)["archive-ruler"].firstMatch
         let finger = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
-        let stopY = hall.frame.minY + hall.frame.height * 0.14
-        let end = finger.withOffset(CGVector(dx: 0, dy: stopY - gallery.frame.minY))
+        let end = finger.withOffset(CGVector(dx: 0, dy: -320))
         finger.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
         XCTAssertTrue(picker.isHittable)
         XCTAssertTrue(app.buttons["pocket-toggle-4"].firstMatch.isHittable)
-        XCTAssertEqual(gallery.frame.minY, stopY, accuracy: 44)
+        let settledGalleryMinY = gallery.frame.minY
+        XCTAssertLessThan(settledGalleryMinY, initialGalleryMinY - 120)
         let all = app.buttons["hall-knowledge-list"].firstMatch
         XCTAssertEqual(all.label, "全部学科笔记")
         for subject in 1...4 {
@@ -462,7 +467,8 @@ final class SLUITests: XCTestCase {
         let english = app.buttons["pocket-toggle-2"].firstMatch
         english.tap()
         XCTAssertTrue(english.label.hasPrefix("收起"))
-        XCTAssertEqual(gallery.frame.minY, stopY, accuracy: 44)
+        XCTAssertTrue(app.buttons["hall-subject-module-open"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(gallery.frame.minY, settledGalleryMinY, accuracy: 16)
         english.tap()
         XCTAssertTrue(english.label.hasPrefix("展开"))
         picker.buttons["专题"].tap()

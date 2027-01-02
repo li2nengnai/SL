@@ -324,14 +324,29 @@ struct Mistakes: View {
     @EnvironmentObject private var model: Learning
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
+    @State private var subjectFilter: Int
+
+    init(initialSubject: Int = 0) {
+        _subjectFilter = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
+    }
 
     var body: some View {
         let allErrors = model.errors
+        let scopedErrors = subjectFilter == 0 ? allErrors : allErrors.filter { $0.subject == subjectFilter }
         let items = query.isEmpty
-            ? allErrors
-            : allErrors.filter { $0.text.localizedCaseInsensitiveContains(query) }
+            ? scopedErrors
+            : scopedErrors.filter { $0.text.localizedCaseInsensitiveContains(query) }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if subjectFilter != 0 {
+                    HStack {
+                        SubjectMenu(value: $subjectFilter, all: true)
+                        Spacer()
+                        Button("全部科目") { subjectFilter = 0 }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SLStudyPalette.accent(for: scheme))
+                    }
+                }
                 if !items.isEmpty {
                     NavigationLink {
                         Practice(fixed: items.map(\.id))
@@ -401,10 +416,10 @@ struct Mistakes: View {
         .overlay {
             if items.isEmpty {
                 ContentUnavailableView(
-                    allErrors.isEmpty ? "还没有错题" : "没有匹配的错题",
+                    scopedErrors.isEmpty ? "还没有错题" : "没有匹配的错题",
                     systemImage: "bookmark",
                     description: Text(
-                        allErrors.isEmpty
+                        scopedErrors.isEmpty
                             ? "错答和手动标记的题目会保存在这里。"
                             : "试试换一个关键词重新搜索。"
                     )

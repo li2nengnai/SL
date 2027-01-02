@@ -778,6 +778,72 @@ extension Learning {
         precondition(rbL.0 > rbL.2 + 120 && rbR.2 > rbR.0 + 120)
         precondition(brL.2 > brL.0 + 120 && brR.0 > brR.2 + 120)
 
+        // R7: Unified Hall single-pass snapshot parity, 8x4 bidirectional subject-module linkage, O(1) stamp & 4-tone smoked mineral palette
+        let unifiedSnap = SLStudyHallSnapshot.capture(from: self, subjectFilter: 0)
+        precondition(unifiedSnap.notePocketGroups.count == 4 && unifiedSnap.topicPocketGroups.count == 4)
+        precondition(unifiedSnap.notePocketGroups.reduce(0) { $0 + $1.totalCount } == seed.notes.count)
+        precondition(unifiedSnap.topicPocketGroups.reduce(0) { $0 + $1.totalCount } == seed.knowledge_nodes.count)
+        for kind in SLStudyModuleKind.allCases {
+            for sid in 1...4 {
+                guard let m = unifiedSnap.subjectMetric(for: kind, subjectID: sid) else {
+                    preconditionFailure("Missing subject metric for \(kind) subject \(sid)")
+                }
+                precondition(m.subjectID == sid && !m.moduleBadge.isEmpty && !m.quickActionTitle.isEmpty)
+            }
+        }
+        precondition(unifiedSnap.subjectMetric(for: .practice, subjectID: 3)?.targetRoute == "/practice")
+        precondition(unifiedSnap.subjectMetric(for: .flashcards, subjectID: 2)?.targetRoute == "/flashcards")
+        precondition(unifiedSnap.subjectMetric(for: .knowledgeMap, subjectID: 1)?.targetRoute == "/knowledge/map")
+        precondition(unifiedSnap.subjectMetric(for: .mathLab, subjectID: 3)?.isBoundTarget == true)
+        precondition(unifiedSnap.subjectMetric(for: .mathLab, subjectID: 1)?.isBoundTarget == false)
+        precondition(unifiedSnap.subjectMetric(for: .itLab, subjectID: 4)?.isBoundTarget == true)
+        precondition(unifiedSnap.subjectMetric(for: .itLab, subjectID: 2)?.isBoundTarget == false)
+
+        // Smoked mineral palette: 4 distinct subject linear RGBs in translucent mid-dark luminance range (0.015 .. 0.16)
+        let smokedLinear = (1...4).map { SLHallSmokedPocketPalette.linearRGB(forSubjectID: $0) }
+        for i in 0..<4 {
+            let c = smokedLinear[i]
+            let lum = 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z
+            precondition(lum > 0.015 && lum < 0.16)
+            for j in (i + 1)..<4 {
+                let dx = c.x - smokedLinear[j].x
+                let dy = c.y - smokedLinear[j].y
+                let dz = c.z - smokedLinear[j].z
+                precondition(dx * dx + dy * dy + dz * dz > 0.000225)
+            }
+        }
+
+        // Cache key strictly isolates `.archiveHall` smoked appearance from `.studioPaper`
+        let sampleGroup = unifiedSnap.notePocketGroups[0]
+        let hallFrame = SLPocketRenderFrame.makeCollapsedHallFrame(group: sampleGroup, slotWidth: 184.5, displayScale: 3.0, lowPower: false)
+        let studioFrame = SLPocketRenderFrame(
+            subjectID: hallFrame.subjectID,
+            appearance: .studioPaper,
+            canvasSizePt: hallFrame.canvasSizePt,
+            pocketWidthPt: hallFrame.pocketWidthPt,
+            pocketBottomCenterPt: hallFrame.pocketBottomCenterPt,
+            tone: hallFrame.tone,
+            cards: hallFrame.cards,
+            fanProgress: 0,
+            scale: 3.0,
+            lowPower: false
+        )
+        let hallKey = SLPocketStaticSnapshotCache.makeCacheKey(for: hallFrame, isConcealed: false)
+        let studioKey = SLPocketStaticSnapshotCache.makeCacheKey(for: studioFrame, isConcealed: false)
+        precondition(hallKey != studioKey)
+
+        // O(1) progress stamp catches same-count note title edits and filter switches without false diffs
+        let stampBase = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
+        let stampSame = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
+        let stampFilter = SLStudyHallProgressStamp(from: self, subjectFilter: 3, dayStamp: 100)
+        precondition(stampBase == stampSame && stampBase != stampFilter)
+        progress.notes.insert(Article(id: -901, subject_id: 1, title: "初稿", raw_text_md: "内容"), at: 0)
+        let stampNoteA = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
+        progress.notes[0].title = "改稿"
+        let stampNoteB = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
+        precondition(stampNoteA != stampBase && stampNoteA != stampNoteB)
+        try restore(backup)
+
         try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery, layout, graph, models, optical archive, frosted pocket and remote protocol OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)
     }
 }

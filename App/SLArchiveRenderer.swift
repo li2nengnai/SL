@@ -55,109 +55,105 @@ private struct SLArchiveMeshVertexGPU {
     var uv: SIMD4<Float>
 }
 
-// MARK: - 2. Shared Metal Device, Compiled Pipelines & Static Curved Meshes (Main SL Target Only)
+// MARK: - 2. Shared Metal Device, Background-Compiled Pipelines & Reusable Texture Pools (Main SL Target Only)
 
-@MainActor
-final class SLArchiveMetalContext {
-    static let shared = SLArchiveMetalContext()
+private struct SLMetalSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
+fileprivate struct SLArchiveCompiledPipelines: @unchecked Sendable {
+    let backdropPipeline: MTLRenderPipelineState
+    let copyPipeline: MTLRenderPipelineState
+    let blurPipeline: MTLRenderPipelineState
+    let pagePipeline: MTLRenderPipelineState
+    let glassPipeline: MTLRenderPipelineState
+    let labelPipeline: MTLRenderPipelineState
+    let presentPipeline: MTLRenderPipelineState
+    let pocketBackWallPipeline: MTLRenderPipelineState
+    let pocketCardPipeline: MTLRenderPipelineState
+    let pocketCompositePipeline: MTLRenderPipelineState
+}
+
+private final class SLArchivePipelineCompiler: @unchecked Sendable {
+    static let shared = SLArchivePipelineCompiler()
 
     let device: MTLDevice?
     let commandQueue: MTLCommandQueue?
-    let backdropPipeline: MTLRenderPipelineState?
-    let copyPipeline: MTLRenderPipelineState?
-    let blurPipeline: MTLRenderPipelineState?
-    let pagePipeline: MTLRenderPipelineState?
-    let glassPipeline: MTLRenderPipelineState?
-    let labelPipeline: MTLRenderPipelineState?
-    let presentPipeline: MTLRenderPipelineState?
+    private let library: MTLLibrary?
 
-    // Reference B: Real-card-sampled frosted note pocket pipelines (shared device/queue, zero extra devices)
-    let pocketBackWallPipeline: MTLRenderPipelineState?
-    let pocketCardPipeline: MTLRenderPipelineState?
-    let pocketCompositePipeline: MTLRenderPipelineState?
-
-    let frontMeshVerts: MTLBuffer?
-    let frontMeshIndices: MTLBuffer?
-    let frontMeshIndexCount: Int
-
-    let pageMeshVerts: MTLBuffer?
-    let pageMeshIndices: MTLBuffer?
-    let pageMeshIndexCount: Int
-
-    let fallback1x1Texture: MTLTexture?
-
-    var isAvailable: Bool {
-        device != nil &&
-            commandQueue != nil &&
-            backdropPipeline != nil &&
-            copyPipeline != nil &&
-            blurPipeline != nil &&
-            pagePipeline != nil &&
-            glassPipeline != nil &&
-            labelPipeline != nil &&
-            presentPipeline != nil &&
-        frontMeshVerts != nil && frontMeshIndices != nil &&
-        pageMeshVerts != nil && pageMeshIndices != nil &&
-            fallback1x1Texture != nil
-    }
-
-    var isPocketAvailable: Bool {
-        isAvailable &&
-            pocketBackWallPipeline != nil &&
-            pocketCardPipeline != nil &&
-            pocketCompositePipeline != nil
-    }
-
-    func warmUpIfNeeded() {
-        _ = isAvailable
-    }
+    private let lock = NSLock()
+    private let group = DispatchGroup()
+    private var compileStarted = false
+    private var compiled: SLArchiveCompiledPipelines?
 
     private init() {
-        assert(MemoryLayout<SIMD4<Float>>.alignment == 16)
-        assert(MemoryLayout<SLArchiveGlobalUniformsGPU>.stride == 112)
-        assert(MemoryLayout<SLArchiveSliceUniformsGPU>.stride == 112)
-        assert(MemoryLayout<SLArchivePageUniformsGPU>.stride == 128)
-        assert(MemoryLayout<SLArchiveBlurUniformsGPU>.stride == 32)
-        assert(MemoryLayout<SLArchiveLabelUniformsGPU>.stride == 80)
-        assert(MemoryLayout<SLArchiveMeshVertexGPU>.stride == 16)
-        assert(MemoryLayout<SLPocketGlobalUniformsGPU>.stride == 64)
-        assert(MemoryLayout<SLPocketCardUniformsGPU>.stride == 80)
         guard let dev = MTLCreateSystemDefaultDevice(),
               let queue = dev.makeCommandQueue(),
-              let library = dev.makeDefaultLibrary() else {
+              let lib = dev.makeDefaultLibrary() else {
             self.device = nil
             self.commandQueue = nil
-            self.backdropPipeline = nil
-            self.copyPipeline = nil
-            self.blurPipeline = nil
-            self.pagePipeline = nil
-            self.glassPipeline = nil
-            self.labelPipeline = nil
-            self.presentPipeline = nil
-            self.pocketBackWallPipeline = nil
-            self.pocketCardPipeline = nil
-            self.pocketCompositePipeline = nil
-            self.frontMeshVerts = nil
-            self.frontMeshIndices = nil
-            self.frontMeshIndexCount = 0
-            self.pageMeshVerts = nil
-            self.pageMeshIndices = nil
-            self.pageMeshIndexCount = 0
-            self.fallback1x1Texture = nil
+            self.library = nil
             return
         }
-
         self.device = dev
         self.commandQueue = queue
+        self.library = lib
+    }
 
+    var hasHardwareSupport: Bool {
+        device != nil && commandQueue != nil && library != nil
+    }
+
+    func kickOffAsyncCompile() {
+        guard hasHardwareSupport else { return }
+        var shouldStart = false
+        lock.lock()
+        if !compileStarted {
+            compileStarted = true
+            shouldStart = true
+            group.enter()
+        }
+        lock.unlock()
+        guard shouldStart else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let built = Self.buildPipelines(device: self.device, library: self.library)
+            self.lock.lock()
+            self.compiled = built
+            self.lock.unlock()
+            self.group.leave()
+        }
+    }
+
+    func acquirePipelines() -> SLArchiveCompiledPipelines? {
+        guard hasHardwareSupport else { return nil }
+        lock.lock()
+        if let ready = compiled {
+            lock.unlock()
+            return ready
+        }
+        let started = compileStarted
+        lock.unlock()
+        if !started {
+            kickOffAsyncCompile()
+        }
+        group.wait()
+        lock.lock()
+        let result = compiled
+        lock.unlock()
+        return result
+    }
+
+    private static func buildPipelines(device: MTLDevice?, library: MTLLibrary?) -> SLArchiveCompiledPipelines? {
+        guard let dev = device, let lib = library else { return nil }
         func makePipeline(
             vertex: String,
             fragment: String,
             pixelFormat: MTLPixelFormat,
             blending: Bool
         ) -> MTLRenderPipelineState? {
-            guard let vfn = library.makeFunction(name: vertex),
-                  let ffn = library.makeFunction(name: fragment) else {
+            guard let vfn = lib.makeFunction(name: vertex),
+                  let ffn = lib.makeFunction(name: fragment) else {
                 return nil
             }
             let desc = MTLRenderPipelineDescriptor()
@@ -176,16 +172,205 @@ final class SLArchiveMetalContext {
             return try? dev.makeRenderPipelineState(descriptor: desc)
         }
 
-        self.backdropPipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_backdropFragment", pixelFormat: .rgba16Float, blending: false)
-        self.copyPipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_copyFragment", pixelFormat: .rgba16Float, blending: false)
-        self.blurPipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_blurFragment", pixelFormat: .rgba16Float, blending: false)
-        self.pagePipeline = makePipeline(vertex: "slArchive_pageVertex", fragment: "slArchive_pageFragment", pixelFormat: .rgba16Float, blending: true)
-        self.glassPipeline = makePipeline(vertex: "slArchive_glassVertex", fragment: "slArchive_glassFragment", pixelFormat: .rgba16Float, blending: true)
-        self.labelPipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_labelFragment", pixelFormat: .rgba16Float, blending: true)
-        self.presentPipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_presentFragment", pixelFormat: .bgra8Unorm_srgb, blending: false)
-        self.pocketBackWallPipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slPocket_backWallFragment", pixelFormat: .rgba16Float, blending: false)
-        self.pocketCardPipeline = makePipeline(vertex: "slPocket_cardVertex", fragment: "slPocket_cardFragment", pixelFormat: .rgba16Float, blending: true)
-        self.pocketCompositePipeline = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slPocket_compositeFragment", pixelFormat: .bgra8Unorm_srgb, blending: false)
+        guard let backdrop = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_backdropFragment", pixelFormat: .rgba16Float, blending: false),
+              let copy = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_copyFragment", pixelFormat: .rgba16Float, blending: false),
+              let blur = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_blurFragment", pixelFormat: .rgba16Float, blending: false),
+              let page = makePipeline(vertex: "slArchive_pageVertex", fragment: "slArchive_pageFragment", pixelFormat: .rgba16Float, blending: true),
+              let glass = makePipeline(vertex: "slArchive_glassVertex", fragment: "slArchive_glassFragment", pixelFormat: .rgba16Float, blending: true),
+              let label = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_labelFragment", pixelFormat: .rgba16Float, blending: true),
+              let present = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slArchive_presentFragment", pixelFormat: .bgra8Unorm_srgb, blending: false),
+              let pocketBack = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slPocket_backWallFragment", pixelFormat: .rgba16Float, blending: false),
+              let pocketCard = makePipeline(vertex: "slPocket_cardVertex", fragment: "slPocket_cardFragment", pixelFormat: .rgba16Float, blending: true),
+              let pocketComp = makePipeline(vertex: "slArchive_fullscreenVertex", fragment: "slPocket_compositeFragment", pixelFormat: .bgra8Unorm_srgb, blending: false) else {
+            return nil
+        }
+
+        return SLArchiveCompiledPipelines(
+            backdropPipeline: backdrop,
+            copyPipeline: copy,
+            blurPipeline: blur,
+            pagePipeline: page,
+            glassPipeline: glass,
+            labelPipeline: label,
+            presentPipeline: present,
+            pocketBackWallPipeline: pocketBack,
+            pocketCardPipeline: pocketCard,
+            pocketCompositePipeline: pocketComp
+        )
+    }
+}
+
+/// Dedicated serial background queue & zero-copy BGRA uploader keeping CoreGraphics rasterization off `@MainActor`.
+private enum SLMetalTextureBaker {
+    static let queue = DispatchQueue(label: "com.li2nengnai.sl.metal-texture-baker", qos: .userInitiated)
+
+    static func uploadImageToTexture(_ image: UIImage, device: MTLDevice) -> MTLTexture? {
+        guard let cgImage = image.cgImage else { return nil }
+        let width = max(1, cgImage.width)
+        let height = max(1, cgImage.height)
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm_srgb,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+
+        // Fast zero-copy path on arm64 iOS where UIGraphicsImageRenderer natively produces 32-bit BGRA little-endian bitmaps.
+        let bpc = cgImage.bitsPerComponent
+        let bpp = cgImage.bitsPerPixel
+        let byteOrder = cgImage.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
+        let alphaRaw = cgImage.bitmapInfo.rawValue & CGBitmapInfo.alphaInfoMask.rawValue
+        let isDirectBGRA = (bpc == 8 && bpp == 32 &&
+            byteOrder == CGBitmapInfo.byteOrder32Little.rawValue &&
+            (alphaRaw == CGImageAlphaInfo.premultipliedFirst.rawValue || alphaRaw == CGImageAlphaInfo.noneSkipFirst.rawValue))
+
+        if isDirectBGRA,
+           let provider = cgImage.dataProvider,
+           let cfData = provider.data,
+           let basePtr = CFDataGetBytePtr(cfData),
+           CFDataGetLength(cfData) >= cgImage.bytesPerRow * height {
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: basePtr,
+                bytesPerRow: cgImage.bytesPerRow
+            )
+            return tex
+        }
+
+        // Safe single-pass conversion fallback (e.g. non-BGRA simulator formats).
+        let bytesPerRow = width * 4
+        var raw = Data(count: bytesPerRow * height)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let drawn: Bool = raw.withUnsafeMutableBytes { ptr in
+            guard let base = ptr.baseAddress,
+                  let ctx = CGContext(
+                    data: base,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                  ) else {
+                return false
+            }
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        raw.withUnsafeBytes { ptr in
+            if let base = ptr.baseAddress {
+                tex.replace(
+                    region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0,
+                    withBytes: base,
+                    bytesPerRow: bytesPerRow
+                )
+            }
+        }
+        return tex
+    }
+}
+
+@MainActor
+final class SLArchiveMetalContext {
+    static let shared = SLArchiveMetalContext()
+
+    /// Safe to call from `SLApp.init()` before any SwiftUI view mounts; compiles all 10 PSOs on a background worker thread.
+    nonisolated static func kickOffBackgroundCompile() {
+        SLArchivePipelineCompiler.shared.kickOffAsyncCompile()
+    }
+
+    let device: MTLDevice?
+    let commandQueue: MTLCommandQueue?
+
+    let frontMeshVerts: MTLBuffer?
+    let frontMeshIndices: MTLBuffer?
+    let frontMeshIndexCount: Int
+
+    let pageMeshVerts: MTLBuffer?
+    let pageMeshIndices: MTLBuffer?
+    let pageMeshIndexCount: Int
+
+    let fallback1x1Texture: MTLTexture?
+
+    // Reusable working render-target pools retained across Hall opens/closes and purged on background / memory warning.
+    fileprivate let stageWorkingPool = SLArchiveWorkingTextures()
+    fileprivate let morphWorkingPool = SLArchiveWorkingTextures()
+    fileprivate let pocketLiveWorkingPool = SLPocketWorkingTextures()
+    private var memoryObserver: NSObjectProtocol? = nil
+
+    var isAvailable: Bool {
+        SLArchivePipelineCompiler.shared.hasHardwareSupport &&
+            frontMeshVerts != nil && frontMeshIndices != nil &&
+            pageMeshVerts != nil && pageMeshIndices != nil &&
+            fallback1x1Texture != nil
+    }
+
+    var isPocketAvailable: Bool {
+        isAvailable
+    }
+
+    fileprivate func acquirePipelines() -> SLArchiveCompiledPipelines? {
+        SLArchivePipelineCompiler.shared.acquirePipelines()
+    }
+
+    func warmUpIfNeeded() {
+        SLArchivePipelineCompiler.shared.kickOffAsyncCompile()
+    }
+
+    /// Releases heavy `.rgba16Float` working render targets when app enters background while keeping compact baked glyph/snapshot caches.
+    func trimWorkingRenderTargets() {
+        stageWorkingPool.release()
+        morphWorkingPool.release()
+        pocketLiveWorkingPool.release()
+    }
+
+    /// Full emergency purge under OS memory pressure.
+    func purgeAllCaches() {
+        trimWorkingRenderTargets()
+        SLArchiveGlyphTextureCache.shared.clear()
+        SLPocketCoverTextureCache.shared.clear()
+        SLPocketStaticSnapshotCache.shared.clear()
+    }
+
+    private init() {
+        assert(MemoryLayout<SIMD4<Float>>.alignment == 16)
+        assert(MemoryLayout<SLArchiveGlobalUniformsGPU>.stride == 112)
+        assert(MemoryLayout<SLArchiveSliceUniformsGPU>.stride == 112)
+        assert(MemoryLayout<SLArchivePageUniformsGPU>.stride == 128)
+        assert(MemoryLayout<SLArchiveBlurUniformsGPU>.stride == 32)
+        assert(MemoryLayout<SLArchiveLabelUniformsGPU>.stride == 80)
+        assert(MemoryLayout<SLArchiveMeshVertexGPU>.stride == 16)
+        assert(MemoryLayout<SLPocketGlobalUniformsGPU>.stride == 64)
+        assert(MemoryLayout<SLPocketCardUniformsGPU>.stride == 80)
+
+        let compiler = SLArchivePipelineCompiler.shared
+        compiler.kickOffAsyncCompile()
+
+        guard compiler.hasHardwareSupport,
+              let dev = compiler.device,
+              let queue = compiler.commandQueue else {
+            self.device = nil
+            self.commandQueue = nil
+            self.frontMeshVerts = nil
+            self.frontMeshIndices = nil
+            self.frontMeshIndexCount = 0
+            self.pageMeshVerts = nil
+            self.pageMeshIndices = nil
+            self.pageMeshIndexCount = 0
+            self.fallback1x1Texture = nil
+            return
+        }
+
+        self.device = dev
+        self.commandQueue = queue
 
         let front = Self.buildGridMesh(device: dev, cols: 48, rows: 24)
         self.frontMeshVerts = front.verts
@@ -204,6 +389,16 @@ final class SLArchiveMetalContext {
         var zeroPixel: UInt32 = 0
         emptyTex?.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zeroPixel, bytesPerRow: 4)
         self.fallback1x1Texture = emptyTex
+
+        memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                SLArchiveMetalContext.shared.purgeAllCaches()
+            }
+        }
     }
 
     private static func buildGridMesh(
@@ -238,73 +433,108 @@ final class SLArchiveMetalContext {
     }
 }
 
-// MARK: - 3. Pre-Rendered Crisp Glyph Texture Cache (Zero Per-Frame Rasterization)
+// MARK: - 3. Shared Pre-Rendered Crisp Glyph Texture Cache (Shared Across Morph & Stage + Background Pre-Bake)
+
+private struct SLArchiveAtlasRowSpec: Equatable, Sendable {
+    let index: Int
+    let code: String
+    let title: String
+    let route: String
+    let icon: String
+    let shortBadge: String
+    let heroNumber: String
+    let heroUnit: String
+    let floatingCaption: String
+    let metricSummary: String
+    let detailLine: String
+    let highlight0: String
+    let highlight1: String
+    let highlight2: String
+
+    init(item: SLGlassArchiveItem) {
+        self.index = item.index
+        self.code = item.code
+        self.title = item.title
+        self.route = item.route
+        self.icon = item.icon
+        self.shortBadge = item.shortBadge
+        self.heroNumber = item.heroNumber
+        self.heroUnit = item.heroUnit
+        self.floatingCaption = item.floatingCaption
+        self.metricSummary = item.metricSummary
+        self.detailLine = item.detailLine
+        self.highlight0 = item.inspectHighlights.first ?? item.shortBadge
+        self.highlight1 = item.inspectHighlights.dropFirst(1).first ?? item.shortBadge
+        self.highlight2 = item.inspectHighlights.dropFirst(2).first ?? item.shortBadge
+    }
+}
 
 @MainActor
-private final class SLArchiveGlyphTextureCache {
+final class SLArchiveGlyphTextureCache {
+    static let shared = SLArchiveGlyphTextureCache()
+
     private var lastLabelKey: String = ""
     private var cachedLabelTexture: MTLTexture?
 
     private var lastButtonKey: String = ""
     private var cachedButtonTexture: MTLTexture?
     private var archivePrint: MTLTexture?
+    private var printedRowSpecs: [SLArchiveAtlasRowSpec] = []
+    private var atlasPrebakeInFlight = false
 
-    private var printedItems: [SLGlassArchiveItem] = []
+    fileprivate static func makeLabelKey(row: SLArchiveAtlasRowSpec, widthPt: CGFloat, scale: CGFloat) -> String {
+        "\(row.index)|\(row.title)|\(row.heroNumber)|\(row.heroUnit)|\(row.floatingCaption)|\(Int(widthPt.rounded()))@\(Int(scale.rounded()))"
+    }
+
+    func prebakeAsync(device: MTLDevice, items: [SLGlassArchiveItem], focalIndex: Int, scale: CGFloat) async {
+        guard !items.isEmpty else { return }
+        let rows = items.map(SLArchiveAtlasRowSpec.init)
+        let clampedFocus = min(max(0, focalIndex), rows.count - 1)
+        let focalRow = rows[clampedFocus]
+        let labelSize = CGSize(width: 256, height: 256 * SLGlassArchiveProjection.labelHeightRatio)
+        let labelKey = Self.makeLabelKey(row: focalRow, widthPt: labelSize.width, scale: scale)
+
+        let needAtlas = (archivePrint == nil || printedRowSpecs != rows) && !atlasPrebakeInFlight
+        let needLabel = (cachedLabelTexture == nil || lastLabelKey != labelKey)
+        guard needAtlas || needLabel else { return }
+
+        if needAtlas { atlasPrebakeInFlight = true }
+        let devBox = SLMetalSendableBox(value: device)
+
+        let baked = await withCheckedContinuation { (cont: CheckedContinuation<SLMetalSendableBox<(MTLTexture?, MTLTexture?)>, Never>) in
+            SLMetalTextureBaker.queue.async {
+                var outAtlas: MTLTexture? = nil
+                var outLabel: MTLTexture? = nil
+                if needAtlas {
+                    let img = Self.renderAtlasUIImage(rows: rows)
+                    outAtlas = SLMetalTextureBaker.uploadImageToTexture(img, device: devBox.value)
+                }
+                if needLabel {
+                    let img = Self.renderLabelUIImage(row: focalRow, sizePt: labelSize, scale: scale)
+                    outLabel = SLMetalTextureBaker.uploadImageToTexture(img, device: devBox.value)
+                }
+                cont.resume(returning: SLMetalSendableBox(value: (outAtlas, outLabel)))
+            }
+        }
+
+        if needAtlas { atlasPrebakeInFlight = false }
+        if let atlasTex = baked.value.0 {
+            archivePrint = atlasTex
+            printedRowSpecs = rows
+        }
+        if let labelTex = baked.value.1 {
+            cachedLabelTexture = labelTex
+            lastLabelKey = labelKey
+        }
+    }
 
     // Each row holds a spine on the left and three 56 pt page headers on the right.
     func printAtlas(device: MTLDevice, items: [SLGlassArchiveItem]) -> MTLTexture? {
-        if let archivePrint, printedItems == items { return archivePrint }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        format.opaque = false
-        format.preferredRange = .standard
-        let size = CGSize(width: 304, height: 178 * CGFloat(items.count))
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            let cg = context.cgContext
-            let line = NSMutableParagraphStyle()
-            line.lineBreakMode = .byTruncatingTail
-            func ink(_ value: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ font: UIFont, _ alpha: CGFloat = 1) {
-                (value as NSString).draw(
-                    in: CGRect(x: x, y: y, width: width, height: ceil(font.lineHeight) + 1),
-                    withAttributes: [.font: font, .foregroundColor: UIColor.white.withAlphaComponent(alpha),
-                                     .paragraphStyle: line]
-                )
-            }
-            let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-            for item in items {
-                cg.saveGState()
-                cg.translateBy(x: 0, y: 178 * CGFloat(item.index))
-                let symbol = UIImage(systemName: item.icon, withConfiguration: config)
-                let mark = symbol?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                mark?.draw(in: CGRect(x: 12, y: 99, width: 15, height: 15))
-                ink(item.code, 30, 100, 23, .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
-                let spine = item.route == "/knowledge/map" ? "图谱" : String(item.title.prefix(2))
-                ink(spine, 12, 131, 42, .systemFont(ofSize: 15, weight: .semibold))
-                ink(item.shortBadge, 13, 150, 111, .systemFont(ofSize: 8, weight: .medium), 0.85)
-                ink(item.heroNumber, 55, 97, 74, .monospacedDigitSystemFont(ofSize: 14, weight: .medium))
-                ink(item.heroUnit, 56, 114, 76, .systemFont(ofSize: 8, weight: .medium), 0.82)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.38).cgColor)
-                cg.fill(CGRect(x: 13, y: 124, width: 34, height: 0.8))
-
-                let headings = [item.title, item.shortBadge, item.code]
-                let captions = [item.floatingCaption, item.metricSummary, item.detailLine]
-                for tier in 0..<3 {
-                    let x: CGFloat = 152
-                    let y = CGFloat(tier * 56)
-                    ink(headings[tier], x + 9, y + 5, 110, .systemFont(ofSize: 11, weight: .semibold))
-                    ink(String(format: "%02d", tier + 1), x + 128, y + 6, 18,
-                        .monospacedSystemFont(ofSize: 9, weight: .medium), 0.82)
-                    cg.setFillColor(UIColor.white.withAlphaComponent(0.55).cgColor)
-                    cg.fill(CGRect(x: x + 9, y: y + 21, width: 134, height: 0.85))
-                    ink(captions[tier], x + 9, y + 25, 134, .systemFont(ofSize: 8.5, weight: .medium), 0.86)
-                    let detail = item.inspectHighlights.dropFirst(tier).first ?? item.shortBadge
-                    ink(detail, x + 9, y + 38, 134, .systemFont(ofSize: 8, weight: .regular), 0.65)
-                }
-                cg.restoreGState()
-            }
-        }
-        archivePrint = Self.uploadBGRAImage(image, device: device)
-        printedItems = items
+        let rows = items.map(SLArchiveAtlasRowSpec.init)
+        if let archivePrint, printedRowSpecs == rows { return archivePrint }
+        let image = Self.renderAtlasUIImage(rows: rows)
+        archivePrint = SLMetalTextureBaker.uploadImageToTexture(image, device: device)
+        printedRowSpecs = rows
         return archivePrint
     }
 
@@ -314,62 +544,13 @@ private final class SLArchiveGlyphTextureCache {
         sizePt: CGSize,
         scale: CGFloat
     ) -> MTLTexture? {
-        let key = "\(item.index)|\(item.title)|\(item.heroNumber)|\(item.heroUnit)|\(item.floatingCaption)|\(sizePt.width)@\(scale)"
+        let row = SLArchiveAtlasRowSpec(item: item)
+        let key = Self.makeLabelKey(row: row, widthPt: sizePt.width, scale: scale)
         if key == lastLabelKey, let cachedLabelTexture {
             return cachedLabelTexture
         }
-
-        let inkUI = UIColor.white
-        let secondaryUI = inkUI.withAlphaComponent(0.92)
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = max(1.0, scale)
-        format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: sizePt, format: format)
-        let uiImage = renderer.image { ctx in
-            let w = sizePt.width
-            let h = sizePt.height
-            let inset = w * 0.087
-            let available = w - 2 * inset
-            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 0.8), blur: 2, color: UIColor.black.withAlphaComponent(0.38).cgColor)
-
-            func fit(_ text: NSString, font: UIFont, width: CGFloat) -> UIFont {
-                let measured = text.size(withAttributes: [.font: font]).width
-                return font.withSize(font.pointSize * min(1, width / max(1, measured)))
-            }
-
-            let title = item.title as NSString
-            let titleFont = UIFont.systemFont(ofSize: w * 0.081, weight: .medium)
-            title.draw(at: CGPoint(x: inset, y: w * 0.071), withAttributes: [
-                .font: titleFont, .foregroundColor: inkUI
-            ])
-            let config = UIImage.SymbolConfiguration(pointSize: w * 0.063, weight: .medium)
-            if let symbol = UIImage(systemName: "arrow.right", withConfiguration: config) {
-                symbol.withTintColor(secondaryUI, renderingMode: .alwaysOriginal)
-                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: w * 0.085))
-            }
-
-            let unit = item.heroUnit as NSString
-            let unitFont = UIFont.systemFont(ofSize: 0.067 * w, weight: .medium)
-            let unitWidth = unit.size(withAttributes: [.font: unitFont]).width
-            let number = item.heroNumber as NSString
-            let digits = UIFont.monospacedDigitSystemFont(ofSize: w * 0.156, weight: .light)
-            let font = fit(number, font: digits, width: available - unitWidth - w * 0.17)
-            let span = number.size(withAttributes: [.font: font]).width
-            let baseline = h * 0.80
-            number.draw(at: CGPoint(x: inset, y: baseline - font.ascender),
-                        withAttributes: [.font: font, .foregroundColor: inkUI])
-            unit.draw(at: CGPoint(x: inset + span + w * 0.028, y: baseline - unitFont.ascender),
-                      withAttributes: [.font: unitFont, .foregroundColor: secondaryUI])
-
-            let caption = item.floatingCaption as NSString
-            let small = UIFont.systemFont(ofSize: w * 0.061, weight: .medium)
-            let captionFont = fit(caption, font: small, width: available)
-            caption.draw(at: CGPoint(x: inset, y: w * 0.196),
-                         withAttributes: [.font: captionFont, .foregroundColor: inkUI.withAlphaComponent(0.78)])
-        }
-
-        let texture = Self.uploadBGRAImage(uiImage, device: device)
+        let uiImage = Self.renderLabelUIImage(row: row, sizePt: sizePt, scale: scale)
+        let texture = SLMetalTextureBaker.uploadImageToTexture(uiImage, device: device)
         lastLabelKey = key
         cachedLabelTexture = texture
         return texture
@@ -382,7 +563,7 @@ private final class SLArchiveGlyphTextureCache {
         sizePt: CGSize,
         scale: CGFloat
     ) -> MTLTexture? {
-        let key = "\(title)|\(icon)|\(Int(sizePt.width))x\(Int(sizePt.height))@\(Int(scale))"
+        let key = "\(title)|\(icon)|\(Int(sizePt.width.rounded()))x\(Int(sizePt.height.rounded()))@\(Int(scale.rounded()))"
         if key == lastButtonKey, let cachedButtonTexture {
             return cachedButtonTexture
         }
@@ -391,6 +572,7 @@ private final class SLArchiveGlyphTextureCache {
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1.0, scale)
         format.opaque = false
+        format.preferredRange = .standard
         let renderer = UIGraphicsImageRenderer(size: sizePt, format: format)
         let uiImage = renderer.image { _ in
             let titleFont = UIFont.systemFont(ofSize: 17, weight: .semibold)
@@ -415,7 +597,7 @@ private final class SLArchiveGlyphTextureCache {
             )
         }
 
-        let texture = Self.uploadBGRAImage(uiImage, device: device)
+        let texture = SLMetalTextureBaker.uploadImageToTexture(uiImage, device: device)
         lastButtonKey = key
         cachedButtonTexture = texture
         return texture
@@ -423,58 +605,120 @@ private final class SLArchiveGlyphTextureCache {
 
     func clear() {
         archivePrint = nil
+        printedRowSpecs.removeAll()
         lastLabelKey = ""
         cachedLabelTexture = nil
         lastButtonKey = ""
         cachedButtonTexture = nil
     }
 
-    private static func uploadBGRAImage(_ image: UIImage, device: MTLDevice) -> MTLTexture? {
-        guard let cgImage = image.cgImage else { return nil }
-        let width = max(1, cgImage.width)
-        let height = max(1, cgImage.height)
-        let bytesPerRow = width * 4
-        var raw = Data(count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        let drawn: Bool = raw.withUnsafeMutableBytes { ptr in
-            guard let base = ptr.baseAddress,
-                  let ctx = CGContext(
-                    data: base,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: bytesPerRow,
-                    space: colorSpace,
-                    bitmapInfo: bitmapInfo
-                  ) else {
-                return false
-            }
-            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
-
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm_srgb,
-            width: width,
-            height: height,
-            mipmapped: false
-        )
-        desc.usage = [.shaderRead]
-        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        raw.withUnsafeBytes { ptr in
-            if let base = ptr.baseAddress {
-                tex.replace(
-                    region: MTLRegionMake2D(0, 0, width, height),
-                    mipmapLevel: 0,
-                    withBytes: base,
-                    bytesPerRow: bytesPerRow
+    private nonisolated static func renderAtlasUIImage(rows: [SLArchiveAtlasRowSpec]) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = false
+        format.preferredRange = .standard
+        let size = CGSize(width: 304, height: 178 * CGFloat(max(1, rows.count)))
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            let line = NSMutableParagraphStyle()
+            line.lineBreakMode = .byTruncatingTail
+            func ink(_ value: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ font: UIFont, _ alpha: CGFloat = 1) {
+                (value as NSString).draw(
+                    in: CGRect(x: x, y: y, width: width, height: ceil(font.lineHeight) + 1),
+                    withAttributes: [.font: font, .foregroundColor: UIColor.white.withAlphaComponent(alpha),
+                                     .paragraphStyle: line]
                 )
             }
+            let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+            for row in rows {
+                cg.saveGState()
+                cg.translateBy(x: 0, y: 178 * CGFloat(row.index))
+                let symbol = UIImage(systemName: row.icon, withConfiguration: config)
+                let mark = symbol?.withTintColor(.white, renderingMode: .alwaysOriginal)
+                mark?.draw(in: CGRect(x: 12, y: 99, width: 15, height: 15))
+                ink(row.code, 30, 100, 23, .monospacedDigitSystemFont(ofSize: 12, weight: .medium))
+                let spine = row.route == "/knowledge/map" ? "图谱" : String(row.title.prefix(2))
+                ink(spine, 12, 131, 42, .systemFont(ofSize: 15, weight: .semibold))
+                ink(row.shortBadge, 13, 150, 111, .systemFont(ofSize: 8, weight: .medium), 0.85)
+                ink(row.heroNumber, 55, 97, 74, .monospacedDigitSystemFont(ofSize: 14, weight: .medium))
+                ink(row.heroUnit, 56, 114, 76, .systemFont(ofSize: 8, weight: .medium), 0.82)
+                cg.setFillColor(UIColor.white.withAlphaComponent(0.38).cgColor)
+                cg.fill(CGRect(x: 13, y: 124, width: 34, height: 0.8))
+
+                let headings = [row.title, row.shortBadge, row.code]
+                let captions = [row.floatingCaption, row.metricSummary, row.detailLine]
+                let details = [row.highlight0, row.highlight1, row.highlight2]
+                for tier in 0..<3 {
+                    let x: CGFloat = 152
+                    let y = CGFloat(tier * 56)
+                    ink(headings[tier], x + 9, y + 5, 110, .systemFont(ofSize: 11, weight: .semibold))
+                    ink(String(format: "%02d", tier + 1), x + 128, y + 6, 18,
+                        .monospacedSystemFont(ofSize: 9, weight: .medium), 0.82)
+                    cg.setFillColor(UIColor.white.withAlphaComponent(0.55).cgColor)
+                    cg.fill(CGRect(x: x + 9, y: y + 21, width: 134, height: 0.85))
+                    ink(captions[tier], x + 9, y + 25, 134, .systemFont(ofSize: 8.5, weight: .medium), 0.86)
+                    ink(details[tier], x + 9, y + 38, 134, .systemFont(ofSize: 8, weight: .regular), 0.65)
+                }
+                cg.restoreGState()
+            }
         }
-        return tex
+    }
+
+    private nonisolated static func renderLabelUIImage(
+        row: SLArchiveAtlasRowSpec,
+        sizePt: CGSize,
+        scale: CGFloat
+    ) -> UIImage {
+        let inkUI = UIColor.white
+        let secondaryUI = inkUI.withAlphaComponent(0.92)
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1.0, scale)
+        format.opaque = false
+        format.preferredRange = .standard
+        let renderer = UIGraphicsImageRenderer(size: sizePt, format: format)
+        return renderer.image { ctx in
+            let w = sizePt.width
+            let h = sizePt.height
+            let inset = w * 0.087
+            let available = w - 2 * inset
+            ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 0.8), blur: 2, color: UIColor.black.withAlphaComponent(0.38).cgColor)
+
+            func fit(_ text: NSString, font: UIFont, width: CGFloat) -> UIFont {
+                let measured = text.size(withAttributes: [.font: font]).width
+                return font.withSize(font.pointSize * min(1, width / max(1, measured)))
+            }
+
+            let title = row.title as NSString
+            let titleFont = UIFont.systemFont(ofSize: w * 0.081, weight: .medium)
+            title.draw(at: CGPoint(x: inset, y: w * 0.071), withAttributes: [
+                .font: titleFont, .foregroundColor: inkUI
+            ])
+            let config = UIImage.SymbolConfiguration(pointSize: w * 0.063, weight: .medium)
+            if let symbol = UIImage(systemName: "arrow.right", withConfiguration: config) {
+                symbol.withTintColor(secondaryUI, renderingMode: .alwaysOriginal)
+                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: w * 0.085))
+            }
+
+            let unit = row.heroUnit as NSString
+            let unitFont = UIFont.systemFont(ofSize: 0.067 * w, weight: .medium)
+            let unitWidth = unit.size(withAttributes: [.font: unitFont]).width
+            let number = row.heroNumber as NSString
+            let digits = UIFont.monospacedDigitSystemFont(ofSize: w * 0.156, weight: .light)
+            let font = fit(number, font: digits, width: available - unitWidth - w * 0.17)
+            let span = number.size(withAttributes: [.font: font]).width
+            let baseline = h * 0.80
+            number.draw(at: CGPoint(x: inset, y: baseline - font.ascender),
+                        withAttributes: [.font: font, .foregroundColor: inkUI])
+            unit.draw(at: CGPoint(x: inset + span + w * 0.028, y: baseline - unitFont.ascender),
+                      withAttributes: [.font: unitFont, .foregroundColor: secondaryUI])
+
+            let caption = row.floatingCaption as NSString
+            let small = UIFont.systemFont(ofSize: w * 0.061, weight: .medium)
+            let captionFont = fit(caption, font: small, width: available)
+            caption.draw(at: CGPoint(x: inset, y: w * 0.196),
+                         withAttributes: [.font: captionFont, .foregroundColor: inkUI.withAlphaComponent(0.78)])
+        }
     }
 }
 
@@ -553,13 +797,34 @@ struct SLArchiveRenderFrame {
 
 @MainActor
 private final class SLArchiveCoreDrawer {
-    private let working = SLArchiveWorkingTextures()
-    private let glyphCache = SLArchiveGlyphTextureCache()
+    enum PoolRole {
+        case stage
+        case morph
+    }
+
+    private let poolRole: PoolRole
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
 
-    func releaseResources() {
-        working.release()
-        glyphCache.clear()
+    init(poolRole: PoolRole) {
+        self.poolRole = poolRole
+    }
+
+    private var working: SLArchiveWorkingTextures {
+        let ctx = SLArchiveMetalContext.shared
+        switch poolRole {
+        case .stage: return ctx.stageWorkingPool
+        case .morph: return ctx.morphWorkingPool
+        }
+    }
+
+    private var glyphCache: SLArchiveGlyphTextureCache {
+        SLArchiveGlyphTextureCache.shared
+    }
+
+    func releaseMorphOnlyIfNeeded() {
+        if poolRole == .morph {
+            // Retain stageWorkingPool & shared glyphCache across opens; trim full-screen morph pool on backgrounding.
+        }
     }
 
     func draw(in mtkView: MTKView, frame: SLArchiveRenderFrame) {
@@ -567,13 +832,7 @@ private final class SLArchiveCoreDrawer {
         guard ctx.isAvailable,
               let device = ctx.device,
               let queue = ctx.commandQueue,
-              let backdropPipe = ctx.backdropPipeline,
-              let copyPipe = ctx.copyPipeline,
-              let blurPipe = ctx.blurPipeline,
-              let pagePipe = ctx.pagePipeline,
-              let glassPipe = ctx.glassPipeline,
-              let labelPipe = ctx.labelPipeline,
-              let presentPipe = ctx.presentPipeline,
+              let pipes = ctx.acquirePipelines(),
               let frontVerts = ctx.frontMeshVerts,
               let frontIdx = ctx.frontMeshIndices,
               let pageVerts = ctx.pageMeshVerts,
@@ -581,6 +840,13 @@ private final class SLArchiveCoreDrawer {
               let fallbackTex = ctx.fallback1x1Texture else {
             return
         }
+        let backdropPipe = pipes.backdropPipeline
+        let copyPipe = pipes.copyPipeline
+        let blurPipe = pipes.blurPipeline
+        let pagePipe = pipes.pagePipeline
+        let glassPipe = pipes.glassPipeline
+        let labelPipe = pipes.labelPipeline
+        let presentPipe = pipes.presentPipeline
 
         let drawableW = Int(mtkView.drawableSize.width)
         let drawableH = Int(mtkView.drawableSize.height)
@@ -1145,13 +1411,12 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: MTKView, coordinator: Coordinator) {
         uiView.delegate = nil
-        coordinator.drawer.releaseResources()
     }
 
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var parent: SLArchiveMetalStageView
-        fileprivate let drawer = SLArchiveCoreDrawer()
+        fileprivate let drawer = SLArchiveCoreDrawer(poolRole: .stage)
         weak var panRecognizer: SLHorizontalAxisPanGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
         var hasDrawn = false
@@ -1297,13 +1562,13 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: MTKView, coordinator: Coordinator) {
         uiView.delegate = nil
-        coordinator.drawer.releaseResources()
+        coordinator.drawer.releaseMorphOnlyIfNeeded()
     }
 
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate {
         var parent: SLArchiveMorphMetalView
-        fileprivate let drawer = SLArchiveCoreDrawer()
+        fileprivate let drawer = SLArchiveCoreDrawer(poolRole: .morph)
         var lastKey: String = ""
 
         init(parent: SLArchiveMorphMetalView) {
@@ -1334,7 +1599,7 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
                 morph: parent.morphState,
                 morphButtonTitle: parent.buttonTitle,
                 morphButtonIcon: parent.buttonIcon,
-                useAtomicTransaction: parent.isFirstHandoffFrame || parent.morphState.progress < 0.18,
+                useAtomicTransaction: parent.isFirstHandoffFrame,
                 onFramePresented: parent.isFirstHandoffFrame ? parent.onPresented : nil
             )
             drawer.draw(in: view, frame: frame)
@@ -1396,6 +1661,8 @@ struct SLPocketRenderCardInput: Equatable {
 }
 
 struct SLPocketRenderFrame: Equatable {
+    let subjectID: Int
+    let appearance: SLPocketAppearance
     let canvasSizePt: CGSize
     let pocketWidthPt: CGFloat
     let pocketBottomCenterPt: CGPoint
@@ -1404,6 +1671,37 @@ struct SLPocketRenderFrame: Equatable {
     let fanProgress: CGFloat
     let scale: CGFloat
     let lowPower: Bool
+
+    @MainActor
+    static func makeCollapsedHallFrame(
+        group: SLNotePocketGroup,
+        slotWidth: CGFloat,
+        displayScale: CGFloat,
+        lowPower: Bool
+    ) -> SLPocketRenderFrame {
+        let scale = min(1.0, slotWidth / SLNotePocketGeometry.referenceCanvasWidth)
+        let bleedX = SLNotePocketGeometry.horizontalBleedAt276 * scale
+        let renderW = slotWidth + 2.0 * bleedX
+        let pocketW = SLNotePocketGeometry.referencePocketWidth * scale
+        let collapsedH = SLNotePocketGeometry.referenceCollapsedHeight * scale
+        let bottomPad: CGFloat = 10.0 * scale
+        let pocketBottomCenter = CGPoint(x: renderW * 0.5, y: collapsedH - bottomPad)
+        let tempController = SLNotePocketController()
+        tempController.syncArticles(group.previewArticles, reduceMotion: true)
+        let cards = tempController.buildRenderCards(articles: group.previewArticles, pocketWidthPt: pocketW)
+        return SLPocketRenderFrame(
+            subjectID: group.subjectID,
+            appearance: .archiveHall,
+            canvasSizePt: CGSize(width: renderW, height: collapsedH),
+            pocketWidthPt: pocketW,
+            pocketBottomCenterPt: pocketBottomCenter,
+            tone: group.tone,
+            cards: cards,
+            fanProgress: 0.0,
+            scale: displayScale,
+            lowPower: lowPower
+        )
+    }
 }
 
 @MainActor
@@ -1459,17 +1757,24 @@ private final class SLPocketWorkingTextures {
     }
 }
 
+private struct SLPocketCoverBakeSpec: Hashable, Sendable {
+    let key: String
+    let articleID: Int
+    let subjectID: Int
+    let title: String
+    let indexBadge: String
+    let widthPt: CGFloat
+    let heightPt: CGFloat
+    let scale: CGFloat
+}
+
 /// Caches real note cover `MTLTexture`s per `(articleID, subjectID, title, size, scale)` so dragging/fanning updates matrices only.
 @MainActor
 final class SLPocketCoverTextureCache {
     static let shared = SLPocketCoverTextureCache()
     private var textures: [String: MTLTexture] = [:]
 
-    func texture(
-        device: MTLDevice,
-        card: SLPocketRenderCardInput,
-        scale: CGFloat
-    ) -> MTLTexture? {
+    fileprivate static func makeKey(card: SLPocketRenderCardInput, scale: CGFloat) -> String {
         let diagTag: String = {
             guard let pair = card.diagnosticSplitColors else { return "art" }
             var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
@@ -1478,7 +1783,70 @@ final class SLPocketCoverTextureCache {
             pair.1.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
             return String(format: "diag:%.2f,%.2f,%.2f|%.2f,%.2f,%.2f", r1, g1, b1, r2, g2, b2)
         }()
-        let key = "\(card.articleID)|\(card.subjectID)|\(card.title.hashValue)|\(card.indexBadge)|\(Int(card.widthPt))x\(Int(card.heightPt))@\(Int(scale))|\(diagTag)"
+        return "\(card.articleID)|\(card.subjectID)|\(card.title.hashValue)|\(card.indexBadge)|\(Int(card.widthPt.rounded()))x\(Int(card.heightPt.rounded()))@\(Int(scale.rounded()))|\(diagTag)"
+    }
+
+    func ensureCoversBakedAsync(device: MTLDevice, cards: [SLPocketRenderCardInput], scale: CGFloat) async {
+        let safeScale = max(1.0, scale)
+        var missing: [SLPocketCoverBakeSpec] = []
+        for card in cards where card.diagnosticSplitColors == nil {
+            let key = Self.makeKey(card: card, scale: safeScale)
+            if textures[key] == nil && !missing.contains(where: { $0.key == key }) {
+                missing.append(
+                    SLPocketCoverBakeSpec(
+                        key: key,
+                        articleID: card.articleID,
+                        subjectID: card.subjectID,
+                        title: card.title,
+                        indexBadge: card.indexBadge,
+                        widthPt: max(60, card.widthPt),
+                        heightPt: max(48, card.heightPt),
+                        scale: safeScale
+                    )
+                )
+            }
+        }
+        guard !missing.isEmpty else { return }
+
+        let specsToBake = missing
+        let devBox = SLMetalSendableBox(value: device)
+        let batch = await withCheckedContinuation { (cont: CheckedContinuation<SLMetalSendableBox<[(String, MTLTexture)]>, Never>) in
+            SLMetalTextureBaker.queue.async {
+                var produced: [(String, MTLTexture)] = []
+                produced.reserveCapacity(specsToBake.count)
+                for spec in specsToBake {
+                    let img = SLNoteCoverRenderer.renderUIImage(
+                        articleID: spec.articleID,
+                        subjectID: spec.subjectID,
+                        title: spec.title,
+                        indexBadge: spec.indexBadge,
+                        sizePt: CGSize(width: spec.widthPt, height: spec.heightPt),
+                        scale: spec.scale,
+                        diagnosticSplitColors: nil
+                    )
+                    if let tex = SLMetalTextureBaker.uploadImageToTexture(img, device: devBox.value) {
+                        produced.append((spec.key, tex))
+                    }
+                }
+                cont.resume(returning: SLMetalSendableBox(value: produced))
+            }
+        }
+
+        if textures.count + batch.value.count > 96 {
+            textures.removeAll(keepingCapacity: true)
+        }
+        for (k, tex) in batch.value {
+            textures[k] = tex
+        }
+    }
+
+    func texture(
+        device: MTLDevice,
+        card: SLPocketRenderCardInput,
+        scale: CGFloat
+    ) -> MTLTexture? {
+        let safeScale = max(1.0, scale)
+        let key = Self.makeKey(card: card, scale: safeScale)
         if let existing = textures[key] {
             return existing
         }
@@ -1488,11 +1856,11 @@ final class SLPocketCoverTextureCache {
             title: card.title,
             indexBadge: card.indexBadge,
             sizePt: CGSize(width: max(60, card.widthPt), height: max(48, card.heightPt)),
-            scale: scale,
+            scale: safeScale,
             diagnosticSplitColors: card.diagnosticSplitColors
         )
-        guard let tex = Self.uploadBGRAImage(uiImage, device: device) else { return nil }
-        if textures.count > 48 {
+        guard let tex = SLMetalTextureBaker.uploadImageToTexture(uiImage, device: device) else { return nil }
+        if textures.count > 96 {
             textures.removeAll(keepingCapacity: true)
         }
         textures[key] = tex
@@ -1502,59 +1870,34 @@ final class SLPocketCoverTextureCache {
     func clear() {
         textures.removeAll()
     }
-
-    private static func uploadBGRAImage(_ image: UIImage, device: MTLDevice) -> MTLTexture? {
-        guard let cgImage = image.cgImage else { return nil }
-        let width = max(1, cgImage.width)
-        let height = max(1, cgImage.height)
-        let bytesPerRow = width * 4
-        var raw = Data(count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        let ok: Bool = raw.withUnsafeMutableBytes { ptr in
-            guard let base = ptr.baseAddress,
-                  let ctx = CGContext(
-                    data: base,
-                    width: width,
-                    height: height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: bytesPerRow,
-                    space: colorSpace,
-                    bitmapInfo: bitmapInfo
-                  ) else {
-                return false
-            }
-            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard ok else { return nil }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: width, height: height, mipmapped: false)
-        desc.usage = [.shaderRead]
-        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        raw.withUnsafeBytes { ptr in
-            if let base = ptr.baseAddress {
-                tex.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
-            }
-        }
-        return tex
-    }
 }
 
 @MainActor
 private final class SLPocketCoreDrawer {
-    private let working = SLPocketWorkingTextures()
+    private let usesSharedLivePool: Bool
+    private let dedicatedWorking = SLPocketWorkingTextures()
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
 
+    init(usesSharedLivePool: Bool) {
+        self.usesSharedLivePool = usesSharedLivePool
+    }
+
+    private var working: SLPocketWorkingTextures {
+        usesSharedLivePool ? SLArchiveMetalContext.shared.pocketLiveWorkingPool : dedicatedWorking
+    }
+
     func releaseResources() {
-        working.release()
+        if !usesSharedLivePool {
+            dedicatedWorking.release()
+        }
     }
 
     func draw(in mtkView: MTKView, frame: SLPocketRenderFrame) {
         let ctx = SLArchiveMetalContext.shared
         guard ctx.isPocketAvailable,
               let device = ctx.device,
-              let queue = ctx.commandQueue else {
+              let queue = ctx.commandQueue,
+              let pipes = ctx.acquirePipelines() else {
             return
         }
         let drawableW = Int(mtkView.drawableSize.width)
@@ -1572,17 +1915,18 @@ private final class SLPocketCoreDrawer {
         let sem = inFlightSemaphore
         commandBuffer.addCompletedHandler { _ in sem.signal() }
 
-        encodePocketPasses(commandBuffer: commandBuffer, device: device, outputTexture: drawable.texture, frame: frame)
+        encodePocketPasses(commandBuffer: commandBuffer, device: device, pipes: pipes, outputTexture: drawable.texture, frame: frame)
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
 
-    /// Renders a single offscreen static frame for collapsed pockets so multiple collapsed pockets hold zero live `MTKView`s (Spec 7.1 & 8.2).
-    func renderStaticSnapshot(frame: SLPocketRenderFrame) -> UIImage? {
+    /// Non-blocking asynchronous GPU offscreen render for collapsed pockets: zero `waitUntilCompleted()` on `@MainActor`.
+    func renderStaticSnapshotAsync(frame: SLPocketRenderFrame) async -> UIImage? {
         let ctx = SLArchiveMetalContext.shared
         guard ctx.isPocketAvailable,
               let device = ctx.device,
-              let queue = ctx.commandQueue else {
+              let queue = ctx.commandQueue,
+              let pipes = ctx.acquirePipelines() else {
             return nil
         }
         let scale = max(1.0, frame.scale)
@@ -1597,10 +1941,30 @@ private final class SLPocketCoreDrawer {
               let cmd = queue.makeCommandBuffer() else {
             return nil
         }
-        encodePocketPasses(commandBuffer: cmd, device: device, outputTexture: outTex, frame: frame)
-        cmd.commit()
-        cmd.waitUntilCompleted()
 
+        encodePocketPasses(commandBuffer: cmd, device: device, pipes: pipes, outputTexture: outTex, frame: frame)
+        let texBox = SLMetalSendableBox(value: outTex)
+
+        let imageBox = await withCheckedContinuation { (cont: CheckedContinuation<SLMetalSendableBox<UIImage?>, Never>) in
+            cmd.addCompletedHandler { buffer in
+                guard buffer.status == .completed else {
+                    cont.resume(returning: SLMetalSendableBox(value: nil))
+                    return
+                }
+                let image = Self.extractUIImage(from: texBox.value, widthPx: wPx, heightPx: hPx, scale: scale)
+                cont.resume(returning: SLMetalSendableBox(value: image))
+            }
+            cmd.commit()
+        }
+        return imageBox.value
+    }
+
+    private nonisolated static func extractUIImage(
+        from outTex: MTLTexture,
+        widthPx wPx: Int,
+        heightPx hPx: Int,
+        scale: CGFloat
+    ) -> UIImage? {
         let bytesPerRow = wPx * 4
         var bytes = Data(count: bytesPerRow * hPx)
         bytes.withUnsafeMutableBytes { ptr in
@@ -1632,16 +1996,17 @@ private final class SLPocketCoreDrawer {
     private func encodePocketPasses(
         commandBuffer: MTLCommandBuffer,
         device: MTLDevice,
+        pipes: SLArchiveCompiledPipelines,
         outputTexture: MTLTexture,
         frame: SLPocketRenderFrame
     ) {
         let ctx = SLArchiveMetalContext.shared
-        guard let backPipe = ctx.pocketBackWallPipeline,
-              let cardPipe = ctx.pocketCardPipeline,
-              let copyPipe = ctx.copyPipeline,
-              let blurPipe = ctx.blurPipeline,
-              let compPipe = ctx.pocketCompositePipeline,
-              let pageVerts = ctx.pageMeshVerts,
+        let backPipe = pipes.pocketBackWallPipeline
+        let cardPipe = pipes.pocketCardPipeline
+        let copyPipe = pipes.copyPipeline
+        let blurPipe = pipes.blurPipeline
+        let compPipe = pipes.pocketCompositePipeline
+        guard let pageVerts = ctx.pageMeshVerts,
               let pageIdx = ctx.pageMeshIndices,
               let fallbackTex = ctx.fallback1x1Texture,
               let cardsFull = working.cardsFull,
@@ -1656,13 +2021,23 @@ private final class SLPocketCoreDrawer {
         let lipR = pocketW * SLNotePocketGeometry.lipCornerRatio
         let botR = pocketW * SLNotePocketGeometry.bottomCornerRatio
         let backExtra = pocketW * SLNotePocketGeometry.backWallExtraRatio
-        let bagLin = frame.tone.linearRGB
         let scale = max(1.0, frame.scale)
+
+        let bagLin: SIMD3<Float>
+        let styleFlag: Float
+        switch frame.appearance {
+        case .studioPaper:
+            bagLin = frame.tone.linearRGB
+            styleFlag = frame.tone.isDark ? 1.0 : 0.0
+        case .archiveHall:
+            bagLin = SLHallSmokedPocketPalette.linearRGB(forSubjectID: frame.subjectID)
+            styleFlag = 2.0
+        }
 
         var globalU = SLPocketGlobalUniformsGPU(
             canvasAndPocket: SIMD4<Float>(Float(frame.canvasSizePt.width), Float(frame.canvasSizePt.height), Float(pocketW), Float(wallH)),
             pocketOriginAndR: SIMD4<Float>(Float(frame.pocketBottomCenterPt.x), Float(frame.pocketBottomCenterPt.y), Float(lipR), Float(botR)),
-            bagColorAndFlags: SIMD4<Float>(bagLin.x, bagLin.y, bagLin.z, frame.tone.isDark ? 1.0 : 0.0),
+            bagColorAndFlags: SIMD4<Float>(bagLin.x, bagLin.y, bagLin.z, styleFlag),
             extraParams: SIMD4<Float>(Float(scale), Float(backExtra), Float(frame.cards.map(\.liftProgress).max() ?? 0), Float(frame.fanProgress))
         )
 
@@ -1790,28 +2165,133 @@ private final class SLPocketCoreDrawer {
     }
 }
 
-/// Shared static snapshot cache for collapsed note pockets so collapsed pockets keep zero live `MTKView`s.
+/// Shared non-blocking static snapshot cache for collapsed note pockets so collapsed pockets keep zero live `MTKView`s and zero `waitUntilCompleted()` stalls.
 @MainActor
 final class SLPocketStaticSnapshotCache {
     static let shared = SLPocketStaticSnapshotCache()
-    private let drawer = SLPocketCoreDrawer()
+    private let drawer = SLPocketCoreDrawer(usesSharedLivePool: false)
     private var cache: [String: UIImage] = [:]
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var isEncodingGPU = false
 
-    func snapshot(for frame: SLPocketRenderFrame, key: String) -> UIImage? {
-        if let cached = cache[key] {
-            return cached
+    static func makeCacheKey(for frame: SLPocketRenderFrame, isConcealed: Bool) -> String {
+        let concealTag = isConcealed ? "locked" : "open"
+        let orderedSig = frame.cards.map { "\($0.articleID):\($0.title.hashValue):\($0.indexBadge)" }.joined(separator: ",")
+        return "s\(frame.subjectID)|\(frame.appearance.rawValue)|\(frame.tone.rawValue)|\(concealTag)|\(orderedSig)|\(Int(frame.canvasSizePt.width.rounded()))x\(Int(frame.canvasSizePt.height.rounded()))@\(Int(frame.scale.rounded()))"
+    }
+
+    func cachedImage(forKey key: String) -> UIImage? {
+        cache[key]
+    }
+
+    func snapshotAsync(for frame: SLPocketRenderFrame, key: String) async -> UIImage? {
+        if let hit = cache[key] {
+            return hit
         }
-        guard let image = drawer.renderStaticSnapshot(frame: frame) else { return nil }
-        if cache.count > 16 {
-            cache.removeAll(keepingCapacity: true)
+        if let running = inFlight[key] {
+            return await running.value
         }
-        cache[key] = image
-        return image
+        let task = Task { @MainActor [weak self] () -> UIImage? in
+            guard let self else { return nil }
+            let ctx = SLArchiveMetalContext.shared
+            guard ctx.isPocketAvailable, let device = ctx.device else { return nil }
+
+            // 1. Bake all 5 procedural covers off the main thread first.
+            await SLPocketCoverTextureCache.shared.ensureCoversBakedAsync(
+                device: device,
+                cards: frame.cards,
+                scale: frame.scale
+            )
+            if let hit = self.cache[key] {
+                return hit
+            }
+
+            // 2. Serialize single offscreen pocket render per turn so working textures never collide or spike GPU.
+            while self.isEncodingGPU {
+                await Task.yield()
+            }
+            self.isEncodingGPU = true
+            let rendered = await self.drawer.renderStaticSnapshotAsync(frame: frame)
+            self.isEncodingGPU = false
+
+            if let rendered {
+                if self.cache.count > 28 {
+                    self.cache.removeAll(keepingCapacity: true)
+                }
+                self.cache[key] = rendered
+            }
+            return rendered
+        }
+        inFlight[key] = task
+        let result = await task.value
+        inFlight.removeValue(forKey: key)
+        return result
     }
 
     func clear() {
+        for (_, task) in inFlight {
+            task.cancel()
+        }
+        inFlight.removeAll()
         cache.removeAll()
         drawer.releaseResources()
+    }
+}
+
+/// Idle post-launch prewarmer: prepares PSOs, glyph atlas, stage render targets, 20 cover textures, and 4 collapsed hall pocket snapshots off the critical path.
+@MainActor
+final class SLStudyHallPrewarmer {
+    static let shared = SLStudyHallPrewarmer()
+    private var activeTask: Task<Void, Never>?
+
+    func scheduleIdlePrewarm(
+        snapshot: SLStudyHallSnapshot,
+        viewportSize: CGSize,
+        stageSize: CGSize,
+        focusedIndex: Int,
+        displayScale: CGFloat,
+        lowPower: Bool
+    ) {
+        activeTask?.cancel()
+        activeTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(110))
+            guard !Task.isCancelled else { return }
+
+            let ctx = SLArchiveMetalContext.shared
+            guard ctx.isAvailable, let device = ctx.device else { return }
+
+            // 1. Pre-bake shared archive print atlas & default focal label off-main-thread
+            await SLArchiveGlyphTextureCache.shared.prebakeAsync(
+                device: device,
+                items: snapshot.items,
+                focalIndex: focusedIndex,
+                scale: displayScale
+            )
+            guard !Task.isCancelled else { return }
+
+            // 2. Pre-allocate stage working textures so entering Hall skips 24MB first-frame allocation
+            let stageWpx = Int((max(240, stageSize.width) * max(1, displayScale)).rounded())
+            let stageHpx = Int((max(208, stageSize.height) * max(1, displayScale)).rounded())
+            _ = ctx.stageWorkingPool.ensureAllocated(device: device, widthPx: stageWpx, heightPx: stageHpx)
+
+            // 3. Pre-bake the 4 collapsed `.archiveHall` note pockets frame-sliced (0ms main-thread waits)
+            let galleryWidth = max(240.0, viewportSize.width - 24.0)
+            let slotWidth = snapshot.notePocketGroups.count == 1 ? min(357.0, galleryWidth) : (galleryWidth * 0.5)
+            for group in snapshot.notePocketGroups {
+                guard !Task.isCancelled else { return }
+                let frame = SLPocketRenderFrame.makeCollapsedHallFrame(
+                    group: group,
+                    slotWidth: slotWidth,
+                    displayScale: displayScale,
+                    lowPower: lowPower
+                )
+                let key = SLPocketStaticSnapshotCache.makeCacheKey(for: frame, isConcealed: false)
+                if SLPocketStaticSnapshotCache.shared.cachedImage(forKey: key) == nil {
+                    _ = await SLPocketStaticSnapshotCache.shared.snapshotAsync(for: frame, key: key)
+                    await Task.yield()
+                }
+            }
+        }
     }
 }
 
@@ -1907,7 +2387,7 @@ struct SLPocketMetalView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var parent: SLPocketMetalView
-        fileprivate let drawer = SLPocketCoreDrawer()
+        fileprivate let drawer = SLPocketCoreDrawer(usesSharedLivePool: true)
         weak var pullRecognizer: SLVerticalCardPullGestureRecognizer?
         weak var tapRecognizer: UITapGestureRecognizer?
         var activePullCardID: Int?

@@ -3,13 +3,17 @@ import SwiftUI
 struct Exams: View {
     @EnvironmentObject private var study: Learning
     @Environment(\.colorScheme) private var scheme
-    @State private var subject = 0
+    @State private var subject: Int
     @State private var limit = 5
     @State private var standard = false
     @State private var minutes = 20
     @State private var endEarly = false
     @State private var confirm = false
     @State private var presentReport = false
+
+    init(initialSubject: Int = 0) {
+        _subject = State(initialValue: (0...4).contains(initialSubject) ? initialSubject : 0)
+    }
 
     var body: some View {
         Group {
