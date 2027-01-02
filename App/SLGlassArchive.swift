@@ -19,7 +19,7 @@ struct SLNotePreviewRow: Identifiable, Equatable {
     let title: String
 }
 
-/// Per-subject live context projected from the active top glass module onto the 4 subject pockets below.
+/// The selected glass module determines the action for each subject pocket.
 struct SLSubjectModuleMetric: Equatable, Sendable {
     let subjectID: Int
     let subjectName: String
@@ -30,7 +30,7 @@ struct SLSubjectModuleMetric: Equatable, Sendable {
     let isBoundTarget: Bool
 }
 
-/// Zero-heap-allocation O(1) mutation fingerprint replacing full-string joining on every `SLStudyHall.body` pass.
+/// Track edits without rescanning the built-in study collections.
 struct SLStudyHallProgressStamp: Equatable {
     let subjectFilter: Int
     let dayStamp: Int
@@ -80,7 +80,7 @@ struct SLStudyHallProgressStamp: Equatable {
             nHash.combine(n.id)
             nHash.combine(n.subject_id)
             nHash.combine(n.title)
-            nHash.combine(n.raw_text_md.count)
+            nHash.combine(n.raw_text_md)
         }
         self.userNotesDigest = nHash.finalize()
 
@@ -172,7 +172,7 @@ struct SLGlassArchiveItem: Identifiable, Equatable {
     )
 }
 
-/// Read-only snapshot precomputed once on Hall appear, subject-filter switch, return from subpage, or data mutation.
+/// The hall and subject gallery share a snapshot until study progress or the day changes.
 /// Zero `Learning` array filtering or sorting runs during 120Hz archive scrolling.
 struct SLStudyHallSnapshot: Equatable {
     struct SubjectFilterOption: Identifiable, Equatable {
@@ -189,21 +189,6 @@ struct SLStudyHallSnapshot: Equatable {
         SubjectFilterOption(id: 3, title: "高数一"),
         SubjectFilterOption(id: 4, title: "信息"),
     ]
-
-    static let archiveRoutes: Set<String> = [
-        "/knowledge",
-        "/knowledge/map",
-        "/flashcards",
-        "/practice",
-        "/wrong-book",
-        "/mock-exam",
-        "/math",
-        "/it-lab",
-    ]
-
-    static func isArchiveRoute(_ route: String) -> Bool {
-        archiveRoutes.contains(route)
-    }
 
     static func shortSubjectName(for id: Int, fallback: String? = nil) -> String {
         switch id {
@@ -2139,9 +2124,8 @@ struct SLGlassArchiveView: View {
     let isRenderingActive: Bool
     let lowPower: Bool
     var zoomNamespace: Namespace.ID? = nil
-    var isScrollAtTop: Bool = true
     var onStageFrameChange: ((CGRect) -> Void)? = nil
-    let onOpenRoute: (String) -> Void
+    let onOpenItem: (SLGlassArchiveItem) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2178,14 +2162,6 @@ struct SLGlassArchiveView: View {
         VStack(spacing: placeLabelBelowStage ? 10 : 0) {
             GeometryReader { stageGeo in
                 let stageWidth = max(240.0, stageGeo.size.width)
-                let inspectFit = SLGlassArchiveProjection.inspectFit(
-                    focalIndex: committedItem.index,
-                    q: motionState.continuousQ,
-                    stageWidth: stageWidth,
-                    stageHeight: stageHeight,
-                    inspectProgress: motionState.inspectProgress,
-                    pageProgress: motionState.pageProgress
-                )
                 let floatingRect = SLGlassArchiveProjection.floatingLabelRect(
                     stageWidth: stageWidth,
                     stageHeight: stageHeight,
@@ -2232,7 +2208,14 @@ struct SLGlassArchiveView: View {
                         .allowsHitTesting(false)
                         .zIndex(20)
                     } else {
-                        // 1b. Safe SwiftUI fallback (Simulator without Metal or Reduce Transparency)
+                        let inspectFit = SLGlassArchiveProjection.inspectFit(
+                            focalIndex: committedItem.index,
+                            q: motionState.continuousQ,
+                            stageWidth: stageWidth,
+                            stageHeight: stageHeight,
+                            inspectProgress: motionState.inspectProgress,
+                            pageProgress: motionState.pageProgress
+                        )
                         darkOpticalFallbackBackdrop(stageWidth: stageWidth)
                             .allowsHitTesting(false)
 
@@ -2285,7 +2268,7 @@ struct SLGlassArchiveView: View {
                 .frame(width: stageWidth, height: stageHeight)
                 .clipped()
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
-                    guard isScrollAtTop, !rect.isEmpty else { return }
+                    guard isRenderingActive, !rect.isEmpty else { return }
                     let moved = abs(rect.minX - lastReportedGlobalRect.minX) > 0.5 ||
                         abs(rect.minY - lastReportedGlobalRect.minY) > 0.5 ||
                         abs(rect.width - lastReportedGlobalRect.width) > 0.5 ||
@@ -2368,6 +2351,7 @@ struct SLGlassArchiveView: View {
             }
         }
         .onDisappear {
+            focusController.onTriggerPendingInspect = nil
             focusController.pause()
         }
     }
@@ -2404,9 +2388,9 @@ struct SLGlassArchiveView: View {
                     .accessibilityAction {
                         handleSliceTap(item.index)
                     }
-                    .accessibilityAction(named: Text("直接进入")) {
+                    .accessibilityAction(named: Text("查看学科档案")) {
                         guard focusController.isSettled else { return }
-                        openModuleRoute(item.route)
+                        openModule(item)
                     }
             }
 
@@ -2496,9 +2480,9 @@ struct SLGlassArchiveView: View {
                 .accessibilityAction {
                     handleSliceTap(item.index)
                 }
-                .accessibilityAction(named: Text("直接进入")) {
+                .accessibilityAction(named: Text("查看学科档案")) {
                     guard focusController.isSettled else { return }
-                    openModuleRoute(item.route)
+                    openModule(item)
                 }
                 .rotation3DEffect(
                     .degrees(reduceMotion ? -34.0 : pose.yawDegrees),
@@ -2552,7 +2536,7 @@ struct SLGlassArchiveView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(item.ctaTitle)
+                .accessibilityLabel("查看\(item.title)学科档案")
                 .accessibilityIdentifier("archive-open")
                 .position(x: floatingRect.midX, y: floatingRect.midY)
             }
@@ -2640,10 +2624,10 @@ struct SLGlassArchiveView: View {
         guard focusController.isSettled else { return }
         let clamped = min(max(0, focusController.committedIndex), max(0, items.count - 1))
         guard items.indices.contains(clamped) else { return }
-        openModuleRoute(items[clamped].route)
+        openModule(items[clamped])
     }
 
-    private func openModuleRoute(_ route: String) {
+    private func openModule(_ item: SLGlassArchiveItem) {
         let impact = UIImpactFeedbackGenerator(style: .light)
         impact.impactOccurred()
         if isInspecting {
@@ -2654,7 +2638,7 @@ struct SLGlassArchiveView: View {
                 isInspecting = false
             }
         }
-        onOpenRoute(route)
+        onOpenItem(item)
     }
 
     private func handleStageTap(_ location: CGPoint, stageWidth: CGFloat, labelRect: CGRect) {
@@ -2678,7 +2662,7 @@ struct SLGlassArchiveView: View {
         guard items.indices.contains(targetIndex) else { return }
         if isInspecting {
             if targetIndex == focusController.committedIndex {
-                openModuleRoute(items[targetIndex].route)
+                openModule(items[targetIndex])
             } else {
                 exitInspectMode()
             }

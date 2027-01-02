@@ -319,312 +319,227 @@ extension Topic {
     }
 }
 
-private struct SLHallDeckTopGlow: View {
-    @ObservedObject var motion: SLArchiveMotionState
-    let itemCount: Int
-
-    var body: some View {
-        let lightX = min(0.92, max(0.08, CGFloat(motion.continuousQ + 0.5) / CGFloat(max(1, itemCount))))
-        let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
-        RadialGradient(
-            colors: [accent.opacity(0.14), accent.opacity(0.04), .clear],
-            center: UnitPoint(x: lightX, y: 0.0),
-            startRadius: 2,
-            endRadius: 190
-        )
-        .frame(height: 92)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(false)
-    }
-}
-
 struct SLHallPocketGallery: View {
     let snapshot: SLStudyHallSnapshot
     let focusedItem: SLGlassArchiveItem
-    let motion: SLArchiveMotionState
-    @Binding var subjectFilter: Int
-    let isActive: Bool
     let onOpenSubjectModule: (String, Int) -> Void
 
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var topics = false
+    @State private var subject = 0
+    @State private var kind = 0
     @State private var expanded: Int?
     @State private var selection: Int?
-    @State private var hasMountedShelf: Bool
 
-    init(
-        snapshot: SLStudyHallSnapshot,
-        focusedItem: SLGlassArchiveItem,
-        motion: SLArchiveMotionState,
-        subjectFilter: Binding<Int>,
-        isActive: Bool,
-        onOpenSubjectModule: @escaping (String, Int) -> Void
-    ) {
-        self.snapshot = snapshot
-        self.focusedItem = focusedItem
-        self.motion = motion
-        self._subjectFilter = subjectFilter
-        self.isActive = isActive
-        self.onOpenSubjectModule = onOpenSubjectModule
-        self._hasMountedShelf = State(initialValue: isActive)
+    private var topics: Bool { kind == 1 }
+    private var listRoute: String { topics ? "/knowledge/topics" : "/knowledge/notes" }
+    private var listTitle: String {
+        let scope = subject == 0 ? "全部学科" : SLStudyHallSnapshot.shortSubjectName(for: subject)
+        return scope + (topics ? "专题" : "笔记")
     }
-
-    private var moduleContextTag: String {
-        switch focusedItem.kind {
-        case .notes: return "笔记归档"
-        case .knowledgeMap: return "考点脉络"
-        case .flashcards: return "记忆排期"
-        case .practice: return "题库联动"
-        case .mistakes: return "错题追踪"
-        case .mockExam: return "500分联考"
-        case .mathLab: return "高数实验"
-        case .itLab: return "编码实验"
-        }
-    }
+    private var groups: [SLNotePocketGroup] { topics ? snapshot.topicPocketGroups : snapshot.notePocketGroups }
+    private var accent: Color { SLArchiveOpticalPalette.lightColor(.practice) }
 
     var body: some View {
-        let groups = topics ? snapshot.topicPocketGroups : snapshot.notePocketGroups
-        let metrics = snapshot.subjectMetricsByModule[focusedItem.kind] ?? [:]
-        let fixedSub = focusedItem.fixedSubjectID
-        let activeSub = fixedSub ?? (subjectFilter > 0 ? subjectFilter : nil)
-        let spotlightSub = expanded ?? activeSub
-        let emerald = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
-        let hairline = 1.0 / max(1.0, displayScale)
-
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                NavigationLink {
-                    Knowledge(initialTab: topics ? 1 : 0, initialSubject: subjectFilter, showsList: true)
-                        .navigationTitle("知识库")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar(.visible, for: .navigationBar)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("学科档案")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.95))
-                        Text(moduleContextTag)
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(emerald.opacity(0.94))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(emerald.opacity(0.13), in: Capsule())
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.62))
+        GeometryReader { geo in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 12) {
+                    galleryHeader
+                    subjectLens
+                    Spacer(minLength: 0)
+                    SLNotePocketShelfView(
+                        groups: groups,
+                        expandedSubjectID: $expanded,
+                        appearance: .archiveHall,
+                        moduleMetrics: snapshot.subjectMetricsByModule[focusedItem.kind] ?? [:],
+                        highlightedSubjectID: subject == 0 ? focusedItem.fixedSubjectID : subject,
+                        hasActiveSpotlightScope: subject > 0 || focusedItem.fixedSubjectID != nil
+                    ) { article in
+                        expanded = nil
+                        selection = article.id
                     }
-                    .frame(minHeight: 44)
+                    .id(kind)
+                    Spacer(minLength: 0)
                 }
-                .accessibilityLabel(topics ? "全部学科专题" : "全部学科笔记")
-                .accessibilityIdentifier("hall-knowledge-list")
-
-                Spacer(minLength: 4)
-
-                Picker("档案类别", selection: $topics) {
-                    Text("笔记").tag(false)
-                    Text("专题").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 124)
-                .accessibilityIdentifier("hall-pocket-kind")
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: geo.size.height)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .zIndex(3)
-
-            subjectModuleLinkageBar(
-                metrics: metrics,
-                spotlightSub: spotlightSub,
-                fixedSub: fixedSub,
-                emerald: emerald
-            )
-            .padding(.horizontal, 16)
-            .zIndex(2)
-
-            if isActive || hasMountedShelf {
-                SLNotePocketShelfView(
-                    groups: groups,
-                    expandedSubjectID: $expanded,
-                    appearance: .archiveHall,
-                    moduleMetrics: metrics,
-                    highlightedSubjectID: activeSub,
-                    hasActiveSpotlightScope: activeSub != nil
-                ) { article in
-                    expanded = nil
-                    selection = article.id
-                }
-                .id(topics)
-                .padding(.bottom, 8)
-            } else {
-                Color.clear
-                    .aspectRatio(SLNotePocketShelfView.aspect(for: max(1, groups.count)), contentMode: .fit)
-                    .padding(.bottom, 8)
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.white)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            moduleAction
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+        }
         .background {
-            let deckShape = RoundedRectangle(cornerRadius: 25, style: .continuous)
-            ZStack {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.104, green: 0.114, blue: 0.128),
-                        Color(red: 0.072, green: 0.078, blue: 0.090)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                SLHallDeckTopGlow(motion: motion, itemCount: snapshot.items.count)
-            }
-            .clipShape(deckShape)
-            deckShape.strokeBorder(
-                LinearGradient(
-                    stops: [
-                        .init(color: .white.opacity(0.20), location: 0.0),
-                        .init(color: emerald.opacity(0.18), location: 0.22),
-                        .init(color: .white.opacity(0.06), location: 0.65),
-                        .init(color: .white.opacity(0.04), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: max(0.75, hairline)
-            )
+            SLHallBackdrop()
+            RadialGradient(colors: [accent.opacity(0.11), .clear], center: .top, startRadius: 0, endRadius: 280)
         }
         .environment(\.colorScheme, .dark)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarBackground(SLArchiveOpticalPalette.voidTop, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hall-pocket-gallery")
-        .onChange(of: isActive) { _, active in
-            if active && !hasMountedShelf {
-                hasMountedShelf = true
-            }
+        .onChange(of: kind) { _, _ in expanded = nil }
+        .onChange(of: subject) { _, value in
+            if expanded != value { expanded = nil }
         }
-        .onChange(of: topics) { _, _ in
-            expanded = nil
-        }
-        .onChange(of: subjectFilter) { _, nextFilter in
-            if let exp = expanded, nextFilter > 0, exp != nextFilter {
-                expanded = nil
-            }
+        .onChange(of: expanded) { _, value in
+            if let value { subject = value }
         }
         .navigationDestination(item: $selection) { id in
-            let pool = topics ? snapshot.topicPocketGroups : snapshot.notePocketGroups
-            if let entry = pool.lazy.flatMap(\.previewArticles).first(where: { $0.id == id }) {
+            if let entry = groups.lazy.flatMap(\.previewArticles).first(where: { $0.id == id }) {
                 SLArticleReader(entry: entry, isTopic: topics)
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(.visible, for: .navigationBar)
             }
         }
+    }
+
+    private var galleryHeader: some View {
+        HStack(spacing: 8) {
+            Text(focusedItem.code)
+                .font(.subheadline.monospacedDigit().weight(.medium))
+                .foregroundStyle(accent)
+            Text(focusedItem.title)
+                .font(.title3.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .accessibilityIdentifier("hall-module-title")
+            Spacer(minLength: 0)
+            SLHallLens(titles: ["笔记", "专题"], selection: $kind)
+                .frame(width: 124)
+                .accessibilityIdentifier("hall-pocket-kind")
+            if focusedItem.kind != .notes {
+                Button { onOpenSubjectModule(listRoute, subject) } label: {
+                    Image(systemName: "list.bullet")
+                        .frame(width: 44, height: 44)
+                        .slGlass(in: Circle(), style: .clear, interactive: true)
+                }
+                .accessibilityLabel(listTitle)
+                .accessibilityIdentifier("hall-knowledge-list")
+            }
+        }
+        .padding(.horizontal, 4)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
     @ViewBuilder
-    private func subjectModuleLinkageBar(
-        metrics: [Int: SLSubjectModuleMetric],
-        spotlightSub: Int?,
-        fixedSub: Int?,
-        emerald: Color
-    ) -> some View {
-        if let sid = spotlightSub, let metric = metrics[sid] {
-            let subAccent = SLHallSmokedPocketPalette.accentColor(forSubjectID: sid)
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(subAccent)
-                    .frame(width: 6, height: 6)
-                Text("\(metric.subjectName) · \(metric.moduleBadge)")
-                    .font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-
-                Spacer(minLength: 4)
-
-                if subjectFilter > 0 && fixedSub == nil {
-                    Button {
-                        subjectFilter = 0
-                    } label: {
-                        Text("全部")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Color.white.opacity(0.76))
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(Color.white.opacity(0.08), in: Capsule())
-                            .frame(minHeight: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("恢复全部科目")
+    private var subjectLens: some View {
+        let options = SLStudyHallSnapshot.subjectFilterOptions
+        if dynamicTypeSize.isAccessibilitySize {
+            Menu {
+                Picker("学科", selection: $subject) {
+                    ForEach(options) { option in Text(option.title).tag(option.id) }
                 }
+            } label: {
+                Label(SLStudyHallSnapshot.shortSubjectName(for: subject), systemImage: "chevron.down")
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .slGlass(in: Capsule(), style: .clear)
+            }
+            .accessibilityIdentifier("hall-subject-filter")
+        } else {
+            SLHallLens(titles: options.map { $0.id == 0 ? "全部" : $0.title }, selection: $subject)
+                .padding(.horizontal, 4)
+                .accessibilityIdentifier("hall-subject-filter")
+        }
+    }
 
-                Button {
-                    onOpenSubjectModule(metric.targetRoute, sid)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(metric.quickActionTitle)
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.black.opacity(0.88))
-                    .padding(.horizontal, 11)
-                    .frame(height: 27)
-                    .background {
-                        Capsule()
-                            .fill(subAccent.gradient)
-                            .overlay { Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.6) }
-                    }
-                    .frame(minHeight: 36)
-                    .contentShape(Rectangle())
+    private var listCount: String {
+        if let group = groups.first(where: { $0.subjectID == subject }) { return group.countLabel }
+        return topics ? "\(snapshot.nodeCount) 个专题" : "\(snapshot.noteCount) 篇笔记"
+    }
+
+    private var moduleAction: some View {
+        let scope = subject == 0 ? focusedItem.fixedSubjectID ?? 0 : subject
+        let metric = snapshot.subjectMetric(for: focusedItem.kind, subjectID: scope)
+        let target = metric?.targetRoute ?? focusedItem.route
+        let opensList = target == "/knowledge"
+        let title = opensList ? "查看\(listTitle)" : (metric?.quickActionTitle ?? focusedItem.ctaTitle)
+        let summary = opensList ? listCount : (metric?.moduleBadge ?? focusedItem.metricSummary)
+        return Button {
+            onOpenSubjectModule(opensList ? listRoute : target, scope)
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline)
+                    Text(summary)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(SLHallSmokedPocketPalette.secondaryInk)
+                        .lineLimit(2)
                 }
-                .accessibilityIdentifier("hall-subject-module-open")
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.right")
+                    .font(.headline)
+                    .foregroundStyle(accent)
+                    .frame(width: 40, height: 40)
+                    .background(accent.opacity(0.12), in: Circle())
+                    .overlay { Circle().strokeBorder(accent.opacity(0.4), lineWidth: 0.7) }
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 2)
-            .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.05))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(subAccent.opacity(0.28), lineWidth: 0.65)
-                    }
-            }
-        } else if !dynamicTypeSize.isAccessibilitySize {
-            HStack(spacing: 6) {
-                ForEach([1, 2, 3, 4], id: \.self) { sid in
-                    if let metric = metrics[sid] {
-                        let subAccent = SLHallSmokedPocketPalette.accentColor(forSubjectID: sid)
-                        Button {
-                            onOpenSubjectModule(metric.targetRoute, sid)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(subAccent)
-                                    .frame(width: 5, height: 5)
-                                Text(metric.quickActionTitle)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Color.white.opacity(0.88))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.72)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 28)
-                            .background {
+            .padding(.leading, 20)
+            .padding(.trailing, 10)
+            .padding(.vertical, 10)
+            .frame(minHeight: 62)
+            .background(.white.opacity(0.06), in: Capsule())
+            .slGlass(in: Capsule(), style: .clear, interactive: true)
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(summary)
+        .accessibilityIdentifier("hall-subject-module-open")
+    }
+}
+
+private struct SLHallLens: View {
+    let titles: [String]
+    @Binding var selection: Int
+    @Namespace private var lens
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let accent = SLArchiveOpticalPalette.lightColor(.practice)
+        HStack(spacing: 0) {
+            ForEach(titles.indices, id: \.self) { index in
+                let selected = selection == index
+                Button { selection = index } label: {
+                    Text(titles[index])
+                        .font(.subheadline.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Color.white : SLHallSmokedPocketPalette.secondaryInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background {
+                            if selected {
                                 Capsule()
-                                    .fill(Color.white.opacity(metric.isAlerted ? 0.09 : 0.05))
+                                    .fill(LinearGradient(colors: [.white.opacity(0.23), accent.opacity(0.10),
+                                                                  accent.opacity(0.24)],
+                                                         startPoint: .topLeading, endPoint: .bottomTrailing))
                                     .overlay {
                                         Capsule().strokeBorder(
-                                            metric.isAlerted ? subAccent.opacity(0.42) : Color.white.opacity(0.10),
-                                            lineWidth: 0.6
+                                            LinearGradient(colors: [.white.opacity(0.75), accent.opacity(0.24), accent],
+                                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                                            lineWidth: 0.85
                                         )
                                     }
+                                    .shadow(color: accent.opacity(0.18), radius: 6, y: 2)
+                                    .padding(.vertical, 3)
+                                    .matchedGeometryEffect(id: "selection", in: lens)
                             }
-                            .frame(minHeight: 36)
-                            .contentShape(Rectangle())
                         }
-                        .accessibilityIdentifier("hall-quick-subject-\(sid)")
-                    }
+                        .contentShape(Rectangle())
                 }
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .padding(.horizontal, 4)
+        .background(.white.opacity(0.055), in: Capsule())
+        .slGlass(in: Capsule(), style: .clear)
+        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12), value: selection)
+        .sensoryFeedback(.selection, trigger: selection)
+        .accessibilityElement(children: .contain)
     }
 }
 

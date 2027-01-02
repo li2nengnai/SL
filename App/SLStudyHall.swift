@@ -1,9 +1,20 @@
 import SwiftUI
 
-enum SLStudyHallHostMode: Equatable {
-    case standalone
-    case transient
-    case permanent(mainActionRoute: String?)
+/// One data pass for the launch, the eight modules and their four subject shelves.
+@MainActor
+final class SLStudyHallCache {
+    private var stamp: SLStudyHallProgressStamp?
+    private(set) var current: SLStudyHallSnapshot?
+
+    func snapshot(from study: Learning) -> SLStudyHallSnapshot {
+        let day = Int(Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate)
+        let next = SLStudyHallProgressStamp(from: study, subjectFilter: 0, dayStamp: day)
+        if let current, stamp == next { return current }
+        let snapshot = SLStudyHallSnapshot.capture(from: study)
+        current = snapshot
+        stamp = next
+        return snapshot
+    }
 }
 
 struct SLStudyHall: View {
@@ -25,369 +36,155 @@ struct SLStudyHall: View {
         RouteEntry(route: "/index", name: "全部工具索引", icon: "list.bullet.rectangle"),
     ]
 
-    let onNavigate: (String) -> Void
-    var onNavigateSubjectModule: ((String, Int) -> Void)? = nil
-    var prewarmedSnapshot: SLStudyHallSnapshot? = nil
-    var externalFocusedIndex: Binding<Int>? = nil
-    var externalSubjectFilter: Binding<Int>? = nil
-    var externalIsInspecting: Binding<Bool>? = nil
-    var hostMode: SLStudyHallHostMode = .standalone
-    var scrollLocked: Bool = false
-    var scrollToTopTrigger: Int = 0
-    var isRenderingActive: Bool = true
-    var morphOverlayMode: Bool = false
-    var morphDetailOpacity: Double = 1.0
-    var morphDetailOffsetY: CGFloat = 0.0
-    var onStageFrameChange: ((CGRect) -> Void)? = nil
-    var zoomNamespace: Namespace.ID? = nil
+    static let subjectsRoute = "/subjects"
 
-    @EnvironmentObject private var study: Learning
-    @Environment(\.colorScheme) private var scheme
+    let snapshot: SLStudyHallSnapshot
+    @Binding var focusedIndex: Int
+    let onNavigate: (String) -> Void
+    let zoomNamespace: Namespace.ID?
+    var backTitle = "空间"
+    var onBack: (() -> Void)?
+    var isRenderingActive = true
+    var morphOverlayMode = false
+    var morphTopBarOpacity = 1.0
+    var morphDetailOpacity = 1.0
+    var morphDetailOffsetY: CGFloat = 0
+    var onStageFrameChange: ((CGRect) -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-
-    @State private var localFocusedIndex: Int
-    @State private var localSubjectFilter: Int = 0
-    @State private var localIsInspecting: Bool = false
-    @StateObject private var focusController: SLArchiveFocusController
-    @State private var cachedSnapshot: SLStudyHallSnapshot?
+    @State private var isInspecting = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-    @State private var activeDayStamp: TimeInterval = Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate
-    @State private var stageScrolledOffscreen = false
-    @State private var scrollAtTop = true
-    @State private var inspectScrollStartK: Double? = nil
+    @StateObject private var focusController = SLArchiveFocusController()
 
-    init(
-        onNavigate: @escaping (String) -> Void,
-        onNavigateSubjectModule: ((String, Int) -> Void)? = nil,
-        prewarmedSnapshot: SLStudyHallSnapshot? = nil,
-        externalFocusedIndex: Binding<Int>? = nil,
-        externalSubjectFilter: Binding<Int>? = nil,
-        externalIsInspecting: Binding<Bool>? = nil,
-        hostMode: SLStudyHallHostMode = .standalone,
-        scrollLocked: Bool = false,
-        scrollToTopTrigger: Int = 0,
-        isRenderingActive: Bool = true,
-        morphOverlayMode: Bool = false,
-        morphDetailOpacity: Double = 1.0,
-        morphDetailOffsetY: CGFloat = 0.0,
-        onStageFrameChange: ((CGRect) -> Void)? = nil,
-        zoomNamespace: Namespace.ID? = nil
-    ) {
-        self.onNavigate = onNavigate
-        self.onNavigateSubjectModule = onNavigateSubjectModule
-        self.prewarmedSnapshot = prewarmedSnapshot
-        self.externalFocusedIndex = externalFocusedIndex
-        self.externalSubjectFilter = externalSubjectFilter
-        self.externalIsInspecting = externalIsInspecting
-        self.hostMode = hostMode
-        self.scrollLocked = scrollLocked
-        self.scrollToTopTrigger = scrollToTopTrigger
-        self.isRenderingActive = isRenderingActive
-        self.morphOverlayMode = morphOverlayMode
-        self.morphDetailOpacity = morphDetailOpacity
-        self.morphDetailOffsetY = morphDetailOffsetY
-        self.onStageFrameChange = onStageFrameChange
-        self.zoomNamespace = zoomNamespace
-        let seedIndex = externalFocusedIndex?.wrappedValue ?? SLStudyHallSnapshot.defaultFocusIndex
-        _localFocusedIndex = State(initialValue: seedIndex)
-        _focusController = StateObject(wrappedValue: SLArchiveFocusController(initialIndex: seedIndex))
-        _cachedSnapshot = State(initialValue: prewarmedSnapshot)
-    }
-
-    private var focusedIndexBinding: Binding<Int> {
-        externalFocusedIndex ?? $localFocusedIndex
-    }
-
-    private var subjectFilterBinding: Binding<Int> {
-        externalSubjectFilter ?? $localSubjectFilter
-    }
-
-    private var isInspectingBinding: Binding<Bool> {
-        externalIsInspecting ?? $localIsInspecting
-    }
-
-    private var currentSubjectFilter: Int {
-        subjectFilterBinding.wrappedValue
-    }
-
-    private var isPermanentMode: Bool {
-        if case .permanent = hostMode { return true }
-        return false
-    }
-
-    /// Zero-string-allocation O(1) mutation stamp refreshing `cachedSnapshot` only when real study data or filter changes.
-    private var progressStamp: SLStudyHallProgressStamp {
-        SLStudyHallProgressStamp(from: study, subjectFilter: currentSubjectFilter, dayStamp: Int(activeDayStamp))
-    }
-
-    private var activeSnapshot: SLStudyHallSnapshot {
-        if let cachedSnapshot, cachedSnapshot.subjectFilter == currentSubjectFilter {
-            return cachedSnapshot
-        }
-        if let prewarmedSnapshot, prewarmedSnapshot.subjectFilter == currentSubjectFilter {
-            return prewarmedSnapshot
-        }
-        return SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
-    }
-
-    private func triggerSubjectModule(route: String, subjectID: Int) {
-        if let onNavigateSubjectModule {
-            onNavigateSubjectModule(route, subjectID)
-            return
-        }
-        if (1...4).contains(subjectID) {
-            switch route {
-            case "/practice":
-                if study.progress.subject != subjectID { study.progress.subject = subjectID }
-            case "/flashcards":
-                if study.progress.cardSubject != subjectID { study.progress.cardSubject = subjectID }
-            case "/knowledge", "/knowledge/map", "/wrong-book", "/mock-exam":
-                subjectFilterBinding.wrappedValue = subjectID
-            default:
-                break
-            }
-        }
-        onNavigate(route)
-    }
-
-    private func handleVerticalScrollOffset(_ offsetY: CGFloat, availableHeight: CGFloat, stageHeight: CGFloat) {
-        let offscreen = offsetY >= stageHeight
-        if offscreen != stageScrolledOffscreen {
-            stageScrolledOffscreen = offscreen
-        }
-        let atTop = abs(offsetY) < 1.5
-        if atTop != scrollAtTop {
-            scrollAtTop = atTop
-        }
-
-        // Spec 6.3: starting downward scroll while inspecting unwinds k continuously without truncating drag
-        if isInspectingBinding.wrappedValue {
-            if offsetY > 2.0 {
-                let kStart = inspectScrollStartK ?? max(0.01, focusController.motionState.inspectProgress)
-                if inspectScrollStartK == nil {
-                    inspectScrollStartK = kStart
-                }
-                let ratio = offsetY / max(1.0, availableHeight)
-                let unwind = Double(SLStudyLaunchGeometry.smoothstep(edge0: 0.0, edge1: 0.28, x: ratio))
-                let nextK = kStart * (1.0 - unwind)
-                focusController.setInteractiveInspectProgress(nextK)
-                if nextK <= 0.02 {
-                    inspectScrollStartK = nil
-                    isInspectingBinding.wrappedValue = false
-                }
-            } else if inspectScrollStartK != nil {
-                inspectScrollStartK = nil
-                focusController.setInspectTarget(true, reduceMotion: reduceMotion)
-            }
-        } else if inspectScrollStartK != nil {
-            inspectScrollStartK = nil
-        }
+    static func stageRect(in size: CGSize) -> CGRect {
+        let height = max(208, min(size.width * 0.91, size.height - 236))
+        let top = 56 + max(0, size.height - height - 228) * 0.42
+        return CGRect(x: 0, y: top, width: size.width, height: height)
     }
 
     var body: some View {
-        let snap = activeSnapshot
-        let clampedFocus = min(max(0, focusController.committedIndex), max(0, snap.items.count - 1))
-        let focusedItem = snap.items[clampedFocus]
-        let stageRenderEnabled = isRenderingActive && !stageScrolledOffscreen
+        VStack(spacing: 0) {
+            header
+                .frame(height: 56)
+                .opacity(morphTopBarOpacity)
 
-        GeometryReader { containerGeo in
-            let availableHeight = containerGeo.size.height
-            let headerHeight = max(48, availableHeight * 0.105)
-            let stageHeight = max(208, min(containerGeo.size.width * 0.91, availableHeight * 0.51))
-            let introHeight = headerHeight + stageHeight
-
-            ScrollViewReader { scrollProxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            hallHeader(snapshot: snap)
-                                .padding(.horizontal, 16)
-                                .id("hall-top-anchor")
-                            accessibilityEightModuleList(items: snap.items, focusedIndex: clampedFocus)
-                                .padding(.horizontal, 20)
-                                .padding(.bottom, 16)
-                            SLHallPocketGallery(
-                                snapshot: snap,
-                                focusedItem: focusedItem,
-                                motion: focusController.motionState,
-                                subjectFilter: subjectFilterBinding,
-                                isActive: isRenderingActive && !morphOverlayMode,
-                                onOpenSubjectModule: triggerSubjectModule
-                            )
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 24)
-                        } else {
-                            VStack(spacing: 0) {
-                                hallHeader(snapshot: snap)
-                                    .padding(.horizontal, 16)
-                                    .frame(height: headerHeight)
-                                    .opacity(morphDetailOpacity)
-                                    .disabled(morphOverlayMode)
-
-                                SLGlassArchiveView(
-                                    items: snap.items,
-                                    focusController: focusController,
-                                    motionState: focusController.motionState,
-                                    isInspecting: isInspectingBinding,
-                                    stageHeight: stageHeight,
-                                    isRenderingActive: stageRenderEnabled,
-                                    lowPower: lowPower,
-                                    zoomNamespace: zoomNamespace,
-                                    isScrollAtTop: scrollAtTop,
-                                    onStageFrameChange: onStageFrameChange,
-                                    onOpenRoute: onNavigate
-                                )
-                                .opacity(morphOverlayMode ? 0.0 : 1.0)
-                                .allowsHitTesting(!morphOverlayMode)
-                            }
-                            .id("hall-top-anchor")
-                            .onGeometryChange(for: CGFloat.self) { proxy in
-                                -proxy.frame(in: .named("sl-hall-scroll")).minY
-                            } action: { offset in
-                                handleVerticalScrollOffset(offset, availableHeight: availableHeight, stageHeight: introHeight)
-                            }
-
-                            VStack(spacing: 0) {
-                                SLArchiveRuler(
-                                    items: snap.items,
-                                    controller: focusController,
-                                    motion: focusController.motionState,
-                                    onSelect: selectModule,
-                                    onOpen: {
-                                        onNavigate(focusedItem.route)
-                                    }
-                                )
-
-                                SLHallOpticalSeamBridge(
-                                    motion: focusController.motionState,
-                                    itemCount: snap.items.count
-                                )
-
-                                SLHallPocketGallery(
-                                    snapshot: snap,
-                                    focusedItem: focusedItem,
-                                    motion: focusController.motionState,
-                                    subjectFilter: subjectFilterBinding,
-                                    isActive: isRenderingActive && !morphOverlayMode,
-                                    onOpenSubjectModule: triggerSubjectModule
-                                )
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 18)
-                            .opacity(morphDetailOpacity)
-                            .offset(y: morphDetailOffsetY)
-                            .allowsHitTesting(!morphOverlayMode && !isInspectingBinding.wrappedValue)
-                            .accessibilityHidden(morphOverlayMode || isInspectingBinding.wrappedValue)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if dynamicTypeSize.isAccessibilitySize {
+                ScrollView {
+                    accessibilityEightModuleList(items: snapshot.items, focusedIndex: focusedIndex)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
                 }
-                .coordinateSpace(name: "sl-hall-scroll")
-                .scrollDisabled(scrollLocked || morphOverlayMode)
-                .onChange(of: scrollToTopTrigger) { _, _ in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                        scrollProxy.scrollTo("hall-top-anchor", anchor: .top)
+                .opacity(morphDetailOpacity)
+            } else {
+                GeometryReader { geo in
+                    let size = CGSize(width: geo.size.width, height: geo.size.height + 56)
+                    let stage = Self.stageRect(in: size)
+                    if size.height < 460 || dynamicTypeSize >= .xxLarge {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            moduleStage(stage)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    } else {
+                        moduleStage(stage)
                     }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            if !morphOverlayMode {
-                LinearGradient(
-                    stops: [
-                        .init(color: SLArchiveOpticalPalette.voidTop, location: 0.0),
-                        .init(color: SLArchiveOpticalPalette.voidMid, location: 0.44),
-                        .init(color: Color(red: 16.0 / 255.0, green: 18.0 / 255.0, blue: 21.0 / 255.0), location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
-            }
+            if !morphOverlayMode { SLHallBackdrop() }
         }
         .environment(\.colorScheme, .dark)
+        .allowsHitTesting(!morphOverlayMode)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("study-hall")
+        .accessibilityAction(.escape) { goBack() }
         .onAppear {
-            activeDayStamp = Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate
-            if let cachedSnapshot, cachedSnapshot.subjectFilter == currentSubjectFilter {
-                // Keep warm snapshot without redundant 992-item scan
-            } else if let prewarmedSnapshot, prewarmedSnapshot.subjectFilter == currentSubjectFilter {
-                cachedSnapshot = prewarmedSnapshot
-            } else {
-                cachedSnapshot = SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
-            }
-            focusController.onCommitIndex = { committed in
-                if focusedIndexBinding.wrappedValue != committed {
-                    focusedIndexBinding.wrappedValue = committed
-                }
-            }
-            let target = focusedIndexBinding.wrappedValue
-            if target != focusController.targetIndex {
-                focusController.syncExternalIndex(target, reduceMotion: true)
-            }
+            let binding = $focusedIndex
+            focusController.onCommitIndex = { binding.wrappedValue = $0 }
+            focusController.syncExternalIndex(focusedIndex, reduceMotion: true)
         }
-        .onChange(of: focusedIndexBinding.wrappedValue) { _, externalTarget in
-            if externalTarget != focusController.targetIndex {
-                focusController.syncExternalIndex(externalTarget, reduceMotion: reduceMotion)
-            }
-        }
-        .onChange(of: progressStamp) { _, _ in
-            cachedSnapshot = SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                activeDayStamp = Calendar.current.startOfDay(for: .now).timeIntervalSinceReferenceDate
-                cachedSnapshot = SLStudyHallSnapshot.capture(from: study, subjectFilter: currentSubjectFilter)
-            }
+        .onChange(of: focusedIndex) { _, index in
+            focusController.syncExternalIndex(index, reduceMotion: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
     }
 
-    private func selectModule(_ nextIdx: Int) {
-        if isInspectingBinding.wrappedValue {
-            isInspectingBinding.wrappedValue = false
+    private func moduleStage(_ stage: CGRect) -> some View {
+        VStack(spacing: 0) {
+            SLGlassArchiveView(
+                items: snapshot.items,
+                focusController: focusController,
+                motionState: focusController.motionState,
+                isInspecting: $isInspecting,
+                stageHeight: stage.height,
+                isRenderingActive: isRenderingActive,
+                lowPower: lowPower,
+                zoomNamespace: zoomNamespace,
+                onStageFrameChange: onStageFrameChange,
+                onOpenItem: openSubjects
+            )
+            .opacity(morphOverlayMode ? 0 : 1)
+            .padding(.top, stage.minY - 56)
+
+            Spacer(minLength: 8)
+            SLArchiveRuler(
+                items: snapshot.items,
+                controller: focusController,
+                motion: focusController.motionState,
+                onSelect: { focusController.selectTarget($0, reduceMotion: reduceMotion) },
+                onOpen: { openSubjects(snapshot.items[focusController.committedIndex]) }
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+            .opacity(isInspecting ? 0.22 : morphDetailOpacity)
+            .offset(y: morphDetailOffsetY)
+            .allowsHitTesting(!isInspecting)
+            .accessibilityHidden(isInspecting)
         }
-        focusController.selectTarget(nextIdx, reduceMotion: reduceMotion)
     }
 
-    private func hallHeader(snapshot: SLStudyHallSnapshot) -> some View {
-        HStack(spacing: 6) {
-            if dynamicTypeSize.isAccessibilitySize {
-                SLArchiveSubjectMenu(subject: subjectFilterBinding)
-            } else {
-                HStack(spacing: 0) {
-                    ForEach(SLStudyHallSnapshot.subjectFilterOptions) { option in
-                        let active = currentSubjectFilter == option.id
-                        Button {
-                            subjectFilterBinding.wrappedValue = option.id
-                        } label: {
-                            Text(option.id == 0 ? "全部" : option.title)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                                .foregroundStyle(.white.opacity(active ? 1 : 0.54))
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .overlay(alignment: .bottom) {
-                                    if active {
-                                        Capsule().fill(.white.opacity(0.8)).frame(width: 12, height: 1)
-                                            .padding(.bottom, 5)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(option.title)
-                        .accessibilityAddTraits(active ? .isSelected : [])
-                    }
+    private func openSubjects(_ item: SLGlassArchiveItem) {
+        focusController.syncExternalIndex(item.index, reduceMotion: true)
+        focusedIndex = item.index
+        onNavigate(Self.subjectsRoute)
+    }
+
+    private func goBack() {
+        if isInspecting {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { isInspecting = false }
+        } else if let onBack {
+            onBack()
+        } else {
+            dismiss()
+        }
+    }
+
+    private var header: some View {
+        let back = isInspecting ? "模块" : backTitle
+        let accent = SLArchiveOpticalPalette.lightColor(.practice)
+        return HStack(spacing: 6) {
+            Button(action: goBack) {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                    Text(back).font(.subheadline.weight(.medium)).lineLimit(1)
                 }
-                .background { Capsule().fill(.white.opacity(0.04)).frame(height: 32) }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("hall-subject-filter")
+                .padding(.horizontal, 14)
+                .frame(minWidth: 44, maxWidth: 94, minHeight: 44)
+                .fixedSize(horizontal: true, vertical: false)
+                .background(.white.opacity(0.055), in: Capsule())
+                .slGlass(in: Capsule(), style: .clear, interactive: true)
             }
+            .accessibilityLabel("返回\(back)")
+            .accessibilityIdentifier("close-study")
+
+            Spacer(minLength: 0)
             if snapshot.hasUnfinishedExam {
                 Button { onNavigate("/mock-exam") } label: {
                     Image(systemName: "timer").frame(width: 44, height: 44)
@@ -395,30 +192,35 @@ struct SLStudyHall: View {
                 .accessibilityLabel("继续未交卷模考")
                 .accessibilityIdentifier("study-hall-resume")
             }
-            if isPermanentMode {
-                Menu {
-                    ForEach(Self.overflowRoutes) { entry in
-                        Button(entry.name, systemImage: entry.icon) { onNavigate(entry.route) }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            Menu {
+                ForEach(Self.overflowRoutes) { entry in
+                    Button(entry.name, systemImage: entry.icon) { onNavigate(entry.route) }
                 }
-                .accessibilityLabel("更多学习工具")
-                .accessibilityIdentifier("study-more")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 44, height: 44)
+                    .slGlass(in: Circle(), style: .clear, interactive: true)
             }
+            .accessibilityLabel("更多学习工具")
+            .accessibilityIdentifier("study-more")
         }
+        .overlay {
+            Text("学习模块").font(.subheadline.weight(.semibold)).tracking(1.5)
+                .foregroundStyle(SLHallSmokedPocketPalette.secondaryInk)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .padding(.horizontal, 16)
         .foregroundStyle(.white)
         .buttonStyle(.plain)
     }
-
 
     private func accessibilityEightModuleList(items: [SLGlassArchiveItem], focusedIndex: Int) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(items) { item in
                 let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
                 Button {
-                    focusController.selectTarget(item.index, reduceMotion: true)
-                    onNavigate(item.route)
+                    openSubjects(item)
                 } label: {
                     SLStudyCard(cornerRadius: 24, padding: 18) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -431,20 +233,20 @@ struct SLStudyHall: View {
                                 Spacer(minLength: 4)
                                 Text(item.heroNumber + (item.heroUnit.isEmpty ? "" : " \(item.heroUnit)"))
                                     .font(.subheadline.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                                    .foregroundStyle(SLStudyPalette.ink(for: .dark))
                             }
 
                             Text(item.title)
                                 .font(.headline.weight(.semibold))
-                                .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                                .foregroundStyle(SLStudyPalette.ink(for: .dark))
 
                             Text(item.metricSummary)
                                 .font(.subheadline)
-                                .foregroundStyle(SLStudyPalette.ink(for: scheme))
+                                .foregroundStyle(SLStudyPalette.ink(for: .dark))
 
                             Text(item.detailLine)
                                 .font(.footnote)
-                                .foregroundStyle(SLStudyPalette.secondaryInk(for: scheme))
+                                .foregroundStyle(SLStudyPalette.secondaryInk(for: .dark))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -460,25 +262,13 @@ struct SLStudyHall: View {
     }
 }
 
-private struct SLArchiveSubjectMenu: View {
-    @Binding var subject: Int
-
+struct SLHallBackdrop: View {
     var body: some View {
-        Menu {
-            Picker("学科筛选", selection: $subject) {
-                ForEach(SLStudyHallSnapshot.subjectFilterOptions) { option in
-                    Text(option.title).tag(option.id)
-                }
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(SLStudyHallSnapshot.shortSubjectName(for: subject))
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .font(.caption.weight(.medium))
-            .frame(minHeight: 44)
-        }
-        .accessibilityIdentifier("archive-detail-subject")
+        LinearGradient(
+            colors: [SLArchiveOpticalPalette.voidTop, SLArchiveOpticalPalette.voidMid, SLArchiveOpticalPalette.voidBottom],
+            startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea()
     }
 }
 
@@ -511,12 +301,17 @@ private struct SLArchiveRuler: View {
                             .minimumScaleFactor(0.8)
                     }
                     Spacer(minLength: 4)
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .frame(width: 30, height: 30)
-                        .background(.white.opacity(0.08), in: Circle())
-                        .overlay { Circle().strokeBorder(.white.opacity(0.13), lineWidth: 0.6) }
+                    HStack(spacing: 5) {
+                        Text("学科档案")
+                        Image(systemName: "chevron.forward")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .fixedSize()
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(accent.opacity(0.09), in: Capsule())
+                    .overlay { Capsule().strokeBorder(accent.opacity(0.3), lineWidth: 0.7) }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
@@ -524,7 +319,7 @@ private struct SLArchiveRuler: View {
             .offset(x: reduceMotion ? 0 : -CGFloat(drift) * 16)
             .opacity(reduceMotion ? 1 : 1 - min(1, abs(drift) * 1.6))
             .disabled(!controller.isSettled)
-            .accessibilityLabel(item.ctaTitle)
+            .accessibilityLabel("查看\(item.title)学科档案")
             .accessibilityIdentifier("archive-open-focused")
 
             HStack(spacing: 4) {
@@ -672,47 +467,5 @@ private struct SLArchiveRuler: View {
             @unknown default: break
             }
         }
-    }
-}
-
-/// Luminous optical bridge connecting `SLArchiveRuler`'s live tick beam directly into the top specular rim of `SLHallPocketGallery`.
-private struct SLHallOpticalSeamBridge: View {
-    @ObservedObject var motion: SLArchiveMotionState
-    let itemCount: Int
-
-    var body: some View {
-        let lightX = min(0.90, max(0.10, CGFloat(motion.continuousQ + 0.5) / CGFloat(max(1, itemCount))))
-        let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
-        GeometryReader { geo in
-            let w = max(1, geo.size.width)
-            let beamX = w * lightX
-            ZStack {
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [accent.opacity(0.24), accent.opacity(0.06), .clear],
-                            center: .center,
-                            startRadius: 1,
-                            endRadius: 68
-                        )
-                    )
-                    .frame(width: 136, height: 14)
-                    .position(x: beamX, y: 5)
-
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [accent.opacity(0.65), Color.white.opacity(0.32), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 1.5, height: 10)
-                    .position(x: beamX, y: 5)
-            }
-        }
-        .frame(height: 10)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

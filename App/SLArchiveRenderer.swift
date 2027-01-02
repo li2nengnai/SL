@@ -1,5 +1,6 @@
 import Metal
 import MetalKit
+import Observation
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -79,69 +80,15 @@ private final class SLArchivePipelineCompiler: @unchecked Sendable {
 
     let device: MTLDevice?
     let commandQueue: MTLCommandQueue?
-    private let library: MTLLibrary?
-
-    private let lock = NSLock()
-    private let group = DispatchGroup()
-    private var compileStarted = false
-    private var compiled: SLArchiveCompiledPipelines?
+    let compilation: Task<SLArchiveCompiledPipelines?, Never>
 
     private init() {
-        guard let dev = MTLCreateSystemDefaultDevice(),
-              let queue = dev.makeCommandQueue(),
-              let lib = dev.makeDefaultLibrary() else {
-            self.device = nil
-            self.commandQueue = nil
-            self.library = nil
-            return
+        let device = MTLCreateSystemDefaultDevice()
+        self.device = device
+        commandQueue = device?.makeCommandQueue()
+        compilation = Task.detached(priority: .userInitiated) {
+            Self.buildPipelines(device: device, library: device?.makeDefaultLibrary())
         }
-        self.device = dev
-        self.commandQueue = queue
-        self.library = lib
-    }
-
-    var hasHardwareSupport: Bool {
-        device != nil && commandQueue != nil && library != nil
-    }
-
-    func kickOffAsyncCompile() {
-        guard hasHardwareSupport else { return }
-        var shouldStart = false
-        lock.lock()
-        if !compileStarted {
-            compileStarted = true
-            shouldStart = true
-            group.enter()
-        }
-        lock.unlock()
-        guard shouldStart else { return }
-
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let built = Self.buildPipelines(device: self.device, library: self.library)
-            self.lock.lock()
-            self.compiled = built
-            self.lock.unlock()
-            self.group.leave()
-        }
-    }
-
-    func acquirePipelines() -> SLArchiveCompiledPipelines? {
-        guard hasHardwareSupport else { return nil }
-        lock.lock()
-        if let ready = compiled {
-            lock.unlock()
-            return ready
-        }
-        let started = compileStarted
-        lock.unlock()
-        if !started {
-            kickOffAsyncCompile()
-        }
-        group.wait()
-        lock.lock()
-        let result = compiled
-        lock.unlock()
-        return result
     }
 
     private static func buildPipelines(device: MTLDevice?, library: MTLLibrary?) -> SLArchiveCompiledPipelines? {
@@ -279,12 +226,13 @@ private enum SLMetalTextureBaker {
 }
 
 @MainActor
+@Observable
 final class SLArchiveMetalContext {
     static let shared = SLArchiveMetalContext()
 
     /// Safe to call from `SLApp.init()` before any SwiftUI view mounts; compiles all 10 PSOs on a background worker thread.
     nonisolated static func kickOffBackgroundCompile() {
-        SLArchivePipelineCompiler.shared.kickOffAsyncCompile()
+        _ = SLArchivePipelineCompiler.shared
     }
 
     let device: MTLDevice?
@@ -304,10 +252,11 @@ final class SLArchiveMetalContext {
     fileprivate let stageWorkingPool = SLArchiveWorkingTextures()
     fileprivate let morphWorkingPool = SLArchiveWorkingTextures()
     fileprivate let pocketLiveWorkingPool = SLPocketWorkingTextures()
-    private var memoryObserver: NSObjectProtocol? = nil
+    @ObservationIgnored private var memoryObserver: NSObjectProtocol?
+    fileprivate private(set) var pipelines: SLArchiveCompiledPipelines?
 
     var isAvailable: Bool {
-        SLArchivePipelineCompiler.shared.hasHardwareSupport &&
+        pipelines != nil &&
             frontMeshVerts != nil && frontMeshIndices != nil &&
             pageMeshVerts != nil && pageMeshIndices != nil &&
             fallback1x1Texture != nil
@@ -315,14 +264,6 @@ final class SLArchiveMetalContext {
 
     var isPocketAvailable: Bool {
         isAvailable
-    }
-
-    fileprivate func acquirePipelines() -> SLArchiveCompiledPipelines? {
-        SLArchivePipelineCompiler.shared.acquirePipelines()
-    }
-
-    func warmUpIfNeeded() {
-        SLArchivePipelineCompiler.shared.kickOffAsyncCompile()
     }
 
     /// Releases heavy `.rgba16Float` working render targets when app enters background while keeping compact baked glyph/snapshot caches.
@@ -352,10 +293,7 @@ final class SLArchiveMetalContext {
         assert(MemoryLayout<SLPocketCardUniformsGPU>.stride == 80)
 
         let compiler = SLArchivePipelineCompiler.shared
-        compiler.kickOffAsyncCompile()
-
-        guard compiler.hasHardwareSupport,
-              let dev = compiler.device,
+        guard let dev = compiler.device,
               let queue = compiler.commandQueue else {
             self.device = nil
             self.commandQueue = nil
@@ -389,6 +327,9 @@ final class SLArchiveMetalContext {
         var zeroPixel: UInt32 = 0
         emptyTex?.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zeroPixel, bytesPerRow: 4)
         self.fallback1x1Texture = emptyTex
+
+        // SwiftUI draws the native fallback until the pipelines are ready, even on a cold launch.
+        Task { self.pipelines = await compiler.compilation.value }
 
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -473,13 +414,12 @@ private struct SLArchiveAtlasRowSpec: Equatable, Sendable {
 final class SLArchiveGlyphTextureCache {
     static let shared = SLArchiveGlyphTextureCache()
 
-    private var lastLabelKey: String = ""
-    private var cachedLabelTexture: MTLTexture?
+    private var labels: [Int: (key: String, texture: MTLTexture)] = [:]
 
     private var lastButtonKey: String = ""
     private var cachedButtonTexture: MTLTexture?
     private var archivePrint: MTLTexture?
-    private var printedRowSpecs: [SLArchiveAtlasRowSpec] = []
+    private var printedItems: [SLGlassArchiveItem] = []
     private var atlasPrebakeInFlight = false
 
     fileprivate static func makeLabelKey(row: SLArchiveAtlasRowSpec, widthPt: CGFloat, scale: CGFloat) -> String {
@@ -494,8 +434,8 @@ final class SLArchiveGlyphTextureCache {
         let labelSize = CGSize(width: 256, height: 256 * SLGlassArchiveProjection.labelHeightRatio)
         let labelKey = Self.makeLabelKey(row: focalRow, widthPt: labelSize.width, scale: scale)
 
-        let needAtlas = (archivePrint == nil || printedRowSpecs != rows) && !atlasPrebakeInFlight
-        let needLabel = (cachedLabelTexture == nil || lastLabelKey != labelKey)
+        let needAtlas = (archivePrint == nil || printedItems != items) && !atlasPrebakeInFlight
+        let needLabel = labels[focalRow.index]?.key != labelKey
         guard needAtlas || needLabel else { return }
 
         if needAtlas { atlasPrebakeInFlight = true }
@@ -520,21 +460,19 @@ final class SLArchiveGlyphTextureCache {
         if needAtlas { atlasPrebakeInFlight = false }
         if let atlasTex = baked.value.0 {
             archivePrint = atlasTex
-            printedRowSpecs = rows
+            printedItems = items
         }
         if let labelTex = baked.value.1 {
-            cachedLabelTexture = labelTex
-            lastLabelKey = labelKey
+            labels[focalRow.index] = (labelKey, labelTex)
         }
     }
 
     // Each row holds a spine on the left and three 56 pt page headers on the right.
     func printAtlas(device: MTLDevice, items: [SLGlassArchiveItem]) -> MTLTexture? {
-        let rows = items.map(SLArchiveAtlasRowSpec.init)
-        if let archivePrint, printedRowSpecs == rows { return archivePrint }
-        let image = Self.renderAtlasUIImage(rows: rows)
+        if let archivePrint, printedItems == items { return archivePrint }
+        let image = Self.renderAtlasUIImage(rows: items.map(SLArchiveAtlasRowSpec.init))
         archivePrint = SLMetalTextureBaker.uploadImageToTexture(image, device: device)
-        printedRowSpecs = rows
+        printedItems = items
         return archivePrint
     }
 
@@ -546,13 +484,10 @@ final class SLArchiveGlyphTextureCache {
     ) -> MTLTexture? {
         let row = SLArchiveAtlasRowSpec(item: item)
         let key = Self.makeLabelKey(row: row, widthPt: sizePt.width, scale: scale)
-        if key == lastLabelKey, let cachedLabelTexture {
-            return cachedLabelTexture
-        }
+        if let label = labels[row.index], label.key == key { return label.texture }
         let uiImage = Self.renderLabelUIImage(row: row, sizePt: sizePt, scale: scale)
         let texture = SLMetalTextureBaker.uploadImageToTexture(uiImage, device: device)
-        lastLabelKey = key
-        cachedLabelTexture = texture
+        if let texture { labels[row.index] = (key, texture) }
         return texture
     }
 
@@ -605,9 +540,8 @@ final class SLArchiveGlyphTextureCache {
 
     func clear() {
         archivePrint = nil
-        printedRowSpecs.removeAll()
-        lastLabelKey = ""
-        cachedLabelTexture = nil
+        printedItems.removeAll()
+        labels.removeAll()
         lastButtonKey = ""
         cachedButtonTexture = nil
     }
@@ -791,7 +725,6 @@ struct SLArchiveRenderFrame {
     let morph: SLStudyLaunchMorphState?
     let morphButtonTitle: String
     let morphButtonIcon: String
-    let useAtomicTransaction: Bool
     let onFramePresented: (@MainActor () -> Void)?
 }
 
@@ -832,7 +765,7 @@ private final class SLArchiveCoreDrawer {
         guard ctx.isAvailable,
               let device = ctx.device,
               let queue = ctx.commandQueue,
-              let pipes = ctx.acquirePipelines(),
+              let pipes = ctx.pipelines,
               let frontVerts = ctx.frontMeshVerts,
               let frontIdx = ctx.frontMeshIndices,
               let pageVerts = ctx.pageMeshVerts,
@@ -852,8 +785,7 @@ private final class SLArchiveCoreDrawer {
         let drawableH = Int(mtkView.drawableSize.height)
         guard drawableW >= 16, drawableH >= 16, !frame.items.isEmpty else { return }
 
-        let deadline: DispatchTime = frame.useAtomicTransaction ? .now() + .milliseconds(25) : .now()
-        guard inFlightSemaphore.wait(timeout: deadline) == .success else { return }
+        guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
 
         guard working.ensureAllocated(device: device, widthPx: drawableW, heightPx: drawableH),
               let colorA = working.colorA,
@@ -1090,21 +1022,15 @@ private final class SLArchiveCoreDrawer {
             enc.endEncoding()
         }
 
-        if frame.useAtomicTransaction, let metalLayer = mtkView.layer as? CAMetalLayer {
-            metalLayer.presentsWithTransaction = true
-            commandBuffer.commit()
-            commandBuffer.waitUntilScheduled()
-            drawable.present()
-            if let onPresented = frame.onFramePresented {
-                DispatchQueue.main.async { onPresented() }
+        if let onPresented = frame.onFramePresented {
+            commandBuffer.addCompletedHandler { buffer in
+                if buffer.status == .completed {
+                    DispatchQueue.main.async { onPresented() }
+                }
             }
-        } else {
-            if let metalLayer = mtkView.layer as? CAMetalLayer {
-                metalLayer.presentsWithTransaction = false
-            }
-            commandBuffer.present(drawable)
-            commandBuffer.commit()
         }
+        commandBuffer.present(drawable)
+        commandBuffer.commit()
     }
 
     private func makeSliceUniforms(
@@ -1449,7 +1375,6 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
                 morph: nil,
                 morphButtonTitle: "",
                 morphButtonIcon: "",
-                useAtomicTransaction: false,
                 onFramePresented: nil
             )
             drawer.draw(in: view, frame: frame)
@@ -1599,7 +1524,6 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
                 morph: parent.morphState,
                 morphButtonTitle: parent.buttonTitle,
                 morphButtonIcon: parent.buttonIcon,
-                useAtomicTransaction: parent.isFirstHandoffFrame,
                 onFramePresented: parent.isFirstHandoffFrame ? parent.onPresented : nil
             )
             drawer.draw(in: view, frame: frame)
@@ -1897,7 +1821,7 @@ private final class SLPocketCoreDrawer {
         guard ctx.isPocketAvailable,
               let device = ctx.device,
               let queue = ctx.commandQueue,
-              let pipes = ctx.acquirePipelines() else {
+              let pipes = ctx.pipelines else {
             return
         }
         let drawableW = Int(mtkView.drawableSize.width)
@@ -1920,13 +1844,13 @@ private final class SLPocketCoreDrawer {
         commandBuffer.commit()
     }
 
-    /// Non-blocking asynchronous GPU offscreen render for collapsed pockets: zero `waitUntilCompleted()` on `@MainActor`.
+    /// Non-blocking asynchronous GPU offscreen render for collapsed pockets: readback runs in the GPU completion handler.
     func renderStaticSnapshotAsync(frame: SLPocketRenderFrame) async -> UIImage? {
         let ctx = SLArchiveMetalContext.shared
         guard ctx.isPocketAvailable,
               let device = ctx.device,
               let queue = ctx.commandQueue,
-              let pipes = ctx.acquirePipelines() else {
+              let pipes = ctx.pipelines else {
             return nil
         }
         let scale = max(1.0, frame.scale)
@@ -2165,14 +2089,14 @@ private final class SLPocketCoreDrawer {
     }
 }
 
-/// Shared non-blocking static snapshot cache for collapsed note pockets so collapsed pockets keep zero live `MTKView`s and zero `waitUntilCompleted()` stalls.
+/// Shared non-blocking static snapshot cache for collapsed note pockets so collapsed pockets keep zero live `MTKView`s and never wait for the GPU.
 @MainActor
 final class SLPocketStaticSnapshotCache {
     static let shared = SLPocketStaticSnapshotCache()
     private let drawer = SLPocketCoreDrawer(usesSharedLivePool: false)
     private var cache: [String: UIImage] = [:]
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
-    private var isEncodingGPU = false
+    private var renderTail: Task<UIImage?, Never>?
 
     static func makeCacheKey(for frame: SLPocketRenderFrame, isConcealed: Bool) -> String {
         let concealTag = isConcealed ? "locked" : "open"
@@ -2206,13 +2130,14 @@ final class SLPocketStaticSnapshotCache {
                 return hit
             }
 
-            // 2. Serialize single offscreen pocket render per turn so working textures never collide or spike GPU.
-            while self.isEncodingGPU {
-                await Task.yield()
+            // The offscreen drawer owns one set of scratch textures. Suspend between jobs.
+            let previous = self.renderTail
+            let render = Task { @MainActor in
+                _ = await previous?.value
+                return await self.drawer.renderStaticSnapshotAsync(frame: frame)
             }
-            self.isEncodingGPU = true
-            let rendered = await self.drawer.renderStaticSnapshotAsync(frame: frame)
-            self.isEncodingGPU = false
+            self.renderTail = render
+            let rendered = await render.value
 
             if let rendered {
                 if self.cache.count > 28 {
@@ -2233,6 +2158,7 @@ final class SLPocketStaticSnapshotCache {
             task.cancel()
         }
         inFlight.removeAll()
+        renderTail = nil
         cache.removeAll()
         drawer.releaseResources()
     }
@@ -2258,16 +2184,22 @@ final class SLStudyHallPrewarmer {
             guard !Task.isCancelled else { return }
 
             let ctx = SLArchiveMetalContext.shared
-            guard ctx.isAvailable, let device = ctx.device else { return }
+            guard let device = ctx.device else { return }
 
-            // 1. Pre-bake shared archive print atlas & default focal label off-main-thread
+            // Prepare the focal label first so a swipe never evicts the entry label.
             await SLArchiveGlyphTextureCache.shared.prebakeAsync(
                 device: device,
                 items: snapshot.items,
                 focalIndex: focusedIndex,
                 scale: displayScale
             )
-            guard !Task.isCancelled else { return }
+            for index in snapshot.items.indices where index != focusedIndex {
+                guard !Task.isCancelled else { return }
+                await SLArchiveGlyphTextureCache.shared.prebakeAsync(
+                    device: device, items: snapshot.items, focalIndex: index, scale: displayScale
+                )
+            }
+            guard !Task.isCancelled, await SLArchivePipelineCompiler.shared.compilation.value != nil else { return }
 
             // 2. Pre-allocate stage working textures so entering Hall skips 24MB first-frame allocation
             let stageWpx = Int((max(240, stageSize.width) * max(1, displayScale)).rounded())

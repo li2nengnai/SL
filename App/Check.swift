@@ -260,6 +260,13 @@ extension Learning {
         precondition(SLStudyHall.overflowRoutes.count == 7)
         precondition(SLStudyHallSnapshot.subjectFilterOptions.map(\.id) == [0, 1, 2, 3, 4])
         precondition(hallSnap.items.compactMap(\.fixedSubjectID) == [3, 4])
+        precondition(!hallSnap.items.contains { $0.route == SLStudyHall.subjectsRoute })
+        for size in [CGSize(width: 375, height: 500), CGSize(width: 393, height: 637),
+                     CGSize(width: 393, height: 759)] {
+            let stage = SLStudyHall.stageRect(in: size)
+            precondition(stage.minY >= 56 && stage.maxY + 172 <= size.height)
+            precondition(stage.width == size.width && stage.height >= 208)
+        }
         var previousPoses: [SLGlassArchiveProjection.SlicePose] = []
         for step in 0...56 {
             let q = Double(step) / 8
@@ -832,16 +839,24 @@ extension Learning {
         let studioKey = SLPocketStaticSnapshotCache.makeCacheKey(for: studioFrame, isConcealed: false)
         precondition(hallKey != studioKey)
 
-        // O(1) progress stamp catches same-count note title edits and filter switches without false diffs
+        // Same-length edits must refresh both the printed cover and the article behind it.
+        let hallCache = SLStudyHallCache()
+        precondition(hallCache.snapshot(from: self) == unifiedSnap)
         let stampBase = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
         let stampSame = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
         let stampFilter = SLStudyHallProgressStamp(from: self, subjectFilter: 3, dayStamp: 100)
         precondition(stampBase == stampSame && stampBase != stampFilter)
         progress.notes.insert(Article(id: -901, subject_id: 1, title: "初稿", raw_text_md: "内容"), at: 0)
         let stampNoteA = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
+        let draftSnapshot = hallCache.snapshot(from: self)
+        precondition(draftSnapshot.noteCount == unifiedSnap.noteCount + 1)
         progress.notes[0].title = "改稿"
         let stampNoteB = SLStudyHallProgressStamp(from: self, subjectFilter: 0, dayStamp: 100)
         precondition(stampNoteA != stampBase && stampNoteA != stampNoteB)
+        precondition(hallCache.snapshot(from: self).notePocketGroups != draftSnapshot.notePocketGroups)
+        progress.notes[0].raw_text_md = "修订"
+        let revised = hallCache.snapshot(from: self).notePocketGroups.first { $0.subjectID == 1 }
+        precondition(revised?.previewArticles.first?.raw_text_md == "修订")
         try restore(backup)
 
         try "Practice, mistakes, FSRS, exam, 500-point sections, disk persistence, ZSB import, recovery, layout, graph, models, optical archive, frosted pocket and remote protocol OK".write(to:Desk.directory.appending(path:"checks.txt"),atomically:true,encoding:.utf8)

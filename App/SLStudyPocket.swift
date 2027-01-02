@@ -1172,7 +1172,7 @@ final class SLNotePocketController: ObservableObject {
             }
         }
 
-        for (id, entry) in Array(expandSprings) {
+        for (id, entry) in expandSprings {
             let elapsed = timestamp - entry.start
             if elapsed < 0 {
                 keepRunning = true
@@ -1195,7 +1195,7 @@ final class SLNotePocketController: ObservableObject {
             updated[id] = st
         }
 
-        for (id, entry) in Array(liftSprings) {
+        for (id, entry) in liftSprings {
             let elapsed = max(0.0, timestamp - entry.start)
             let sample = entry.spring.sample(at: elapsed)
             var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
@@ -1218,7 +1218,7 @@ final class SLNotePocketController: ObservableObject {
             updated[id] = st
         }
 
-        for (id, entry) in Array(pullSprings) {
+        for (id, entry) in pullSprings {
             let elapsed = max(0.0, timestamp - entry.start)
             let sample = entry.spring.sample(at: elapsed)
             var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
@@ -1236,7 +1236,7 @@ final class SLNotePocketController: ObservableObject {
             updated[id] = st
         }
 
-        for (id, entry) in Array(slotSprings) {
+        for (id, entry) in slotSprings {
             let elapsed = max(0.0, timestamp - entry.start)
             let sample = entry.spring.sample(at: elapsed)
             var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
@@ -1252,7 +1252,7 @@ final class SLNotePocketController: ObservableObject {
             updated[id] = st
         }
 
-        for (id, entry) in Array(entrySprings) {
+        for (id, entry) in entrySprings {
             let elapsed = max(0.0, timestamp - entry.start)
             let sample = entry.spring.sample(at: elapsed)
             var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
@@ -1281,21 +1281,17 @@ final class SLNotePocketController: ObservableObject {
         }
     }
 
+    private static let indexBadges = ["01", "02", "03", "04", "05"]
+
     /// Builds exact render card descriptors shared by Metal GPU passes, hit-testing, and SwiftUI fallback.
     func buildRenderCards(
         articles: [Article],
         pocketWidthPt: CGFloat,
         diagnosticSplitColors: (UIColor, UIColor)? = nil
     ) -> [SLPocketRenderCardInput] {
-        let pool = Array(articles.prefix(5))
-        let byID = Dictionary(uniqueKeysWithValues: pool.map { ($0.id, $0) })
-        let ordered: [Article] = {
-            let matched = orderedArticleIDs.compactMap { byID[$0] }
-            if matched.count == pool.count && !matched.isEmpty {
-                return matched
-            }
-            return pool
-        }()
+        let pool = articles.prefix(5)
+        let slots = orderedArticleIDs.compactMap { id in pool.firstIndex { $0.id == id } }
+        let order = slots.count == pool.count ? slots : Array(pool.indices)
         let scale = pocketWidthPt / SLNotePocketGeometry.referencePocketWidth
         let wallH = pocketWidthPt * SLNotePocketGeometry.wallHeightRatio
         let cardW = SLNotePocketGeometry.cardWidthAt276 * scale
@@ -1303,14 +1299,15 @@ final class SLNotePocketController: ObservableObject {
         let lipMidY = pocketWidthPt * SLNotePocketGeometry.earRaiseRatio * 0.5
         let concealT = CGFloat(concealProgress)
 
-        let relief = ordered.map { article -> CGFloat in
-            guard let state = cardStates[article.id] else { return 0 }
+        let relief = order.map { index -> CGFloat in
+            guard let state = cardStates[pool[index].id] else { return 0 }
             return min(1, max(CGFloat(state.lift), CGFloat(state.pullPt) / 54))
         }
-        return ordered.enumerated().map { idx, article in
+        return order.enumerated().map { idx, index in
+            let article = pool[index]
             let st = cardStates[article.id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0, slotIndex: Double(idx))
-            let slotPos = cardStates[article.id] != nil ? st.slotIndex : Double(idx)
-            let pose = SLNotePocketGeometry.cardPoseTarget(slotPosition: slotPos, count: ordered.count, scale: scale)
+            let slotPos = st.slotIndex
+            let pose = SLNotePocketGeometry.cardPoseTarget(slotPosition: slotPos, count: order.count, scale: scale)
             let expT = CGFloat(st.expand)
             let posExp = max(0, expT)
             let liftT = CGFloat(st.lift)
@@ -1361,7 +1358,7 @@ final class SLNotePocketController: ObservableObject {
                 articleID: article.id,
                 subjectID: article.subject_id,
                 title: article.title,
-                indexBadge: String(format: "%02d", (pool.firstIndex { $0.id == article.id } ?? idx) + 1),
+                indexBadge: Self.indexBadges[index],
                 xOffsetPt: finalX,
                 liftAboveBottomPt: elevation + lift - 51 * scale * neighborDuck,
                 angleRadians: finalAngleDeg * .pi / 180.0,
@@ -1626,7 +1623,7 @@ private struct SLNotePocketUnitView: View {
             pocketBottomCenterPt: pocketBottomCenter,
             tone: group.tone,
             cards: renderCards,
-            fanProgress: CGFloat(max(0, controller.cardStates.values.map(\.expand).max() ?? 0)),
+            fanProgress: CGFloat(max(0, controller.cardStates.values.lazy.map(\.expand).max() ?? 0)),
             scale: displayScale,
             lowPower: lowPower
         )
