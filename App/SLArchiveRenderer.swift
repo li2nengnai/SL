@@ -1333,6 +1333,7 @@ struct SLPocketRenderCardInput: Equatable {
     let topBendPt: CGFloat
     let liftProgress: CGFloat
     let zOrder: Double
+    var opacity: CGFloat = 1.0
     let diagnosticSplitColors: (UIColor, UIColor)?
 
     static func == (lhs: SLPocketRenderCardInput, rhs: SLPocketRenderCardInput) -> Bool {
@@ -1349,6 +1350,7 @@ struct SLPocketRenderCardInput: Equatable {
             lhs.topBendPt == rhs.topBendPt &&
             lhs.liftProgress == rhs.liftProgress &&
             lhs.zOrder == rhs.zOrder &&
+            lhs.opacity == rhs.opacity &&
             (lhs.diagnosticSplitColors == nil) == (rhs.diagnosticSplitColors == nil)
     }
 }
@@ -1370,19 +1372,18 @@ private final class SLPocketWorkingTextures {
     private(set) var heightPx: Int = 0
 
     var cardsFull: MTLTexture?
-    var g24A: MTLTexture?
-    var g24B: MTLTexture?
-    var g8A: MTLTexture?
-    var g8B: MTLTexture?
-    var g19A: MTLTexture?
-    var g19B: MTLTexture?
+    var seam: MTLTexture?
+    var bodyField: MTLTexture?
+    var bodyScratch: MTLTexture?
+    var lipField: MTLTexture?
+    var lipScratch: MTLTexture?
 
     func ensureAllocated(device: MTLDevice, widthPx: Int, heightPx: Int) -> Bool {
         let w = max(32, widthPx)
         let h = max(32, heightPx)
         if w == self.widthPx && h == self.heightPx &&
-            cardsFull != nil && g24A != nil && g24B != nil &&
-            g8A != nil && g8B != nil && g19A != nil && g19B != nil {
+            cardsFull != nil && seam != nil &&
+            bodyField != nil && bodyScratch != nil && lipField != nil && lipScratch != nil {
             return true
         }
         func makeTex(_ tw: Int, _ th: Int) -> MTLTexture? {
@@ -1392,7 +1393,7 @@ private final class SLPocketWorkingTextures {
             return device.makeTexture(descriptor: d)
         }
         guard let cf = makeTex(w, h),
-              let a24 = makeTex(w / 2, h / 2), let b24 = makeTex(w / 2, h / 2),
+              let a24 = makeTex(w / 2, h / 2),
               let a8 = makeTex(w / 4, h / 4), let b8 = makeTex(w / 4, h / 4),
               let a19 = makeTex(w / 8, h / 8), let b19 = makeTex(w / 8, h / 8) else {
             return false
@@ -1400,12 +1401,11 @@ private final class SLPocketWorkingTextures {
         self.widthPx = w
         self.heightPx = h
         self.cardsFull = cf
-        self.g24A = a24
-        self.g24B = b24
-        self.g8A = a8
-        self.g8B = b8
-        self.g19A = a19
-        self.g19B = b19
+        self.seam = a24
+        self.bodyField = a8
+        self.bodyScratch = b8
+        self.lipField = a19
+        self.lipScratch = b19
         return true
     }
 
@@ -1413,9 +1413,9 @@ private final class SLPocketWorkingTextures {
         widthPx = 0
         heightPx = 0
         cardsFull = nil
-        g24A = nil; g24B = nil
-        g8A = nil; g8B = nil
-        g19A = nil; g19B = nil
+        seam = nil
+        bodyField = nil; bodyScratch = nil
+        lipField = nil; lipScratch = nil
     }
 }
 
@@ -1605,9 +1605,9 @@ private final class SLPocketCoreDrawer {
               let pageIdx = ctx.pageMeshIndices,
               let fallbackTex = ctx.fallback1x1Texture,
               let cardsFull = working.cardsFull,
-              let g24A = working.g24A, let g24B = working.g24B,
-              let g8A = working.g8A, let g8B = working.g8B,
-              let g19A = working.g19A, let g19B = working.g19B else {
+              let seam = working.seam,
+              let bodyField = working.bodyField, let bodyScratch = working.bodyScratch,
+              let lipField = working.lipField, let lipScratch = working.lipScratch else {
             return
         }
 
@@ -1647,7 +1647,7 @@ private final class SLPocketCoreDrawer {
                     canvasAndPocket: SIMD4<Float>(Float(frame.canvasSizePt.width), Float(frame.canvasSizePt.height), Float(pocketW), Float(wallH)),
                     pocketOriginAndR: SIMD4<Float>(Float(frame.pocketBottomCenterPt.x), Float(frame.pocketBottomCenterPt.y), Float(botR), Float(cardCornerR)),
                     cardPose: SIMD4<Float>(Float(card.xOffsetPt), Float(card.liftAboveBottomPt), Float(card.angleRadians), Float(card.scale)),
-                    cardSizeAndBend: SIMD4<Float>(Float(card.widthPt), Float(card.heightPt), Float(card.topBendPt), 1.0),
+                    cardSizeAndBend: SIMD4<Float>(Float(card.widthPt), Float(card.heightPt), Float(card.topBendPt), Float(card.opacity)),
                     highlightFlags: SIMD4<Float>(Float(card.liftProgress), 1, 0, 0)
                 )
                 enc.setVertexBytes(&cardU, length: MemoryLayout<SLPocketCardUniformsGPU>.stride, index: 1)
@@ -1658,22 +1658,19 @@ private final class SLPocketCoreDrawer {
             enc.endEncoding()
         }
 
-        // Pass 2: Pyramid downscale & separable Gaussian pre-filters for effective sigma = 2.4pt (1/2), 8pt (1/4), 19pt (1/8) (Spec 7.3)
+        // A half-size seam sample feeds two Gaussian fields. At 449 px across the
+        // pocket these correspond to σ ≈ 14.3 px and hypot(14.3, 12.4) ≈ 19 px.
         let canvasW = max(1.0, Float(frame.canvasSizePt.width))
         let blurUnit = Float(pocketW / SLNotePocketGeometry.referencePocketWidth)
         let maxRadius: Float = frame.lowPower ? 12.0 : 24.0
 
-        // G2.4 at 1/2 res directly from full CardsScene
-        encodeDownscaleCopy(commandBuffer: commandBuffer, src: cardsFull, dst: g24A, copyPipe: copyPipe)
-        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g24A, scratch: g24B, blurPipe: blurPipe, sigmaPt: 2.4 * blurUnit, pxPerPt: Float(g24A.width) / canvasW, maxRadius: maxRadius)
+        encodeDownscaleCopy(commandBuffer: commandBuffer, src: cardsFull, dst: seam, copyPipe: copyPipe)
 
-        // G8 at 1/4 res (cascaded from G2.4 with sqrt(8^2 - 2.4^2) = 7.63pt -> exact 8.0pt effective sigma, zero aliasing)
-        encodeDownscaleCopy(commandBuffer: commandBuffer, src: g24A, dst: g8A, copyPipe: copyPipe)
-        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g8A, scratch: g8B, blurPipe: blurPipe, sigmaPt: 7.63 * blurUnit, pxPerPt: Float(g8A.width) / canvasW, maxRadius: maxRadius)
+        encodeDownscaleCopy(commandBuffer: commandBuffer, src: seam, dst: bodyField, copyPipe: copyPipe)
+        encodePocketBlur(commandBuffer: commandBuffer, srcDst: bodyField, scratch: bodyScratch, blurPipe: blurPipe, sigmaPt: 8.8 * blurUnit, pxPerPt: Float(bodyField.width) / canvasW, maxRadius: maxRadius)
 
-        // G19 at 1/8 res (cascaded from G8 with sqrt(19^2 - 8^2) = 17.23pt -> exact 19.0pt effective sigma)
-        encodeDownscaleCopy(commandBuffer: commandBuffer, src: g8A, dst: g19A, copyPipe: copyPipe)
-        encodePocketBlur(commandBuffer: commandBuffer, srcDst: g19A, scratch: g19B, blurPipe: blurPipe, sigmaPt: 17.23 * blurUnit, pxPerPt: Float(g19A.width) / canvasW, maxRadius: maxRadius)
+        encodeDownscaleCopy(commandBuffer: commandBuffer, src: bodyField, dst: lipField, copyPipe: copyPipe)
+        encodePocketBlur(commandBuffer: commandBuffer, srcDst: lipField, scratch: lipScratch, blurPipe: blurPipe, sigmaPt: 7.64 * blurUnit, pxPerPt: Float(lipField.width) / canvasW, maxRadius: maxRadius)
 
         // Pass 3: Final three-zone translucent composite + lip refraction & highlight -> outputTexture (sRGB)
         let compPass = MTLRenderPassDescriptor()
@@ -1685,9 +1682,9 @@ private final class SLPocketCoreDrawer {
             enc.setRenderPipelineState(compPipe)
             enc.setFragmentBytes(&globalU, length: MemoryLayout<SLPocketGlobalUniformsGPU>.stride, index: 0)
             enc.setFragmentTexture(cardsFull, index: 0)
-            enc.setFragmentTexture(g24A, index: 1)
-            enc.setFragmentTexture(g8A, index: 2)
-            enc.setFragmentTexture(g19A, index: 3)
+            enc.setFragmentTexture(seam, index: 1)
+            enc.setFragmentTexture(bodyField, index: 2)
+            enc.setFragmentTexture(lipField, index: 3)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             enc.endEncoding()
         }

@@ -63,8 +63,9 @@ enum SLNotePocketGeometry {
     static let referenceExpandedHeight: CGFloat = 344
     static let referenceCollapsedHeight: CGFloat = 230
     static let referencePocketWidth: CGFloat = 276.0
+    static let horizontalBleedAt276: CGFloat = 28.0
 
-    static let earRaiseRatio: CGFloat = 0.065
+    static let earRaiseRatio: CGFloat = 0.0624
     static let lipTransitionStart: CGFloat = 0.39
     static let lipTransitionEnd: CGFloat = 0.55
     static let lipCornerRatio: CGFloat = 0.065
@@ -76,16 +77,22 @@ enum SLNotePocketGeometry {
     static let cardHeightAt276: CGFloat = 139.0
     static let cardCornerAt276: CGFloat = 10.0
 
-    static let expandOmega: Double = 18.0
-    static let expandZeta: Double = 0.70
-    static let collapseOmega: Double = 22.0
-    static let collapseZeta: Double = 0.84
-    static let pullLiftOmega: Double = 17.5
+    static let expandOmega: Double = 18.5
+    static let expandZeta: Double = 0.58
+    static let collapseOmega: Double = 17.5
+    static let collapseZeta: Double = 0.68
+    static let pullLiftOmega: Double = 18.5
     static let pullLiftZeta: Double = 0.78
     static let reboundOmega: Double = 22.0
     static let reboundZeta: Double = 0.80
-    static let expandStaggerSec: Double = 0.032
-    static let collapseStaggerSec: Double = 0.021
+    static let slotReorderOmega: Double = 19.0
+    static let slotReorderZeta: Double = 0.84
+    static let concealOmega: Double = 20.0
+    static let concealZeta: Double = 0.86
+    static let expandStaggerSec: Double = 0.033
+    static let collapseStaggerSec: Double = 0.020
+    static let maxCollapseSinkRatio: Double = -0.08
+    static let maxExpandOvershootRatio: Double = 1.16
     static let maxReboundOvershootPt: CGFloat = 3.0
 
     static let tapLiftPt: CGFloat = 64.0
@@ -140,10 +147,14 @@ enum SLNotePocketGeometry {
 
     /// Exact Spec 7.4 rest and fan-out pose for card `i` in `0..<count` (up to 5 cards, each strictly distinct).
     static func cardPoseTarget(index: Int, count: Int, scale: CGFloat) -> CardPoseTarget {
+        cardPoseTarget(slotPosition: Double(index), count: count, scale: scale)
+    }
+
+    static func cardPoseTarget(slotPosition: Double, count: Int, scale: CGFloat) -> CardPoseTarget {
         let n = max(1, count)
-        let i = min(max(0, index), n - 1)
-        let t: Double = (n == 1) ? 0.0 : (2.0 * Double(i) / Double(n - 1) - 1.0)
-        let frac: Double = (n == 1) ? 0.5 : (Double(i) / Double(n - 1))
+        let pos = min(max(0.0, slotPosition), Double(n - 1))
+        let t: Double = (n == 1) ? 0.0 : (2.0 * pos / Double(n - 1) - 1.0)
+        let frac: Double = (n == 1) ? 0.5 : (pos / Double(n - 1))
 
         // The rear cover peeks out above the next one, even before the spring starts.
         let restExpose = CGFloat(66 - 30 * frac) * scale
@@ -165,6 +176,23 @@ enum SLNotePocketGeometry {
             fanOffsetXPt: fanX,
             fanAngleDeg: thetaDeg
         )
+    }
+
+    /// True if `point` falls within the pocket envelope (back wall + front wall + resting card peek).
+    static func pocketEnvelopeContains(
+        point: CGPoint,
+        pocketOriginLT: CGPoint,
+        pocketWidth: CGFloat,
+        wallHeight: CGFloat
+    ) -> Bool {
+        let backExtra = pocketWidth * backWallExtraRatio
+        let rect = CGRect(
+            x: pocketOriginLT.x - 4,
+            y: pocketOriginLT.y - backExtra - 12,
+            width: pocketWidth + 8,
+            height: wallHeight + backExtra + 16
+        )
+        return rect.contains(point)
     }
 
     /// Pull-out displacement: 1:1 up to `68pt`, then rubber-band `68 + 14 * (1 - exp(-(u - 68) / 14))` (Spec 7.4).
@@ -212,7 +240,7 @@ enum SLNotePocketGeometry {
         }
 
         let frontToBack = cards.sorted { $0.zOrder > $1.zOrder }
-        for card in frontToBack {
+        for card in frontToBack where card.opacity > 0.5 {
             let dx = point.x - (pocketBottomCenter.x + card.xOffsetPt)
             let dyUp = (pocketBottomCenter.y - card.liftAboveBottomPt) - point.y
             let ca = CGFloat(cos(card.angleRadians))
@@ -662,42 +690,144 @@ private final class SLPocketDisplayLinkProxy: NSObject {
 @MainActor
 final class SLNotePocketController: ObservableObject {
     struct CardAnimState: Equatable {
-        var expand: Double = 0.0         // 0 collapsed -> 1 fanned
+        var expand: Double = 0.0         // 0 collapsed -> 1 fanned (allows B07 negative floor settle & B04 overshoot)
         var expandVel: Double = 0.0
         var lift: Double = 0.0
         var liftVel: Double = 0.0
         var pullPt: Double = 0.0         // interactive upward pull displacement (pt)
         var pullVel: Double = 0.0
+        var slotIndex: Double = 0.0      // continuous slot index for B05 selection reorder & B06 new-cover arrival
+        var slotVel: Double = 0.0
+        var entrySlide: Double = 0.0     // 1 -> 0 fresh cover insertion slide-in
+        var entryVel: Double = 0.0
         var zPromoted: Bool = false
     }
 
     @Published private(set) var isExpanded: Bool = false
+    @Published private(set) var isConcealed: Bool = false
+    @Published private(set) var concealProgress: Double = 0.0
     @Published private(set) var liftedArticleID: Int? = nil
     @Published private(set) var pullingArticleID: Int? = nil
     @Published private(set) var cardStates: [Int: CardAnimState] = [:] // keyed strictly by Article.id
     @Published private(set) var isAnimating: Bool = false
 
-    private var orderedArticleIDs: [Int] = []
+    private(set) var orderedArticleIDs: [Int] = []
+    private var concealVel: Double = 0.0
+    private var concealSpring: (spring: SLArchiveSpring, start: CFTimeInterval)? = nil
     private var expandSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
     private var liftSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
     private var pullSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
+    private var slotSprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
+    private var entrySprings: [Int: (spring: SLArchiveSpring, start: CFTimeInterval)] = [:]
     private let displayLinkHandle = SLArchiveDisplayLinkHandle()
 
-    func syncArticles(_ articles: [Article]) {
-        let ids = articles.prefix(5).map(\.id)
-        if ids == orderedArticleIDs { return }
-        orderedArticleIDs = ids
+    func syncArticles(
+        _ articles: [Article],
+        reduceMotion: Bool = false,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        let incoming = articles.prefix(5).map(\.id)
+        if Set(incoming) == Set(orderedArticleIDs) && incoming.count == orderedArticleIDs.count {
+            return
+        }
+        let hadPrior = !orderedArticleIDs.isEmpty
+        let previousSet = Set(orderedArticleIDs)
+        // Keep existing relative front/back order for retained cards, placing newly added notes at the front slot.
+        var merged = orderedArticleIDs.filter { incoming.contains($0) }
+        for id in incoming where !merged.contains(id) {
+            merged.append(id)
+        }
+        if !hadPrior {
+            merged = incoming
+        }
+        orderedArticleIDs = merged
+
         var next: [Int: CardAnimState] = [:]
-        for id in ids {
-            next[id] = cardStates[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+        var needsClock = false
+        for (idx, id) in merged.enumerated() {
+            let targetSlot = Double(idx)
+            if var existing = cardStates[id] {
+                if hadPrior && !reduceMotion && abs(existing.slotIndex - targetSlot) > 0.01 {
+                    slotSprings[id] = (
+                        SLArchiveSpring(
+                            omega: SLNotePocketGeometry.slotReorderOmega,
+                            zeta: SLNotePocketGeometry.slotReorderZeta,
+                            initialPosition: existing.slotIndex,
+                            initialVelocity: existing.slotVel,
+                            target: targetSlot
+                        ),
+                        now
+                    )
+                    needsClock = true
+                } else {
+                    existing.slotIndex = targetSlot
+                    existing.slotVel = 0
+                }
+                next[id] = existing
+            } else {
+                let animateEntry = hadPrior && !previousSet.contains(id) && !reduceMotion
+                let st = CardAnimState(
+                    expand: isExpanded ? 1.0 : 0.0,
+                    slotIndex: targetSlot,
+                    entrySlide: animateEntry ? 1.0 : 0.0
+                )
+                next[id] = st
+                if animateEntry {
+                    entrySprings[id] = (
+                        SLArchiveSpring(omega: 19.5, zeta: 0.78, initialPosition: 1.0, initialVelocity: 0.0, target: 0.0),
+                        now
+                    )
+                    needsClock = true
+                }
+            }
         }
         cardStates = next
-        if let lifted = liftedArticleID, !ids.contains(lifted) {
+        if let lifted = liftedArticleID, !merged.contains(lifted) {
             liftedArticleID = nil
         }
-        if let pulling = pullingArticleID, !ids.contains(pulling) {
+        if let pulling = pullingArticleID, !merged.contains(pulling) {
             pullingArticleID = nil
         }
+        if needsClock {
+            startClock()
+        }
+    }
+
+    /// B06: Visual lip concealment lock/unlock (retracts exposed card peeks below frosted lip without claiming encryption).
+    func setConcealed(
+        _ concealed: Bool,
+        reduceMotion: Bool,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
+        if concealed && isExpanded {
+            setExpanded(false, reduceMotion: reduceMotion, now: now)
+        }
+        if concealed {
+            liftedArticleID = nil
+            pullingArticleID = nil
+        }
+        isConcealed = concealed
+        let target: Double = concealed ? 1.0 : 0.0
+        if reduceMotion {
+            concealSpring = nil
+            concealProgress = target
+            concealVel = 0
+            if expandSprings.isEmpty && liftSprings.isEmpty && pullSprings.isEmpty && slotSprings.isEmpty && entrySprings.isEmpty {
+                stopClock()
+            }
+            return
+        }
+        concealSpring = (
+            SLArchiveSpring(
+                omega: SLNotePocketGeometry.concealOmega,
+                zeta: SLNotePocketGeometry.concealZeta,
+                initialPosition: concealProgress,
+                initialVelocity: concealVel,
+                target: target
+            ),
+            now
+        )
+        startClock()
     }
 
     func setExpanded(
@@ -705,6 +835,25 @@ final class SLNotePocketController: ObservableObject {
         reduceMotion: Bool,
         now: CFTimeInterval = CACurrentMediaTime()
     ) {
+        if expanded && isConcealed {
+            isConcealed = false
+            if reduceMotion {
+                concealSpring = nil
+                concealProgress = 0
+                concealVel = 0
+            } else {
+                concealSpring = (
+                    SLArchiveSpring(
+                        omega: SLNotePocketGeometry.concealOmega,
+                        zeta: SLNotePocketGeometry.concealZeta,
+                        initialPosition: concealProgress,
+                        initialVelocity: concealVel,
+                        target: 0.0
+                    ),
+                    now
+                )
+            }
+        }
         if !expanded {
             liftedArticleID = nil
             pullingArticleID = nil
@@ -719,14 +868,20 @@ final class SLNotePocketController: ObservableObject {
             expandSprings.removeAll()
             liftSprings.removeAll()
             pullSprings.removeAll()
-            for id in orderedArticleIDs {
-                var st = cardStates[id] ?? CardAnimState()
+            slotSprings.removeAll()
+            entrySprings.removeAll()
+            for (idx, id) in orderedArticleIDs.enumerated() {
+                var st = cardStates[id] ?? CardAnimState(slotIndex: Double(idx))
                 st.expand = target
                 st.expandVel = 0
                 st.lift = 0
                 st.liftVel = 0
                 st.pullPt = 0
                 st.pullVel = 0
+                st.slotIndex = Double(idx)
+                st.slotVel = 0
+                st.entrySlide = 0
+                st.entryVel = 0
                 st.zPromoted = false
                 cardStates[id] = st
             }
@@ -803,6 +958,35 @@ final class SLNotePocketController: ObservableObject {
     func dropLiftedCard(reduceMotion: Bool, now: CFTimeInterval = CACurrentMediaTime()) {
         guard let lifted = liftedArticleID else { return }
         liftedArticleID = nil
+
+        // B05 selection reorder: dropping a lifted rear/middle card promotes it smoothly to the front-right slot.
+        if let fromIdx = orderedArticleIDs.firstIndex(of: lifted), fromIdx != orderedArticleIDs.count - 1 {
+            orderedArticleIDs.remove(at: fromIdx)
+            orderedArticleIDs.append(lifted)
+            for (newIdx, id) in orderedArticleIDs.enumerated() {
+                let targetSlot = Double(newIdx)
+                if reduceMotion {
+                    if var st = cardStates[id] {
+                        st.slotIndex = targetSlot
+                        st.slotVel = 0
+                        cardStates[id] = st
+                    }
+                } else {
+                    let cur = cardStates[id] ?? CardAnimState(expand: 1.0, slotIndex: targetSlot)
+                    slotSprings[id] = (
+                        SLArchiveSpring(
+                            omega: SLNotePocketGeometry.slotReorderOmega,
+                            zeta: SLNotePocketGeometry.slotReorderZeta,
+                            initialPosition: cur.slotIndex,
+                            initialVelocity: cur.slotVel,
+                            target: targetSlot
+                        ),
+                        now
+                    )
+                }
+            }
+        }
+
         if reduceMotion {
             if var st = cardStates[lifted] {
                 st.lift = 0; st.liftVel = 0; st.zPromoted = false
@@ -877,11 +1061,16 @@ final class SLNotePocketController: ObservableObject {
 
     func pause() {
         stopClock()
+        concealSpring = nil
         expandSprings.removeAll()
         liftSprings.removeAll()
         pullSprings.removeAll()
+        slotSprings.removeAll()
+        entrySprings.removeAll()
         pullingArticleID = nil
-        for id in orderedArticleIDs {
+        concealProgress = isConcealed ? 1.0 : 0.0
+        concealVel = 0
+        for (idx, id) in orderedArticleIDs.enumerated() {
             var st = cardStates[id] ?? CardAnimState()
             st.expand = isExpanded ? 1.0 : 0.0
             st.expandVel = 0
@@ -889,6 +1078,10 @@ final class SLNotePocketController: ObservableObject {
             st.liftVel = 0
             st.pullPt = 0
             st.pullVel = 0
+            st.slotIndex = Double(idx)
+            st.slotVel = 0
+            st.entrySlide = 0
+            st.entryVel = 0
             st.zPromoted = (liftedArticleID == id)
             cardStates[id] = st
         }
@@ -899,6 +1092,20 @@ final class SLNotePocketController: ObservableObject {
         var keepRunning = false
         var updated = cardStates
 
+        if let cEntry = concealSpring {
+            let elapsed = max(0.0, timestamp - cEntry.start)
+            let sample = cEntry.spring.sample(at: elapsed)
+            concealProgress = min(1.0, max(0.0, sample.position))
+            concealVel = sample.velocity
+            if abs(sample.position - cEntry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                concealProgress = cEntry.spring.target
+                concealVel = 0
+                concealSpring = nil
+            } else {
+                keepRunning = true
+            }
+        }
+
         for (id, entry) in Array(expandSprings) {
             let elapsed = timestamp - entry.start
             if elapsed < 0 {
@@ -907,7 +1114,10 @@ final class SLNotePocketController: ObservableObject {
             }
             let sample = entry.spring.sample(at: elapsed)
             var st = updated[id] ?? CardAnimState()
-            st.expand = max(0.0, min(1.12, sample.position))
+            st.expand = max(
+                SLNotePocketGeometry.maxCollapseSinkRatio,
+                min(SLNotePocketGeometry.maxExpandOvershootRatio, sample.position)
+            )
             st.expandVel = sample.velocity
             if abs(sample.position - entry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
                 st.expand = entry.spring.target
@@ -923,11 +1133,12 @@ final class SLNotePocketController: ObservableObject {
             let elapsed = max(0.0, timestamp - entry.start)
             let sample = entry.spring.sample(at: elapsed)
             var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
-            st.lift = max(0.0, min(1.07, sample.position))
+            st.lift = max(0.0, min(1.08, sample.position))
             st.liftVel = sample.velocity
-            if entry.spring.target > 0.5 && st.lift >= 0.57 {
+            // Switch front/back Z-order cleanly at lip-clearance occlusion boundary (B05)
+            if entry.spring.target > 0.5 && st.lift >= 0.48 {
                 st.zPromoted = true
-            } else if entry.spring.target < 0.5 && st.lift <= 0.35 {
+            } else if entry.spring.target < 0.5 && st.lift <= 0.34 {
                 st.zPromoted = false
             }
             if abs(sample.position - entry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
@@ -959,8 +1170,42 @@ final class SLNotePocketController: ObservableObject {
             updated[id] = st
         }
 
+        for (id, entry) in Array(slotSprings) {
+            let elapsed = max(0.0, timestamp - entry.start)
+            let sample = entry.spring.sample(at: elapsed)
+            var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+            st.slotIndex = sample.position
+            st.slotVel = sample.velocity
+            if abs(sample.position - entry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                st.slotIndex = entry.spring.target
+                st.slotVel = 0
+                slotSprings.removeValue(forKey: id)
+            } else {
+                keepRunning = true
+            }
+            updated[id] = st
+        }
+
+        for (id, entry) in Array(entrySprings) {
+            let elapsed = max(0.0, timestamp - entry.start)
+            let sample = entry.spring.sample(at: elapsed)
+            var st = updated[id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+            st.entrySlide = max(-0.06, sample.position)
+            st.entryVel = sample.velocity
+            if abs(sample.position - entry.spring.target) < 0.003 && abs(sample.velocity) < 0.03 {
+                st.entrySlide = 0
+                st.entryVel = 0
+                entrySprings.removeValue(forKey: id)
+            } else {
+                keepRunning = true
+            }
+            updated[id] = st
+        }
+
         cardStates = updated
-        if !keepRunning && expandSprings.isEmpty && liftSprings.isEmpty && pullSprings.isEmpty {
+        if !keepRunning && concealSpring == nil &&
+            expandSprings.isEmpty && liftSprings.isEmpty &&
+            pullSprings.isEmpty && slotSprings.isEmpty && entrySprings.isEmpty {
             stopClock()
         }
     }
@@ -971,36 +1216,61 @@ final class SLNotePocketController: ObservableObject {
         pocketWidthPt: CGFloat,
         diagnosticSplitColors: (UIColor, UIColor)? = nil
     ) -> [SLPocketRenderCardInput] {
-        let visible = Array(articles.prefix(5))
+        let pool = Array(articles.prefix(5))
+        let byID = Dictionary(uniqueKeysWithValues: pool.map { ($0.id, $0) })
+        let ordered: [Article] = {
+            let matched = orderedArticleIDs.compactMap { byID[$0] }
+            if matched.count == pool.count && !matched.isEmpty {
+                return matched
+            }
+            return pool
+        }()
         let scale = pocketWidthPt / SLNotePocketGeometry.referencePocketWidth
         let wallH = pocketWidthPt * SLNotePocketGeometry.wallHeightRatio
         let cardW = SLNotePocketGeometry.cardWidthAt276 * scale
         let cardH = SLNotePocketGeometry.cardHeightAt276 * scale
         let lipMidY = pocketWidthPt * SLNotePocketGeometry.earRaiseRatio * 0.5
+        let concealT = CGFloat(concealProgress)
 
-        // The gap left by a lifted card widens and closes on the same spring as the card.
-        let relief = visible.map { article -> CGFloat in
+        let relief = ordered.map { article -> CGFloat in
             guard let state = cardStates[article.id] else { return 0 }
             return min(1, max(CGFloat(state.lift), CGFloat(state.pullPt) / 54))
         }
-        return visible.enumerated().map { idx, article in
-            let pose = SLNotePocketGeometry.cardPoseTarget(index: idx, count: visible.count, scale: scale)
-            let st = cardStates[article.id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0)
+        return ordered.enumerated().map { idx, article in
+            let st = cardStates[article.id] ?? CardAnimState(expand: isExpanded ? 1.0 : 0.0, slotIndex: Double(idx))
+            let slotPos = cardStates[article.id] != nil ? st.slotIndex : Double(idx)
+            let pose = SLNotePocketGeometry.cardPoseTarget(slotPosition: slotPos, count: ordered.count, scale: scale)
             let expT = CGFloat(st.expand)
+            let posExp = max(0, expT)
             let liftT = CGFloat(st.lift)
             let pullPt = CGFloat(st.pullPt)
+            let entryT = CGFloat(st.entrySlide)
 
-            let fan = expT * (0.62 + 0.38 * expT)
-            let arc = 4 * expT * (1 - expT)
-            let restFoot = max(3 * scale, wallH - lipMidY + pose.restExposePt - cardH)
+            let fan = expT >= 0 ? expT * (0.62 + 0.38 * expT) : expT * 0.24
+            let arc = posExp <= 1.0 ? 4 * posExp * (1 - posExp) : 0
+            let restFoot = max(3.5 * scale, wallH - lipMidY + pose.restExposePt - cardH)
             let fanFoot = wallH - lipMidY + 38 * scale + pose.fanLiftPt - cardH
-            let elevation = restFoot + (fanFoot - restFoot) * expT + arc * 9 * scale
+            let concealDrop = (pose.restExposePt + 26 * scale) * concealT
+            let entryBoost = entryT * 26 * scale
+            let elevation = restFoot + (fanFoot - restFoot) * expT + arc * 9 * scale - concealDrop + entryBoost
+
+            // B05: Neighbors part laterally and duck transiently while a card extracts across the lip, then recover.
             var give: CGFloat = 0
+            var neighborDuck: CGFloat = 0
             for other in relief.indices where other != idx {
-                give += relief[other] / CGFloat(idx - other)
+                let r = relief[other]
+                guard r > 0.001 else { continue }
+                let dist = CGFloat(idx - other)
+                give += r / dist
+                let extractionPulse = 4.0 * r * (1.0 - r) * 0.78 + 0.22 * r
+                neighborDuck += extractionPulse / abs(dist)
             }
-            give *= (1 - relief[idx]) * expT
-            let centering = SLStudyLaunchGeometry.smoothstep(edge0: 0.14, edge1: 1, x: relief[idx])
+            let activeMask = (1 - relief[idx]) * posExp
+            give *= activeMask
+            neighborDuck = min(1.35, neighborDuck) * activeMask
+
+            // B05: Pull straight upward along fan angle first (0..0.38), then swing toward 0° center above the lip.
+            let centering = SLStudyLaunchGeometry.smoothstep(edge0: 0.38, edge1: 0.96, x: relief[idx])
             let rawX = pose.restOffsetXPt + (pose.fanOffsetXPt - pose.restOffsetXPt) * fan
             let finalX = rawX * (1 - (1 - SLNotePocketGeometry.tapCenterXRetainRatio) * centering) + 4 * scale * give
             let rawAngle = pose.restAngleDeg + (pose.fanAngleDeg - pose.restAngleDeg) * Double(fan)
@@ -1008,16 +1278,17 @@ final class SLNotePocketController: ObservableObject {
             let finalScale = 1.0 + (SLNotePocketGeometry.tapLiftScale - 1.0) * relief[idx]
             let bendPt = SLNotePocketGeometry.maxPullBendPt * scale * max(relief[idx], 0.6 * arc)
             let rank = st.zPromoted ? (pullingArticleID == article.id ? 60 : (liftedArticleID == article.id ? 40 : 20)) : 0
-            let zOrder = Double(rank + idx)
+            let zOrder = Double(rank) + slotPos
             let lift = SLNotePocketGeometry.tapLiftPt * scale * liftT + pullPt
+            let cardOpacity = max(0.0, 1.0 - 0.72 * concealT)
 
             return SLPocketRenderCardInput(
                 articleID: article.id,
                 subjectID: article.subject_id,
                 title: article.title,
-                indexBadge: String(format: "%02d", idx + 1),
+                indexBadge: String(format: "%02d", Int(slotPos.rounded()) + 1),
                 xOffsetPt: finalX,
-                liftAboveBottomPt: elevation + lift - 9 * scale * abs(give),
+                liftAboveBottomPt: elevation + lift - 10.5 * scale * neighborDuck,
                 angleRadians: finalAngleDeg * .pi / 180.0,
                 scale: finalScale,
                 widthPt: cardW,
@@ -1025,6 +1296,7 @@ final class SLNotePocketController: ObservableObject {
                 topBendPt: bendPt,
                 liftProgress: relief[idx],
                 zOrder: zOrder,
+                opacity: cardOpacity,
                 diagnosticSplitColors: diagnosticSplitColors
             )
         }
@@ -1184,14 +1456,17 @@ private struct SLNotePocketUnitView: View {
             }
         }
         .onAppear {
-            controller.syncArticles(group.previewArticles)
+            controller.syncArticles(group.previewArticles, reduceMotion: true)
             if isExpanded {
                 liveMetalMounted = true
                 controller.setExpanded(true, reduceMotion: true)
             }
         }
         .onChange(of: group.previewArticles.map(\.id)) { _, _ in
-            controller.syncArticles(group.previewArticles)
+            if !reduceMotion {
+                liveMetalMounted = true
+            }
+            controller.syncArticles(group.previewArticles, reduceMotion: reduceMotion)
         }
         .onChange(of: isExpanded) { _, expanded in
             if expanded {
@@ -1203,7 +1478,9 @@ private struct SLNotePocketUnitView: View {
             }
         }
         .onChange(of: controller.isAnimating) { _, animating in
-            if !animating && !isExpanded {
+            if animating {
+                liveMetalMounted = true
+            } else if !isExpanded {
                 liveMetalMounted = false
             }
         }
@@ -1221,94 +1498,101 @@ private struct SLNotePocketUnitView: View {
     }
 
     private var interactivePocketBody: some View {
-        let canvasW = canvasWidth
-        let scale = min(1.0, canvasW / SLNotePocketGeometry.referenceCanvasWidth)
+        let slotW = canvasWidth
+        let scale = min(1.0, slotW / SLNotePocketGeometry.referenceCanvasWidth)
+        let bleedX = SLNotePocketGeometry.horizontalBleedAt276 * scale
+        let renderW = slotW + 2.0 * bleedX
         let pocketW = SLNotePocketGeometry.referencePocketWidth * scale
         let wallH = pocketW * SLNotePocketGeometry.wallHeightRatio
         let collapsedH = SLNotePocketGeometry.referenceCollapsedHeight * scale
         let expandedH = SLNotePocketGeometry.referenceExpandedHeight * scale
         let targetH = (liveMetalMounted || isExpanded) ? expandedH + 90 : collapsedH
         let bottomPad: CGFloat = 10.0 * scale
-        let pocketBottomCenter = CGPoint(x: canvasW * 0.5, y: targetH - bottomPad)
+        let pocketBottomCenter = CGPoint(x: renderW * 0.5, y: targetH - bottomPad)
         let pocketOriginLT = CGPoint(x: pocketBottomCenter.x - pocketW * 0.5, y: pocketBottomCenter.y - wallH)
         let renderCards = controller.buildRenderCards(articles: group.previewArticles, pocketWidthPt: pocketW)
         let renderFrame = SLPocketRenderFrame(
-            canvasSizePt: CGSize(width: canvasW, height: targetH),
+            canvasSizePt: CGSize(width: renderW, height: targetH),
             pocketWidthPt: pocketW,
             pocketBottomCenterPt: pocketBottomCenter,
             tone: group.tone,
             cards: renderCards,
-            fanProgress: CGFloat(controller.cardStates.values.map(\.expand).max() ?? 0),
+            fanProgress: CGFloat(max(0, controller.cardStates.values.map(\.expand).max() ?? 0)),
             scale: displayScale,
             lowPower: lowPower
         )
         let liftedArticle = group.previewArticles.first { $0.id == controller.liftedArticleID }
 
         return ZStack(alignment: .bottom) {
-            if usesMetalPocket {
-                if liveMetalMounted || isExpanded {
-                    // Single active pocket mounts the live explicit-draw MTKView (zero continuous views on collapsed pockets!)
-                    SLPocketMetalView(
-                        frame: renderFrame,
-                        isExpanded: isExpanded,
-                        isRenderingActive: scenePhase == .active,
-                        hitTestExposedCard: { pt in
-                            SLNotePocketGeometry.hitTestExposedCard(
-                                point: pt,
-                                cards: renderCards,
-                                pocketOriginLT: pocketOriginLT,
-                                pocketWidth: pocketW,
-                                pocketBottomCenter: pocketBottomCenter
-                            )
-                        },
-                        onTap: { pt in
-                            handleCanvasTap(
-                                at: pt,
-                                renderCards: renderCards,
-                                pocketOriginLT: pocketOriginLT,
-                                pocketWidth: pocketW,
-                                pocketBottomCenter: pocketBottomCenter
-                            )
-                        },
-                        onPullBegan: { articleID in
-                            controller.beginPull(articleID: articleID)
-                        },
-                        onPullChanged: { articleID, rawUp, vel in
-                            controller.updatePull(articleID: articleID, rawUpwardPt: rawUp, upwardVelocity: vel)
-                        },
-                        onPullEnded: { articleID, rawUp, vel in
-                            if controller.endPull(articleID: articleID, rawUpwardPt: rawUp, upwardVelocity: vel, reduceMotion: reduceMotion),
-                               let art = group.previewArticles.first(where: { $0.id == articleID }) {
-                                SLStudyHaptics.triggerShortPress()
-                                onOpenArticle(art)
+            Group {
+                if usesMetalPocket {
+                    if liveMetalMounted || isExpanded {
+                        // Single active pocket mounts the live explicit-draw MTKView (zero continuous views on collapsed pockets!)
+                        SLPocketMetalView(
+                            frame: renderFrame,
+                            isExpanded: isExpanded,
+                            isRenderingActive: scenePhase == .active,
+                            hitTestExposedCard: { pt in
+                                SLNotePocketGeometry.hitTestExposedCard(
+                                    point: pt,
+                                    cards: renderCards,
+                                    pocketOriginLT: pocketOriginLT,
+                                    pocketWidth: pocketW,
+                                    pocketBottomCenter: pocketBottomCenter
+                                )
+                            },
+                            onTap: { pt in
+                                handleCanvasTap(
+                                    at: pt,
+                                    renderCards: renderCards,
+                                    pocketOriginLT: pocketOriginLT,
+                                    pocketWidth: pocketW,
+                                    wallHeight: wallH,
+                                    pocketBottomCenter: pocketBottomCenter
+                                )
+                            },
+                            onPullBegan: { articleID in
+                                controller.beginPull(articleID: articleID)
+                            },
+                            onPullChanged: { articleID, rawUp, vel in
+                                controller.updatePull(articleID: articleID, rawUpwardPt: rawUp, upwardVelocity: vel)
+                            },
+                            onPullEnded: { articleID, rawUp, vel in
+                                if controller.endPull(articleID: articleID, rawUpwardPt: rawUp, upwardVelocity: vel, reduceMotion: reduceMotion),
+                                   let art = group.previewArticles.first(where: { $0.id == articleID }) {
+                                    SLStudyHaptics.triggerShortPress()
+                                    onOpenArticle(art)
+                                }
                             }
-                        }
-                    )
+                        )
+                    } else {
+                        // Collapsed static snapshot rendered once from the exact same Metal shader (0 live MTKViews!)
+                        collapsedStaticPocketView(frame: renderFrame, pocketOriginLT: pocketOriginLT, pocketWidth: pocketW, wallHeight: wallH)
+                    }
                 } else {
-                    // Collapsed static snapshot rendered once from the exact same Metal shader (0 live MTKViews!)
-                    collapsedStaticPocketView(frame: renderFrame, pocketOriginLT: pocketOriginLT, pocketWidth: pocketW, wallHeight: wallH)
+                    // Safe non-Metal / Reduce Transparency SwiftUI fallback
+                    fallbackPocketCanvas(
+                        canvasSize: CGSize(width: renderW, height: targetH),
+                        pocketWidth: pocketW,
+                        wallHeight: wallH,
+                        pocketBottomCenter: pocketBottomCenter,
+                        pocketOriginLT: pocketOriginLT,
+                        renderCards: renderCards
+                    )
                 }
-            } else {
-                // Safe non-Metal / Reduce Transparency SwiftUI fallback
-                fallbackPocketCanvas(
-                    canvasSize: CGSize(width: canvasW, height: targetH),
-                    pocketWidth: pocketW,
-                    wallHeight: wallH,
-                    pocketBottomCenter: pocketBottomCenter,
-                    pocketOriginLT: pocketOriginLT,
-                    renderCards: renderCards
-                )
             }
+            .frame(width: renderW, height: targetH)
 
             pocketFrontLabelOverlay(
                 pocketWidth: pocketW, wallHeight: wallH, bottomPad: bottomPad, lifted: liftedArticle
             )
 
             // Accessible card mirrors aligned to each card's exposed upper center above the lip (VoiceOver & UI tests)
-            if isExpanded {
+            if isExpanded && !controller.isConcealed {
                 ZStack {
                     ForEach(renderCards, id: \.articleID) { card in
                         let tapPt = SLNotePocketGeometry.exposedTapPoint(for: card, pocketBottomCenter: pocketBottomCenter)
+                        let localTapX = tapPt.x - bleedX
                         Button {
                             SLStudyHaptics.triggerShortPress()
                             if controller.tapCard(articleID: card.articleID, reduceMotion: reduceMotion),
@@ -1319,25 +1603,24 @@ private struct SLNotePocketUnitView: View {
                             Color.clear.frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
-                        .position(x: min(max(22, tapPt.x), canvasW - 22), y: min(max(22, tapPt.y), targetH - 22))
+                        .position(x: min(max(22, localTapX), slotW - 22), y: min(max(22, tapPt.y), targetH - 22))
                         .accessibilityLabel("\(group.title)，\(card.title)")
                         .accessibilityIdentifier("pocket-note-\(card.articleID)")
                     }
                 }
-                .frame(width: canvasW, height: targetH)
+                .frame(width: slotW, height: targetH)
                 .opacity(0.01)
                 .allowsHitTesting(false)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: targetH)
+        .frame(width: slotW, height: targetH)
         .shadow(color: .black.opacity(0.13), radius: 2 * scale, y: 2 * scale)
         .shadow(color: .black.opacity(0.17), radius: 9 * scale, y: 7 * scale)
-        .frame(height: expandedH, alignment: .bottom)
+        .frame(width: slotW, height: expandedH, alignment: .bottom)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("note-pocket-\(group.subjectID)")
-        .accessibilityLabel("\(group.title)，共\(group.countLabel)，\(isExpanded ? "已展开" : "已收起")")
+        .accessibilityLabel("\(group.title)，共\(group.countLabel)，\(controller.isConcealed ? "袋口已收拢" : (isExpanded ? "已展开" : "已收起"))")
     }
 
     @ViewBuilder
@@ -1347,7 +1630,9 @@ private struct SLNotePocketUnitView: View {
         pocketWidth: CGFloat,
         wallHeight: CGFloat
     ) -> some View {
-        let key = "s\(group.subjectID)|\(group.tone.rawValue)|\(group.previewArticles.map { "\($0.id):\($0.title.hashValue)" }.joined(separator: ","))|\(Int(frame.canvasSizePt.width))x\(Int(frame.canvasSizePt.height))@\(Int(frame.scale))"
+        let concealTag = controller.isConcealed ? "locked" : "open"
+        let orderedSig = frame.cards.map { "\($0.articleID):\($0.title.hashValue)" }.joined(separator: ",")
+        let key = "s\(group.subjectID)|\(group.tone.rawValue)|\(concealTag)|\(orderedSig)|\(Int(frame.canvasSizePt.width))x\(Int(frame.canvasSizePt.height))@\(Int(frame.scale))"
         Group {
             if let snapshot = SLPocketStaticSnapshotCache.shared.snapshot(for: frame, key: key) {
                 Image(uiImage: snapshot)
@@ -1365,9 +1650,20 @@ private struct SLNotePocketUnitView: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture {
+        .onTapGesture { location in
+            guard SLNotePocketGeometry.pocketEnvelopeContains(
+                point: location,
+                pocketOriginLT: pocketOriginLT,
+                pocketWidth: pocketWidth,
+                wallHeight: wallHeight
+            ) else { return }
             SLStudyHaptics.triggerShortPress()
-            onToggleExpand()
+            if controller.isConcealed {
+                if !reduceMotion { liveMetalMounted = true }
+                controller.setConcealed(false, reduceMotion: reduceMotion)
+            } else {
+                onToggleExpand()
+            }
         }
     }
 
@@ -1376,13 +1672,34 @@ private struct SLNotePocketUnitView: View {
     ) -> some View {
         let inset = pocketWidth * 0.071
         let buttonSize = max(26, pocketWidth * 0.16)
-        let icon = lifted == nil ? (isExpanded ? "minus" : "plus") : "arrow.up.right"
+        let locked = controller.isConcealed
+        let icon: String = {
+            if locked { return "lock.fill" }
+            if lifted != nil { return "arrow.up.right" }
+            return isExpanded ? "minus" : "plus"
+        }()
+        let subtitle: String = {
+            if locked { return "已收拢袋口" }
+            if let lifted { return lifted.title }
+            let prefix = group.subjectID > 0 ? String(format: "%02d  /  ", group.subjectID) : ""
+            return prefix + group.countLabel + (group.isTopic ? " · 只读" : "")
+        }()
+        let invertedPearlLock = (group.tone == .pearl && locked)
+        let buttonFill: Color = {
+            if invertedPearlLock { return group.tone.primaryInk }
+            return group.tone == .pearl ? Color.white : group.tone.primaryInk
+        }()
+        let buttonForeground: Color = {
+            if invertedPearlLock { return Color.white }
+            return group.tone == .pearl ? group.tone.primaryInk : group.tone.color
+        }()
+
         return HStack(alignment: .bottom, spacing: 2) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(group.title)
                     .font(.system(size: max(14, pocketWidth * 0.078), weight: .semibold))
                     .foregroundStyle(group.tone.primaryInk)
-                Text(lifted?.title ?? ((group.subjectID > 0 ? String(format: "%02d  /  ", group.subjectID) : "") + group.countLabel))
+                Text(subtitle)
                     .font(.system(size: max(9, pocketWidth * 0.043), weight: .regular, design: .monospaced))
                     .foregroundStyle(group.tone.secondaryInk)
             }
@@ -1393,16 +1710,23 @@ private struct SLNotePocketUnitView: View {
             Spacer(minLength: 0)
             Button {
                 SLStudyHaptics.triggerShortPress()
-                if let lifted { onOpenArticle(lifted) } else { onToggleExpand() }
+                if locked {
+                    if !reduceMotion { liveMetalMounted = true }
+                    controller.setConcealed(false, reduceMotion: reduceMotion)
+                } else if let lifted {
+                    onOpenArticle(lifted)
+                } else {
+                    onToggleExpand()
+                }
             } label: {
                 Image(systemName: icon)
                     .contentTransition(.symbolEffect(.replace))
                     .font(.system(size: buttonSize * 0.44, weight: .medium))
-                    .foregroundStyle(group.tone == .pearl ? group.tone.primaryInk : group.tone.color)
+                    .foregroundStyle(buttonForeground)
                     .frame(width: buttonSize, height: buttonSize)
                     .background {
                         let shape = RoundedRectangle(cornerRadius: buttonSize * 0.29, style: .continuous)
-                        shape.fill(group.tone == .pearl ? Color.white : group.tone.primaryInk)
+                        shape.fill(buttonFill)
                         shape.strokeBorder(.white.opacity(0.32), lineWidth: 0.65)
                     }
                     .shadow(color: .black.opacity(0.19), radius: 3, y: 2)
@@ -1410,10 +1734,33 @@ private struct SLNotePocketUnitView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    SLStudyHaptics.triggerShortPress()
+                    if !reduceMotion { liveMetalMounted = true }
+                    if isExpanded && !locked {
+                        onToggleExpand()
+                    }
+                    controller.setConcealed(!locked, reduceMotion: reduceMotion)
+                } label: {
+                    Label(locked ? "解锁袋口露头" : "收拢锁定袋口", systemImage: locked ? "lock.open" : "lock.fill")
+                }
+            }
+            .accessibilityAction(named: Text(locked ? "解锁袋口露头" : "收拢锁定袋口")) {
+                if !reduceMotion { liveMetalMounted = true }
+                if isExpanded && !locked {
+                    onToggleExpand()
+                }
+                controller.setConcealed(!locked, reduceMotion: reduceMotion)
+            }
             .padding(.trailing, min(0, (buttonSize - 44) / 2))
             .padding(.bottom, min(0, (buttonSize - 44) / 2))
             .accessibilityIdentifier(lifted == nil ? "pocket-toggle-\(group.id)" : "pocket-open-card")
-            .accessibilityLabel(lifted.map { "打开" + $0.title } ?? (isExpanded ? "收起" : "展开") + group.title)
+            .accessibilityLabel(
+                locked
+                    ? "解锁" + group.title
+                    : (lifted.map { "打开" + $0.title } ?? (isExpanded ? "收起" : "展开") + group.title)
+            )
         }
         .padding(.horizontal, inset)
         .padding(.bottom, inset)
@@ -1426,9 +1773,28 @@ private struct SLNotePocketUnitView: View {
         renderCards: [SLPocketRenderCardInput],
         pocketOriginLT: CGPoint,
         pocketWidth: CGFloat,
+        wallHeight: CGFloat,
         pocketBottomCenter: CGPoint
     ) {
+        if controller.isConcealed {
+            guard SLNotePocketGeometry.pocketEnvelopeContains(
+                point: point,
+                pocketOriginLT: pocketOriginLT,
+                pocketWidth: pocketWidth,
+                wallHeight: wallHeight
+            ) else { return }
+            SLStudyHaptics.triggerShortPress()
+            if !reduceMotion { liveMetalMounted = true }
+            controller.setConcealed(false, reduceMotion: reduceMotion)
+            return
+        }
         if !isExpanded {
+            guard SLNotePocketGeometry.pocketEnvelopeContains(
+                point: point,
+                pocketOriginLT: pocketOriginLT,
+                pocketWidth: pocketWidth,
+                wallHeight: wallHeight
+            ) else { return }
             SLStudyHaptics.triggerShortPress()
             onToggleExpand()
             return
@@ -1447,7 +1813,7 @@ private struct SLNotePocketUnitView: View {
             }
             return
         }
-        // Blank / pocket body tap: drop lifted card first, then collapse pocket (Spec 7.4)
+        // Blank / pocket body tap: drop lifted card (promoting it to front slot) first, then collapse pocket (Spec 7.4 & B05)
         if controller.liftedArticleID != nil {
             controller.dropLiftedCard(reduceMotion: reduceMotion)
         } else {
@@ -1488,7 +1854,8 @@ private struct SLNotePocketUnitView: View {
                         .equatable()
                         .frame(width: card.widthPt, height: card.heightPt)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .shadow(color: .black.opacity(0.18), radius: 3 + 5 * card.liftProgress, y: 2 + 5 * card.liftProgress)
+                        .opacity(card.opacity)
+                        .shadow(color: .black.opacity(0.18 * card.opacity), radius: 3 + 5 * card.liftProgress, y: 2 + 5 * card.liftProgress)
                         .scaleEffect(card.scale, anchor: .bottom)
                         .rotationEffect(.radians(card.angleRadians), anchor: .bottom)
                         .position(
@@ -1529,6 +1896,7 @@ private struct SLNotePocketUnitView: View {
                 renderCards: renderCards,
                 pocketOriginLT: pocketOriginLT,
                 pocketWidth: pocketWidth,
+                wallHeight: wallHeight,
                 pocketBottomCenter: pocketBottomCenter
             )
         }

@@ -224,7 +224,7 @@ struct SLStudyHall: View {
                                     onSelect: selectModule,
                                     onOpen: {
                                         if isSameRouteAsMainAction {
-                                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) {
+                                            withAnimation(reduceMotion ? nil : .timingCurve(0.44, 0.03, 0.43, 1, duration: 0.88)) {
                                                 scrollProxy.scrollTo("hall-detail-page", anchor: .top)
                                             }
                                         } else {
@@ -238,6 +238,7 @@ struct SLStudyHall: View {
                                     motion: focusController.motionState,
                                     subject: subjectFilterBinding,
                                     isSettled: focusController.isSettled,
+                                    canvasWidth: containerGeo.size.width - 24,
                                     minimumHeight: max(390, availableHeight - SLArchiveRuler.compactHeight - 30),
                                     onNavigate: onNavigate
                                 )
@@ -536,28 +537,32 @@ private struct SLArchiveRuler: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background {
-            let shape = RoundedRectangle(cornerRadius: 21, style: .continuous)
-            let lightX = CGFloat(motion.continuousQ + 0.5) / CGFloat(items.count)
+            let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+            let lightX = CGFloat(motion.continuousQ + 0.5) / CGFloat(max(1, items.count))
             ZStack {
-                Color(white: 0.105)
+                LinearGradient(
+                    colors: [Color(red: 0.125, green: 0.130, blue: 0.128), Color(red: 0.082, green: 0.086, blue: 0.085)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
                 SLPocketShape()
-                    .fill(LinearGradient(colors: [.white.opacity(0.058), .white.opacity(0.014)],
+                    .fill(LinearGradient(colors: [.white.opacity(0.068), .white.opacity(0.012)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .scaleEffect(x: -1, y: 1)
-                    .offset(y: 13)
-                RadialGradient(colors: [accent.opacity(0.11), .clear],
-                               center: UnitPoint(x: lightX, y: 1.05), startRadius: 0, endRadius: 115)
+                    .offset(y: 12)
+                RadialGradient(colors: [accent.opacity(0.14), .clear],
+                               center: UnitPoint(x: lightX, y: 1.02), startRadius: 0, endRadius: 128)
                 LinearGradient(stops: [
-                    .init(color: .clear, location: 0.72),
-                    .init(color: .white.opacity(0.055), location: 0.79),
-                    .init(color: .clear, location: 0.81)
+                    .init(color: .clear, location: 0.68),
+                    .init(color: .white.opacity(0.06), location: 0.78),
+                    .init(color: .clear, location: 0.84)
                 ], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .offset(x: (lightX - 0.5) * 90)
+                .offset(x: (lightX - 0.5) * 92)
             }
             .clipShape(shape)
-            shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.18), .white.opacity(0.04)],
+            shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0.05)],
                                               startPoint: .topLeading, endPoint: .bottomTrailing),
-                               lineWidth: 0.6)
+                               lineWidth: 0.7)
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
@@ -571,34 +576,43 @@ private struct SLArchiveRuler: View {
             let interval = width / CGFloat(items.count)
             let gain = CGFloat(SLArchiveFocusController.dragStepAt393) / interval
             let x = interval * (CGFloat(motion.continuousQ) + 0.5)
+            let milestoneAmber = Color(red: 0.95, green: 0.67, blue: 0.23)
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in
                     for tick in 0...(items.count * 8) {
                         let major = tick % 8 == 4
                         let tickX = CGFloat(tick) * interval / 8
-                        let weight = max(0, 1 - abs(tickX - x) / interval)
-                        let height: CGFloat = (major ? 8 : tick % 4 == 0 ? 5 : 3) + weight * 3
-                        let mark = CGRect(x: tickX - 0.4, y: 17 - height, width: 0.8, height: height)
-                        let alpha = (major ? 0.62 : 0.25) + Double(weight) * 0.24
+                        let distSlots = abs(tickX - x) / max(1, interval)
+                        let weight = max(0, 1 - distSlots)
+                        let near = max(0, 1 - distSlots * 0.5)
+                        let height: CGFloat = (major ? 8.5 : tick % 4 == 0 ? 5.2 : 3.0) + weight * 3.2
+                        let mark = CGRect(x: tickX - 0.42, y: 18 - height, width: 0.84, height: height)
+                        let alpha = (major ? 0.64 : 0.24) + Double(weight) * 0.28
                         context.fill(Path(mark), with: .color(.white.opacity(alpha)))
                         if major {
-                            let dot = CGRect(x: tickX - 1.25, y: 1, width: 2.5, height: 2.5)
-                            context.fill(Path(ellipseIn: dot), with: .color(accent.opacity(0.22 + 0.56 * Double(weight))))
+                            let slotIdx = tick / 8
+                            let isBoundary = (slotIdx == 0 || slotIdx == items.count - 1)
+                            let dotColor = isBoundary && weight < 0.35 ? milestoneAmber : accent
+                            let dotAlpha = isBoundary ? max(0.72, 0.35 + 0.60 * Double(near)) : (0.28 + 0.64 * Double(near))
+                            let dotR: CGFloat = 1.45 + 0.45 * weight
+                            let dot = CGRect(x: tickX - dotR, y: 2.2 - dotR * 0.5, width: dotR * 2, height: dotR * 2)
+                            context.fill(Path(ellipseIn: dot), with: .color(dotColor.opacity(dotAlpha)))
                         }
                     }
                 }
-                Capsule().fill(accent).frame(width: 1.8, height: 15)
+                Capsule().fill(LinearGradient(colors: [.white, accent], startPoint: .top, endPoint: .bottom))
+                    .frame(width: 1.9, height: 15.5)
                     .overlay(alignment: .top) {
-                        Circle().fill(accent).frame(width: 5, height: 5)
-                            .overlay { Circle().strokeBorder(.white.opacity(0.65), lineWidth: 0.7) }
+                        Circle().fill(accent).frame(width: 5.5, height: 5.5)
+                            .overlay { Circle().strokeBorder(.white.opacity(0.85), lineWidth: 0.8) }
                     }
-                    .shadow(color: accent.opacity(0.68), radius: 4)
-                    .position(x: x, y: 10)
+                    .shadow(color: accent.opacity(0.75), radius: 4.5)
+                    .position(x: x, y: 10.5)
                 HStack(spacing: 0) {
                     ForEach(items) { leaf in
                         Text(leaf.code)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(leaf.index == index ? accent : .white.opacity(0.45))
+                            .font(.system(size: 10, weight: leaf.index == index ? .semibold : .medium, design: .monospaced))
+                            .foregroundStyle(leaf.index == index ? accent : .white.opacity(0.46))
                             .frame(width: interval)
                     }
                 }
@@ -630,11 +644,35 @@ private struct SLArchiveRuler: View {
     }
 }
 
+private struct SLDetailFolderFace: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let r = min(26, w * 0.07)
+        let step = min(40, w * 0.103)
+        var p = Path()
+        p.move(to: CGPoint(x: 0, y: r))
+        p.addQuadCurve(to: CGPoint(x: r, y: 0), control: .zero)
+        p.addLine(to: CGPoint(x: w * 0.25, y: 0))
+        p.addCurve(to: CGPoint(x: w * 0.50, y: step),
+                   control1: CGPoint(x: w * 0.34, y: 0),
+                   control2: CGPoint(x: w * 0.41, y: step))
+        p.addLine(to: CGPoint(x: w - r, y: step))
+        p.addQuadCurve(to: CGPoint(x: w, y: step + r), control: CGPoint(x: w, y: step))
+        p.addLine(to: CGPoint(x: w, y: rect.height - r))
+        p.addQuadCurve(to: CGPoint(x: w - r, y: rect.height), control: CGPoint(x: w, y: rect.height))
+        p.addLine(to: CGPoint(x: r, y: rect.height))
+        p.addQuadCurve(to: CGPoint(x: 0, y: rect.height - r), control: CGPoint(x: 0, y: rect.height))
+        p.closeSubpath()
+        return p
+    }
+}
+
 private struct SLArchiveDetailCanvas: View {
     let snapshot: SLStudyHallSnapshot
     @ObservedObject var motion: SLArchiveMotionState
     @Binding var subject: Int
     let isSettled: Bool
+    let canvasWidth: CGFloat
     let minimumHeight: CGFloat
     let onNavigate: (String) -> Void
 
@@ -646,24 +684,56 @@ private struct SLArchiveDetailCanvas: View {
         snapshot.items[min(snapshot.items.count - 1, max(0, Int(motion.continuousQ.rounded())))]
     }
 
+    private struct InnerSheetLayout {
+        let source: SLGlassArchiveItem
+        let layer: Int
+        let width: CGFloat
+        let height: CGFloat
+        let angleDegrees: Double
+        let offsetX: CGFloat
+        let offsetY: CGFloat
+    }
+
+    private func innerSheetLayouts(width w: CGFloat, reveal: CGFloat, drift: CGFloat) -> [InnerSheetLayout] {
+        let angles: [Double] = [-4.6, -2.1, -0.35]
+        let xRatios: [CGFloat] = [0.095, 0.248, 0.415]
+        let yRatios: [CGFloat] = [0.54, 0.39, 0.22]
+        let widths: [CGFloat] = [w * 0.45, w * 0.47, w * 0.50]
+        return (0..<3).map { layer in
+            let source = snapshot.items[(item.index + snapshot.items.count + layer - 2) % snapshot.items.count]
+            let parallax = reduceMotion ? 0 : drift * (6 + CGFloat(layer) * 9)
+            return InnerSheetLayout(
+                source: source,
+                layer: layer,
+                width: widths[layer],
+                height: reveal + 78,
+                angleDegrees: reduceMotion ? 0 : angles[layer],
+                offsetX: w * xRatios[layer] - parallax,
+                offsetY: reveal * yRatios[layer]
+            )
+        }
+    }
+
     var body: some View {
-        let accent = SLArchiveOpticalPalette.lightColor(SLGlassArchiveProjection.lightSource)
+        let accent = Color(red: 0.67, green: 1.0, blue: 0.82)
         let drift = CGFloat(motion.continuousQ - Double(item.index))
-        let glide = reduceMotion ? 0 : CGFloat(sin(motion.continuousQ * 2 * .pi)) * 0.32
+        let glide = reduceMotion ? 0 : CGFloat(sin(motion.continuousQ * 2 * .pi)) * 0.30
         let activity = snapshot.activity(for: item)
-        let reveal = min(148, max(108, minimumHeight * 0.23))
+        let reveal = min(112, max(72, canvasWidth * 0.215))
+        let inset = min(24, max(16, canvasWidth * 0.056))
 
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .top) {
                 Button { onNavigate(item.route) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 7) {
-                            Text(item.title).font(.title2.weight(.semibold))
-                            Image(systemName: "arrow.up.right").font(.footnote.weight(.medium))
+                            Text(item.title).font(.title3.weight(.semibold))
+                            Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold))
+                                .foregroundStyle(accent.opacity(0.92))
                         }
                         Text(item.floatingCaption)
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.78))
+                            .foregroundStyle(.white.opacity(0.80))
                             .lineLimit(1).minimumScaleFactor(0.76)
                     }
                     .frame(minHeight: 44)
@@ -676,88 +746,176 @@ private struct SLArchiveDetailCanvas: View {
                     if let id = item.fixedSubjectID {
                         Text(SLStudyHallSnapshot.shortSubjectName(for: id))
                             .font(.caption.weight(.medium))
+                            .frame(minHeight: 32)
                             .accessibilityIdentifier("archive-fixed-subject")
                     } else {
                         SLArchiveSubjectMenu(subject: $subject)
                     }
                 }
-                .padding(.horizontal, 11)
-                .background { Capsule().fill(.black.opacity(0.15)).frame(height: 26) }
+                .padding(.horizontal, 12)
+                .background {
+                    Capsule()
+                        .fill(Color.black.opacity(0.22))
+                        .overlay { Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.65) }
+                        .frame(height: 28)
+                }
                 .fixedSize()
+                .padding(.top, min(32, canvasWidth * 0.078))
             }
 
-            dailyProgress(count: activity.today, accent: accent)
+            dailyProgress(count: activity.today, item: item, accent: accent)
 
             Button { onNavigate(item.route) } label: {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(item.detailLine)
-                        .font(.footnote.weight(.medium))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Rectangle().fill(.white.opacity(0.17)).frame(height: 1 / displayScale)
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.icon)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(width: 34, height: 34)
+                            .background(
+                                Circle()
+                                    .fill(Color(red: 0.05, green: 0.24, blue: 0.15).opacity(0.72))
+                                    .overlay { Circle().strokeBorder(accent.opacity(0.38), lineWidth: 0.75) }
+                            )
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.detailLine)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.96))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(item.metricSummary)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.76))
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background {
+                        let rowShape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+                        rowShape.fill(LinearGradient(
+                            colors: [.white.opacity(0.12), Color(red: 0.03, green: 0.16, blue: 0.10).opacity(0.34)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                        rowShape.strokeBorder(LinearGradient(
+                            colors: [.white.opacity(0.28), .white.opacity(0.07)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ), lineWidth: 1.1 / displayScale)
+                    }
+
                     SLArchiveModuleDetailBody(payload: item.detailPayload, accent: accent)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, minHeight: max(128, minimumHeight - reveal - 250), alignment: .leading)
-                .background {
-                    let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    shape.fill(LinearGradient(colors: [.white.opacity(0.14), .white.opacity(0.045)],
-                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                    shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.44), .white.opacity(0.08)],
-                                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                                       lineWidth: 0.7)
+                        .environment(\.colorScheme, .dark)
+                        .padding(15)
+                        .frame(maxWidth: .infinity, minHeight: max(96, minimumHeight - reveal - 360), alignment: .leading)
+                        .background {
+                            let pane = RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            pane.fill(LinearGradient(
+                                colors: [.white.opacity(0.10), Color(red: 0.02, green: 0.13, blue: 0.08).opacity(0.38)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ))
+                            pane.strokeBorder(LinearGradient(
+                                colors: [.white.opacity(0.25), .white.opacity(0.05), .white.opacity(0.12)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ), lineWidth: 1.2 / displayScale)
+                        }
                 }
                 .contentShape(Rectangle())
             }
             .disabled(!isSettled)
-            .offset(x: reduceMotion ? 0 : -drift * 24)
-            .opacity(reduceMotion ? 1 : 1 - Double(min(1, abs(drift) * 2)))
+            .offset(x: reduceMotion ? 0 : -drift * 22)
+            .opacity(reduceMotion ? 1 : 1 - Double(min(1, abs(drift) * 1.9)))
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 statistic("待背闪卡", value: "\(activity.due)", icon: "rectangle.on.rectangle", route: "/flashcards")
-                Rectangle().fill(.white.opacity(0.19)).frame(width: 1 / displayScale, height: 30)
+                Rectangle().fill(.white.opacity(0.18)).frame(width: 1 / displayScale, height: 28)
                 statistic("正确率", value: activity.accuracyText, icon: "chart.line.uptrend.xyaxis", route: "/history")
             }
-            .padding(.vertical, 8)
-            .background(.black.opacity(0.13), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background {
+                let foot = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                foot.fill(Color.black.opacity(0.18))
+                foot.strokeBorder(.white.opacity(0.12), lineWidth: 0.7)
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-        .padding(.horizontal, 18)
-        .padding(.top, 28)
-        .padding(.bottom, 18)
+        .shadow(color: .black.opacity(0.16), radius: 1.2, y: 1)
+        .padding(.horizontal, inset)
+        .padding(.top, inset)
+        .padding(.bottom, 14)
         .frame(maxWidth: .infinity, minHeight: minimumHeight - reveal, alignment: .topLeading)
-        .background { folderFront(accent: accent, drift: glide) }
+        .background { folderFront(drift: glide, rawDrift: drift, reveal: reveal) }
         .padding(.top, reveal)
-        .background { folderBack(accent: accent, drift: glide, reveal: reveal) }
+        .background { folderBack(drift: glide, rawDrift: drift, reveal: reveal) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("archive-detail")
     }
 
-    private func dailyProgress(count: Int, accent: Color) -> some View {
+    private func dailyProgress(count: Int, item: SLGlassArchiveItem, accent: Color) -> some View {
         let goal = max(1, snapshot.dailyGoal)
-        let fraction = CGFloat(min(goal, count)) / CGFloat(goal)
-        return Button { onNavigate("/practice") } label: {
+        let todayFraction = CGFloat(min(goal, count)) / CGFloat(goal)
+        let isPractice = item.kind == .practice
+        let displayFraction = isPractice
+            ? todayFraction
+            : min(1.0, max(0.0, CGFloat(item.progressFraction)))
+        let targetRoute = isPractice ? "/practice" : item.route
+        let leftLabel = isPractice ? "今日刷题" : "\(item.title)里程碑 · 今日 \(count)/\(goal)"
+        let rightLabel = isPractice ? "\(count) / \(goal)" : item.shortBadge
+
+        return Button { onNavigate(targetRoute) } label: {
             VStack(spacing: 9) {
                 HStack(spacing: 6) {
-                    Text("今日刷题")
-                    Spacer()
-                    Text("\(count) / \(goal)").monospacedDigit()
+                    Text(leftLabel)
+                        .foregroundStyle(.white.opacity(0.88))
+                    Spacer(minLength: 6)
+                    Text(rightLabel)
+                        .monospacedDigit()
+                        .foregroundStyle(accent.opacity(0.96))
                     Image(systemName: "arrow.up.right").font(.caption2)
+                        .foregroundStyle(.white.opacity(0.75))
                 }
                 .font(.footnote.weight(.medium))
-                GeometryReader { geo in
-                    let x = max(0, geo.size.width - 8) * fraction + 4
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.black.opacity(0.26)).frame(height: 3)
-                        Capsule().fill(.white.opacity(0.22)).frame(height: 1)
-                        Capsule().fill(LinearGradient(colors: [accent, .white], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: count == 0 ? 0 : x, height: 3)
-                        Circle().fill(.white).frame(width: 8, height: 8)
-                            .shadow(color: accent, radius: 4)
-                            .offset(x: x - 4)
+                Canvas { context, size in
+                    let end = max(8, size.width - 4)
+                    let x = 4 + (end - 4) * displayFraction
+                    var dotted = Path()
+                    dotted.move(to: CGPoint(x: x, y: 3))
+                    dotted.addLine(to: CGPoint(x: end, y: 3))
+                    context.stroke(
+                        dotted,
+                        with: .color(.white.opacity(0.56)),
+                        style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [0.4, 3.6])
+                    )
+                    if displayFraction > 0.005 {
+                        let solidRect = CGRect(x: 0, y: 2, width: x, height: 2.0)
+                        context.fill(
+                            Path(roundedRect: solidRect, cornerRadius: 1),
+                            with: .linearGradient(
+                                Gradient(colors: [accent.opacity(0.75), .white]),
+                                startPoint: CGPoint(x: 0, y: 3),
+                                endPoint: CGPoint(x: x, y: 3)
+                            )
+                        )
                     }
+                    let endDot = CGRect(x: end - 1.6, y: 1.4, width: 3.2, height: 3.2)
+                    context.fill(Path(ellipseIn: endDot), with: .color(.white.opacity(0.45)))
+
+                    var marker = Path()
+                    marker.move(to: CGPoint(x: x - 4.2, y: 1.2))
+                    marker.addLine(to: CGPoint(x: x + 4.2, y: 1.2))
+                    marker.addLine(to: CGPoint(x: x, y: 8.2))
+                    marker.closeSubpath()
+                    context.fill(marker, with: .color(.white))
                 }
-                .frame(height: 8)
+                .shadow(color: accent.opacity(0.62), radius: 3.5)
+                .frame(height: 9)
                 .accessibilityHidden(true)
             }
             .frame(minHeight: 44)
@@ -771,7 +929,7 @@ private struct SLArchiveDetailCanvas: View {
                 Image(systemName: icon)
                     .font(.subheadline.weight(.medium))
                     .frame(width: 30, height: 30)
-                    .background(.white.opacity(0.09), in: Circle())
+                    .background(.white.opacity(0.10), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.caption2).foregroundStyle(.white.opacity(0.74))
                     Text(value).font(.headline.monospacedDigit())
@@ -783,120 +941,230 @@ private struct SLArchiveDetailCanvas: View {
         }
     }
 
-    private func folderFront(accent: Color, drift: CGFloat) -> some View {
-        let edge = SLPocketShape()
-        let dark = SLArchiveOpticalPalette.darkColor(SLGlassArchiveProjection.lightSource)
-        return ZStack {
-            if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
-            dark.opacity(reduceTransparency ? 1 : 0.62)
-            LinearGradient(colors: [accent.opacity(0.50), accent.opacity(0.24), .black.opacity(0.27)],
-                           startPoint: .topTrailing, endPoint: .bottomLeading)
-            if !reduceTransparency {
-                RadialGradient(colors: [Color(red: 0.63, green: 1, blue: 0.82).opacity(0.27),
-                                        accent.opacity(0.21), .clear],
-                               center: UnitPoint(x: 0.57 + 0.21 * drift, y: 0.025),
-                               startRadius: 0, endRadius: 242)
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0.08),
-                    .init(color: .white.opacity(0.13), location: 0.27),
-                    .init(color: .clear, location: 0.39),
-                    .init(color: .white.opacity(0.055), location: 0.63),
-                    .init(color: .clear, location: 0.73)
-                ], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .offset(x: drift * 70)
+    private func folderFront(drift: CGFloat, rawDrift: CGFloat, reveal: CGFloat) -> some View {
+        let face = SLDetailFolderFace()
+        let deepEdge = Color(red: 0.065, green: 0.365, blue: 0.218)
+        let jadeCore = Color(red: 0.215, green: 0.575, blue: 0.388)
+        let bottomPine = Color(red: 0.032, green: 0.165, blue: 0.102)
+
+        return GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = max(1, geo.size.height)
+            let sheets = innerSheetLayouts(width: w, reveal: reveal, drift: rawDrift)
+
+            ZStack(alignment: .topLeading) {
+                // Base translucent deep-emerald glass body
+                LinearGradient(
+                    stops: [
+                        .init(color: deepEdge, location: 0.02),
+                        .init(color: jadeCore, location: min(0.88, max(0.18, 0.48 + drift * 0.16))),
+                        .init(color: deepEdge, location: 0.98)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .opacity(reduceTransparency ? 1.0 : 0.88)
+
+                // Optical under-lip transmission: blurred continuation of the 3 inner glass sheets fading into the emerald pocket
+                if !reduceTransparency {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(0..<sheets.count, id: \.self) { idx in
+                            let spec = sheets[idx]
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.58, green: 0.98, blue: 0.78).opacity(0.30 + Double(idx) * 0.07),
+                                            Color(red: 0.18, green: 0.62, blue: 0.41).opacity(0.12)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.35), lineWidth: 1.0)
+                                }
+                                .frame(width: spec.width, height: spec.height)
+                                .rotationEffect(.degrees(spec.angleDegrees), anchor: .topLeading)
+                                .offset(x: spec.offsetX, y: spec.offsetY - reveal + 3.5)
+                        }
+                    }
+                    .blur(radius: 9.5)
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .white.opacity(0.82), location: 0.0),
+                                .init(color: .white.opacity(0.34), location: 0.20),
+                                .init(color: .clear, location: 0.46)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+
+                    RadialGradient(
+                        colors: [Color(red: 0.66, green: 1.0, blue: 0.83).opacity(0.24), .clear],
+                        center: UnitPoint(x: 0.48 + drift * 0.16, y: 0.04),
+                        startRadius: 2,
+                        endRadius: w * 0.46
+                    )
+                }
+
+                // Vertical Beer-Lambert depth falloff into shadowed emerald base
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: bottomPine.opacity(0.45), location: 0.48),
+                        .init(color: bottomPine.opacity(0.86), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
+            .frame(width: w, height: h)
+            .clipShape(face)
+            .overlay {
+                face.stroke(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.86), location: 0.0),
+                            .init(color: Color(red: 0.76, green: 1.0, blue: 0.88).opacity(0.62), location: 0.36),
+                            .init(color: .white.opacity(0.20), location: 0.72),
+                            .init(color: .white.opacity(0.08), location: 1.0)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 2.2 / displayScale
+                )
+            }
+            .shadow(color: .black.opacity(0.26), radius: 8, y: -2)
         }
-        .clipShape(edge)
-        .overlay {
-            edge.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.86), accent.opacity(0.45), .white.opacity(0.16)],
-                               startPoint: .topTrailing, endPoint: .bottomLeading),
-                lineWidth: 1.6 / displayScale
-            )
-        }
-        .scaleEffect(x: -1, y: 1)
-        .shadow(color: .black.opacity(0.24), radius: 8, y: -2)
+        .allowsHitTesting(false)
     }
 
-    private func folderBack(accent: Color, drift: CGFloat, reveal: CGFloat) -> some View {
+    private func folderBack(drift: CGFloat, rawDrift: CGFloat, reveal: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         return GeometryReader { geo in
-            let w = geo.size.width
-            let top = geo.frame(in: .named("sl-hall-scroll")).minY
-            let visible = minimumHeight + SLArchiveRuler.compactHeight + 30 - top
-            let rise = reduceMotion ? CGFloat(1) : SLStudyLaunchGeometry.smoothstep(
-                edge0: 0, edge1: 2.7 * reveal, x: visible
-            )
+            let w = max(1, geo.size.width)
+            let sheets = innerSheetLayouts(width: w, reveal: reveal, drift: rawDrift)
             ZStack(alignment: .topLeading) {
-                SLArchiveOpticalPalette.darkColor(SLGlassArchiveProjection.lightSource)
-                RadialGradient(colors: [accent.opacity(0.78), accent.opacity(0.18), .clear],
-                               center: UnitPoint(x: 0.36 + 0.21 * rise + 0.18 * drift, y: 0.18),
-                               startRadius: 0, endRadius: w * 0.59)
-                ForEach(0..<3, id: \.self) { layer in
-                    let t = CGFloat(layer)
-                    let source = snapshot.items[(item.index + snapshot.items.count + layer - 2) % snapshot.items.count]
-                    let opened = SLStudyLaunchGeometry.smoothstep(edge0: t * 0.09, edge1: 0.82 + t * 0.09, x: rise)
-                    let shift = w * (0.24 + (t - 1) * 0.16 * opened) - drift * (7 + t * 10)
-                    let elevation = reveal * (0.37 - 0.11 * t + 0.52 * (1 - opened))
-                    insert(source, layer: layer, width: w * 0.52, height: reveal + 36)
-                        .rotationEffect(.degrees(Double(layer - 2) * 4.6 * Double(opened)))
-                        .offset(x: shift, y: elevation)
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.036, green: 0.185, blue: 0.114),
+                        Color(red: 0.022, green: 0.115, blue: 0.072)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                if !reduceTransparency {
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.18, green: 0.64, blue: 0.41).opacity(0.56),
+                            Color(red: 0.07, green: 0.34, blue: 0.21).opacity(0.22),
+                            .clear
+                        ],
+                        center: UnitPoint(x: 0.54 + drift * 0.14, y: 0.24),
+                        startRadius: 4,
+                        endRadius: w * 0.62
+                    )
+                }
+                ForEach(0..<sheets.count, id: \.self) { idx in
+                    let spec = sheets[idx]
+                    insert(spec.source, layer: spec.layer, width: spec.width, height: spec.height)
+                        .rotationEffect(.degrees(spec.angleDegrees), anchor: .topLeading)
+                        .offset(x: spec.offsetX, y: spec.offsetY)
                 }
             }
             .frame(width: w, height: geo.size.height)
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.37), .white.opacity(0.08)],
-                                                  startPoint: .topLeading, endPoint: .bottomTrailing),
-                                   lineWidth: 0.7)
-                    .allowsHitTesting(false)
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.32), .white.opacity(0.07)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
             }
         }
     }
 
     private func insert(_ source: SLGlassArchiveItem, layer: Int, width: CGFloat, height: CGFloat) -> some View {
         let sheet = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let light = Double(layer) * 0.065
+        let isFrontSheet = (layer == 2)
+        let light = Double(layer) * 0.052
         return Button { onNavigate(source.route) } label: {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 8) {
-                    Image(systemName: source.icon)
-                    if layer == 2 {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(isFrontSheet ? source.title : source.code)
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(.white.opacity(isFrontSheet ? 0.18 : 0.12), in: Capsule())
+                    if !isFrontSheet {
                         Text(source.title)
-                        Spacer(minLength: 2)
-                        Image(systemName: "arrow.up.right").font(.caption2)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    Spacer(minLength: 2)
+                    if isFrontSheet {
+                        Image(systemName: "arrow.up.right.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.94))
+                            .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
                     }
                 }
-                .font(.caption.weight(.semibold))
-                Text(layer == 2 ? source.shortBadge : source.code)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
-                if layer == 2 {
-                    Text(source.floatingCaption)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.70))
+                if isFrontSheet {
+                    Text(source.inspectHighlights.first ?? source.shortBadge)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.88))
                 }
+                HStack(spacing: 5) {
+                    Capsule()
+                        .fill(.white.opacity(isFrontSheet ? 0.34 : 0.20))
+                        .frame(width: width * (isFrontSheet ? 0.42 : 0.30), height: 2.6)
+                    Capsule()
+                        .fill(.white.opacity(isFrontSheet ? 0.18 : 0.11))
+                        .frame(width: width * 0.20, height: 2.6)
+                }
+                .padding(.top, 1)
             }
             .lineLimit(1).minimumScaleFactor(0.72)
             .foregroundStyle(.white)
-            .padding(14)
+            .padding(.horizontal, 11)
+            .padding(.top, 10)
             .frame(width: width, height: height, alignment: .topLeading)
             .background {
-                sheet.fill(Color(red: 0.025, green: 0.25, blue: 0.17).opacity(reduceTransparency ? 1 : 0.68))
-                sheet.fill(LinearGradient(colors: [.white.opacity(0.24 + light), .white.opacity(0.04), .white.opacity(0.085 + light)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                sheet.fill(RadialGradient(colors: [.mint.opacity(0.19), .clear],
-                                          center: .topTrailing, startRadius: 0, endRadius: width))
-                sheet.strokeBorder(LinearGradient(colors: [.white.opacity(0.86), .white.opacity(0.25)],
-                                                  startPoint: .topLeading, endPoint: .bottomTrailing),
-                                   lineWidth: 0.85)
+                sheet.fill(
+                    Color(red: 0.06, green: 0.30, blue: 0.19)
+                        .opacity(reduceTransparency ? 0.96 : (0.54 + Double(layer) * 0.06))
+                )
+                sheet.fill(LinearGradient(stops: [
+                    .init(color: .white.opacity(0.22 + light), location: 0.0),
+                    .init(color: .white.opacity(0.28 + light), location: 0.22),
+                    .init(color: .white.opacity(0.10), location: 0.50),
+                    .init(color: .white.opacity(0.18 + light * 0.5), location: 0.68),
+                    .init(color: .white.opacity(0.06), location: 0.92)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                sheet.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(isFrontSheet ? 0.88 : 0.68), .white.opacity(0.16)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: isFrontSheet ? 0.95 : 0.75
+                )
             }
             .contentShape(sheet)
         }
         .buttonStyle(.plain)
         .disabled(!isSettled)
         .accessibilityLabel(source.ctaTitle)
-        .shadow(color: .black.opacity(0.32), radius: 6 + CGFloat(layer), x: -4, y: 3)
+        .shadow(color: .black.opacity(0.34), radius: 6 + CGFloat(layer) * 1.5, x: -4, y: 3)
     }
 }
 

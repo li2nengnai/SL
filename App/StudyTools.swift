@@ -201,7 +201,8 @@ struct Knowledge: View {
                     if tab == 0 {
                         Button {
                             let id = (model.progress.notes.map(\.id).min() ?? 0) - 1
-                            editor = Article(id: id, subject_id: subject == 0 ? -1 : subject,
+                            let defaultSubject = expandedPocketSubjectID ?? (subject == 0 ? 1 : subject)
+                            editor = Article(id: id, subject_id: defaultSubject,
                                              title: "", raw_text_md: "")
                         } label: {
                             Image(systemName: "plus").frame(width: 44, height: 44)

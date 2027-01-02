@@ -613,16 +613,66 @@ extension Learning {
         }
         precondition(minReboundPull >= -Double(SLNotePocketGeometry.maxReboundOvershootPt) - 1e-6)
 
-        // Reverse-staggered collapse returns all cards to 0 and stops display link
+        // Reverse-staggered collapse dips with B07 ~6px floor settle overshoot before resting at 0 and stopping display link
         pocketCtrl.setExpanded(false, reduceMotion: false, now: pocketClock)
+        var minCollapseExpand: Double = 1.0
         for _ in 0..<180 {
             pocketClock += (1.0 / 120.0)
             pocketCtrl.advanceClock(to: pocketClock)
+            minCollapseExpand = min(minCollapseExpand, pocketCtrl.cardStates[topCard.articleID]?.expand ?? 1.0)
         }
+        precondition(minCollapseExpand < -0.025 && minCollapseExpand >= SLNotePocketGeometry.maxCollapseSinkRatio - 1e-6)
         precondition(!pocketCtrl.isExpanded && !pocketCtrl.isAnimating)
         for art in sampleNotes {
             precondition(abs(pocketCtrl.cardStates[art.id]?.expand ?? 1.0) < 0.01)
         }
+
+        // B04 peak elastic fan overshoot, B05 selection reorder on drop, and B06 lip concealment lock/unlock
+        pocketCtrl.setExpanded(true, reduceMotion: false, now: pocketClock)
+        var peakFanExpand: Double = 0.0
+        for _ in 0..<180 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+            peakFanExpand = max(peakFanExpand, pocketCtrl.cardStates[topCard.articleID]?.expand ?? 0.0)
+        }
+        precondition(peakFanExpand > 1.08 && peakFanExpand <= SLNotePocketGeometry.maxExpandOvershootRatio + 1e-6)
+        let rearCardID = sampleNotes[1].id
+        precondition(!pocketCtrl.tapCard(articleID: rearCardID, reduceMotion: false, now: pocketClock))
+        pocketClock += 0.055
+        pocketCtrl.advanceClock(to: pocketClock)
+        let earlyExtract = pocketCtrl.buildRenderCards(articles: sampleNotes, pocketWidthPt: pocketW)
+        if let extracting = earlyExtract.first(where: { $0.articleID == rearCardID }) {
+            // B05: Early upward pull holds fan angle (< -4.5°) before crossing lip and rotating to 0°
+            precondition(extracting.angleRadians * 180.0 / .pi < -4.5)
+        }
+        for _ in 0..<80 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+        }
+        pocketCtrl.dropLiftedCard(reduceMotion: false, now: pocketClock)
+        for _ in 0..<140 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+        }
+        precondition(pocketCtrl.orderedArticleIDs.last == rearCardID)
+        let reorderedFan = pocketCtrl.buildRenderCards(articles: sampleNotes, pocketWidthPt: pocketW)
+        precondition(reorderedFan.last?.articleID == rearCardID && (reorderedFan.last?.angleRadians ?? 0) > 0.18)
+
+        // B06: Concealing (locking) pocket retracts all card peeks below the lip; unlocking restores peek
+        pocketCtrl.setConcealed(true, reduceMotion: false, now: pocketClock)
+        for _ in 0..<160 {
+            pocketClock += (1.0 / 120.0)
+            pocketCtrl.advanceClock(to: pocketClock)
+        }
+        precondition(pocketCtrl.isConcealed && !pocketCtrl.isExpanded && abs(pocketCtrl.concealProgress - 1.0) < 0.01)
+        let concealedCards = pocketCtrl.buildRenderCards(articles: sampleNotes, pocketWidthPt: pocketW)
+        for card in concealedCards {
+            let candidatePt = SLNotePocketGeometry.exposedTapPoint(for: card, pocketBottomCenter: pocketBottomCenter)
+            precondition(SLNotePocketGeometry.hitTestExposedCard(point: candidatePt, cards: concealedCards, pocketOriginLT: pocketOriginLT, pocketWidth: pocketW, pocketBottomCenter: pocketBottomCenter) == nil)
+        }
+        pocketCtrl.setConcealed(false, reduceMotion: true, now: pocketClock)
+        precondition(!pocketCtrl.isConcealed && abs(pocketCtrl.concealProgress) < 1e-6)
+
         // Reduce Motion immediate path leaves zero active clock
         pocketCtrl.setExpanded(true, reduceMotion: true, now: pocketClock)
         precondition(pocketCtrl.isExpanded && !pocketCtrl.isAnimating)

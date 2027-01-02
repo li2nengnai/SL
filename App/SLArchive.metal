@@ -684,7 +684,7 @@ inline float pocketHash21(float2 p) {
 // Analytical right-ear lip curve shared verbatim with Swift `SLNotePocketGeometry` (Spec 7.2).
 // Returns lip Y in pocket-local y-down coords where y=0 is the raised right ear and y=earRaise is the left shoulder.
 inline void evalRightEarLip(float localX, float pocketW, thread float &lipY, thread float &dLipDx) {
-    float earRaise = 0.065 * pocketW;
+    float earRaise = 0.0624 * pocketW;
     float t = clamp(localX / max(pocketW, 1.0), 0.0, 1.0);
     if (t <= 0.39) {
         lipY = earRaise;
@@ -728,13 +728,11 @@ inline float sdFrontPocketOuter(float2 pFromLeftTop, float pocketW, float wallH,
     return max(boxSDF, -dFromLip);
 }
 
-// Signed distance to pocket bottom + side bounds used to strictly clip card bottoms inside the bag.
+// Let the top corners clear the sides during the fan. Only the rounded foot seals the pocket.
 inline float pocketCardClip(float2 p, float2 bottomCenter, float2 size, float botR) {
     float2 q = float2(abs(p.x - bottomCenter.x) - size.x * 0.5, p.y - bottomCenter.y) + botR;
     float bottom = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - botR;
-    float lipY, slope;
-    evalRightEarLip(p.x - bottomCenter.x + size.x * 0.5, size.x, lipY, slope);
-    return min(bottom, p.y - bottomCenter.y + size.y - lipY);
+    return min(bottom, p.y - bottomCenter.y + size.y * 0.30);
 }
 
 } // namespace slpocket
@@ -757,7 +755,7 @@ fragment float4 slPocket_backWallFragment(
     float backH = wallH + backExtra;
     float topR = u.pocketOriginAndR.z;
     float x = (screenPt.x - botCenter.x) / pocketW + 0.5;
-    backH -= 0.052 * pocketW * smoothstep(0.46, 0.62, x);
+    backH -= 0.0624 * pocketW * smoothstep(0.51, 0.67, x);
     float2 center = float2(botCenter.x, botCenter.y - backH * 0.5);
     float2 local = screenPt - center;
     float r = (local.y > 0.0) ? botR : topR;
@@ -769,13 +767,14 @@ fragment float4 slPocket_backWallFragment(
     }
 
     float isDark = u.bagColorAndFlags.w;
-    float3 backTint = mix(u.bagColorAndFlags.rgb * (isDark > 0.5 ? 0.62 : 0.88), float3(0.015, 0.014, 0.018), isDark > 0.5 ? 0.35 : 0.06);
     float vGrad = smoothstep(-backH * 0.5, backH * 0.5, local.y);
-    float3 col = backTint * mix(1.04, 0.88, vGrad);
     float pearl = smoothstep(0.70, 0.88, u.bagColorAndFlags.b);
-    float film = 5.4 * (x - 0.42 * vGrad - 0.13 * u.extraParams.w);
-    float3 iridescence = cos(float3(film) + float3(2.4, 1.1, 0.0));
-    col += (1.0 - vGrad) * mix(float3(0.065, 0.013, 0.018), iridescence * 0.105, pearl);
+    float film = 11.7 * (x - 0.38 * vGrad - 0.045 * u.extraParams.w);
+    float3 silk = float3(0.79, 0.83, 0.94) + 0.095 * cos(float3(film) + float3(2.8, 1.35, 0.0));
+    float3 peach = mix(float3(0.83, 0.34, 0.42), float3(1.0, 0.63, 0.42), x);
+    float3 darkEmber = mix(float3(0.32, 0.060, 0.028), float3(0.14, 0.022, 0.026), smoothstep(0.06, 0.72, x));
+    float3 tint = mix(mix(peach, silk, pearl), darkEmber, isDark);
+    float3 col = mix(tint, u.bagColorAndFlags.rgb, vGrad);
     float ridge = 1.0 - smoothstep(0.0, max(0.65, aa), abs(d));
     col += (1.0 - vGrad) * ridge * mix(0.32, 0.12, isDark);
     return float4(col * mask, mask);
@@ -843,16 +842,17 @@ fragment float4 slPocket_cardFragment(
     float clipD = pocketCardClip(in.screenPt, c.pocketOriginAndR.xy, c.canvasAndPocket.zw, c.pocketOriginAndR.z);
     float clipMask = 1.0 - smoothstep(-max(fwidth(clipD), 0.36), 0.0, clipD);
     float lift = c.highlightFlags.x;
-    float2 drop = float2(0.55 + lift, 1.1 + lift * 2.7);
+    float unit = c.canvasAndPocket.z / 276.0;
+    float2 drop = float2(0.6 + lift, 1.5 + lift * 3.0) * unit;
     float shadowD = slarchive::sdRoundedBox(in.localPt - drop, halfSize, c.pocketOriginAndR.w);
-    float penumbra = max(0.0, shadowD) / (1.55 + 3.1 * lift);
-    float shadow = mix(0.39, 0.48, lift) * exp(-penumbra * penumbra);
+    float penumbra = max(0.0, shadowD) / ((1.9 + 3.3 * lift) * unit);
+    float shadow = mix(0.52, 0.63, lift) * exp(-penumbra * penumbra);
     float3 col = coverTex.sample(linSampler, in.uv).rgb;
     float edge = 1.0 - smoothstep(0.0, aa * 1.6, abs(d));
     col *= 1.0 - 0.09 * smoothstep(0.65, 1.0, in.uv.y);
     float sheen = in.uv.x + 0.38 * in.uv.y - (1.27 - 1.06 * lift);
     col += edge * (0.084 + 0.15 * lift);
-    col += (0.012 + lift * 0.091) * exp(-23.0 * sheen * sheen);
+    col += (0.003 + lift * 0.046) * exp(-23.0 * sheen * sheen);
     float alpha = clipMask * c.cardSizeAndBend.w;
     return float4(col * mask, mask + shadow * (1.0 - mask)) * alpha;
 }
@@ -862,9 +862,9 @@ fragment float4 slPocket_compositeFragment(
     SLArchiveFullscreenOut in [[stage_in]],
     constant PocketGlobalUniforms &u [[buffer(0)]],
     texture2d<float> cardsSharpTex [[texture(0)]],
-    texture2d<float> g24Tex [[texture(1)]],
-    texture2d<float> g8Tex [[texture(2)]],
-    texture2d<float> g19Tex [[texture(3)]]
+    texture2d<float> seamTex [[texture(1)]],
+    texture2d<float> bodyTex [[texture(2)]],
+    texture2d<float> lipTex [[texture(3)]]
 ) {
     constexpr sampler linSampler(address::clamp_to_edge, filter::linear);
 
@@ -912,47 +912,43 @@ fragment float4 slPocket_compositeFragment(
     float2 refractPt = lipInwardNorm * (1.65 * unitScale * refractWeight);
     float2 sampleUV = clamp((screenPt + refractPt) / max(canvasPt, float2(1.0)), float2(0.002), float2(0.998));
 
-    // Exact Spec 7.3 three-zone continuous Gaussian blend from real CardsScene pre-filters
-    // Fill Gaussian boundary tails (alpha < 1) with bagCol so light bags never pick up dark fringes
-    float3 bagCol = u.bagColorAndFlags.rgb;
-    float4 g24s = g24Tex.sample(linSampler, sampleUV);
-    float4 g8s  = g8Tex.sample(linSampler, sampleUV);
-    float4 g19s = g19Tex.sample(linSampler, sampleUV);
-    float3 g24 = g24s.rgb + bagCol * (1.0 - saturate(g24s.a));
-    float3 g8  = g8s.rgb  + bagCol * (1.0 - saturate(g8s.a));
-    float3 g19 = g19s.rgb + bagCol * (1.0 - saturate(g19s.a));
-
+    float3 bagCol = max(u.bagColorAndFlags.rgb, float3(1e-5));
+    float4 seam = seamTex.sample(linSampler, sampleUV);
+    float4 body = bodyTex.sample(linSampler, sampleUV);
+    float4 mouth = lipTex.sample(linSampler, sampleUV);
+    float3 seamRGB = seam.rgb + bagCol * (1.0 - saturate(seam.a));
     float v = d / wallH;
     float x = pLT.x / pocketW;
     float rise = u.extraParams.z;
-    float3 transmitted = mix(g24, g8, smoothstep(0.0, 0.095, v));
-    transmitted = mix(transmitted, g19, smoothstep(0.055, 0.39, v));
+    // The measured edge narrows from 19 to 14 px even as contrast drops by more than half.
+    float4 field = mix(mouth, body, smoothstep(0.08, 0.28, v));
+    float3 transmitted = field.rgb + bagCol * (1.0 - saturate(field.a));
     float lum = dot(transmitted, float3(0.2126, 0.7152, 0.0722));
-    transmitted = max(float3(0), mix(float3(lum), transmitted, 1.32));
-    float haze = smoothstep(0.04, 0.63, v);
-    float coat = mix(mix(0.13, 0.95, haze), mix(0.53, 0.974, haze), isDarkBag);
-    float3 wallRGB = mix(transmitted, bagCol, coat);
-    // The broad reflection follows the fan. A narrower reflection crosses it as a card lifts.
+    transmitted = max(float3(1e-5), mix(float3(lum), transmitted, 1.16));
+    float coat = 0.045 + 0.70 * smoothstep(0.0, 0.38, v) + 0.23 * smoothstep(0.36, 0.66, v);
+    float3 day = mix(sqrt(transmitted), sqrt(bagCol), coat);
+    float3 night = mix(bagCol, transmitted, 0.16 * exp(-3.2 * v));
+    float3 wallRGB = mix(day * day, night, isDarkBag);
     float skew = x - 0.29 * v;
     float sheen = skew - (0.13 + 0.39 * u.extraParams.w);
     float flash = skew - (0.93 - 0.91 * rise);
-    float frost = 0.019 + 0.063 * exp(-17.0 * sheen * sheen);
-    frost += 0.10 * rise * exp(-130.0 * flash * flash);
-    wallRGB += frost * mix(1.0, 0.118, isDarkBag);
+    float frost = 0.032 * exp(-17.0 * sheen * sheen) + 0.052 * rise * exp(-130.0 * flash * flash);
+    wallRGB += frost * mix(1.0, 0.042, isDarkBag);
     float inner = max(0.0, -wallSDF) / unitScale;
+    float foot = smoothstep(0.86, 1.0, pLT.y / wallH);
     float bevel = exp(-inner / 2.8);
-    wallRGB += bevel * mix(0.16, 0.024, isDarkBag);
+    wallRGB += bevel * mix(0.15, 0.024, isDarkBag);
+    wallRGB += foot * exp(-abs(inner - 2.2)) * mix(0.20, 0.082, isDarkBag);
 
-    float pxPt = 1.0 / pxPerPt;
-    float thickness = max(aa * 1.25, 1.5 * pxPt);
+    float thickness = max(aa, 1.23 * unitScale);
     float rim = 1.0 - smoothstep(0.0, thickness, abs(wallSDF));
-    float lip = 1.0 - smoothstep(0.0, thickness + 0.22, abs(lipSignedDist));
-    float glint = 0.52 + 0.33 * smoothstep(0.26, 0.6, x) + 0.12 * exp(-43.0 * sheen * sheen);
-    float shade = smoothstep(0.32, 1.35, depth) * (1.0 - smoothstep(1.35, 5.6, depth));
-    wallRGB *= 1.0 - 0.23 * shade;
-    wallRGB += mix(g24, bagCol, 0.35) * (0.075 * exp(-abs(depth - 0.8) * 2.0));
-    wallRGB = mix(wallRGB, float3(1.0, 0.99, 0.98), max(glint * lip, rim * mix(0.56, 0.16, isDarkBag)));
-    float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * mix(0.011, 0.0025, isDarkBag);
+    float lip = 1.0 - smoothstep(0.55 * thickness, 1.35 * thickness, abs(lipSignedDist));
+    float glint = (0.88 + 0.10 * smoothstep(0.26, 0.6, x)) * mix(1.0, 0.44, isDarkBag);
+    float shade = smoothstep(0.55, 1.6, depth) * (1.0 - smoothstep(1.6, 5.6, depth));
+    wallRGB *= 1.0 - mix(0.31, 0.22, isDarkBag) * shade;
+    wallRGB += seamRGB * (0.054 * exp(-abs(depth - 1.1) * 2.0));
+    wallRGB = mix(wallRGB, float3(1.0, 0.99, 0.98), max(glint * lip, rim * mix(0.66, 0.26, isDarkBag)));
+    float grain = (pocketHash21(floor(pLT * pxPerPt)) - 0.5) * mix(0.011, 0.0014, isDarkBag);
     wallRGB = max(float3(0.0), wallRGB + grain);
 
     // Composite front wall cleanly over exposed upper cards (never shows second sharp card inside wall!)
