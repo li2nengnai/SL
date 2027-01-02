@@ -466,7 +466,12 @@ fragment float4 slArchive_glassFragment(
     float coverage = 1.0 - smoothstep(-0.68, 0.68, outerD);
     if (coverage < 0.001) { discard_fragment(); }
 
-    float focus = s.opticalParams.x;
+    // During a handoff the fixed light sweeps across the moving faces.
+    float weight = s.opticalParams.x;
+    float screenX = in.screenUV.x * s.originAndViewport.z;
+    float rayX = (screenX - g.focalCenterAndRad.x) / max(1.0, g.focalCenterAndRad.z);
+    float beam = 1.0 - smoothstep(0.20, 0.78, abs(rayX + 0.20));
+    float focus = mix(weight, beam, 4.0 * weight * (1.0 - weight));
     float bend = s.shapeParams.z;
     float opacity = s.opticalParams.y;
     float distanceFade = exp(-0.19 * s.depthAndPass.x);
@@ -515,7 +520,7 @@ fragment float4 slArchive_glassFragment(
     float paper = 1.0 - smoothstep(-pixel, pixel, inset);
     float2 paperPt = float2(76.0, 89.0) * (float2(face.x, -face.y) + 1.0);
     paperPt += delta * (0.9 + 0.36 * band);
-    float inserts = focus < 0.5 ? silverInserts(paperPt, max(0.40, widthUV.x * 38.0),
+    float inserts = focus < 1.0 ? silverInserts(paperPt, max(0.40, widthUV.x * 38.0),
                                                 s.depthAndPass.zw, printAtlas) : 0.0;
     float sweepX = (face.x + 0.68 + 0.22 * face.y) * 3.0;
     float silk = exp(-sweepX * sweepX);
@@ -548,7 +553,7 @@ fragment float4 slArchive_glassFragment(
     // On overlapping leaves the illuminated edge is the silhouette of the nearer plate.
     float toward = -s.sigmaAAndSign.w * uv.x * sign(cos(s.sizeAndAngles.z));
     float facingLight = smoothstep(0.04, 0.92, toward) * exp(-insetPt / 6.0);
-    float gap = abs(in.screenUV.x * s.originAndViewport.z - g.focalCenterAndRad.x);
+    float gap = abs(screenX - g.focalCenterAndRad.x);
     float reach = 0.52 * g.focalCenterAndRad.z * g.inspectTransform.x;
     float contact = 0.74 * exp(-abs(gap - reach) / 8.0) * band;
     float spill = s.opticalParams.z * g.focalLightColor.w * max(facingLight, contact);
@@ -561,7 +566,7 @@ fragment float4 slArchive_glassFragment(
     // Only the focused pane has room for a complete metric beyond the printed spine.
     float metric = smoothstep(52.0, 55.0, paperPt.x) * smoothstep(93.0, 96.0, paperPt.y)
                  * (1.0 - smoothstep(123.0, 129.0, paperPt.y));
-    imprint *= 1.0 - metric * (1.0 - focus);
+    imprint *= 1.0 - metric * (1.0 - weight);
     float legibility = 1.0 - smoothstep(0.035, 0.16, widthUV.x);
     float3 pigment = mix(float3(0.004, 0.005, 0.009), float3(0.88, 1.0, 0.92), focus);
     glass = mix(glass, pigment, imprint * legibility * bend * (0.96 + 0.04 * distanceFade));

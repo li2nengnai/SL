@@ -268,11 +268,9 @@ struct SLStudyHall: View {
                             .accessibilityHidden(morphOverlayMode || isInspectingBinding.wrappedValue)
                         }
                     }
-                    .scrollTargetLayout()
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .coordinateSpace(name: "sl-hall-scroll")
-                .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
                 .scrollDisabled(scrollLocked || morphOverlayMode)
                 .onChange(of: scrollToTopTrigger) { _, _ in
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
@@ -645,6 +643,7 @@ private struct SLArchiveRuler: View {
         }
         .frame(height: 44)
         .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("archive-ruler")
         .accessibilityLabel("模块刻度")
         .accessibilityValue(items[index].title)
         .accessibilityAdjustableAction { direction in

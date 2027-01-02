@@ -445,12 +445,26 @@ final class SLUITests: XCTestCase {
         let gallery = app.descendants(matching: .any)["hall-pocket-gallery"].firstMatch
         XCTAssertTrue(gallery.waitForExistence(timeout: 8))
         let picker = app.segmentedControls["hall-pocket-kind"].firstMatch
-        if !picker.isHittable { app.swipeUp() }
+        let hall = app.descendants(matching: .any)["study-hall"].firstMatch
+        let ruler = app.descendants(matching: .any)["archive-ruler"].firstMatch
+        let finger = ruler.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        let stopY = hall.frame.minY + hall.frame.height * 0.14
+        let end = finger.withOffset(CGVector(dx: 0, dy: stopY - gallery.frame.minY))
+        finger.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(app.buttons["pocket-toggle-4"].firstMatch.isHittable)
+        XCTAssertEqual(gallery.frame.minY, stopY, accuracy: 44)
         let all = app.buttons["hall-knowledge-list"].firstMatch
         XCTAssertEqual(all.label, "全部学科笔记")
         for subject in 1...4 {
             XCTAssertTrue(gallery.descendants(matching: .any)["note-pocket-\(subject)"].firstMatch.waitForExistence(timeout: 5))
         }
+        let english = app.buttons["pocket-toggle-2"].firstMatch
+        english.tap()
+        XCTAssertTrue(english.label.hasPrefix("收起"))
+        XCTAssertEqual(gallery.frame.minY, stopY, accuracy: 44)
+        english.tap()
+        XCTAssertTrue(english.label.hasPrefix("展开"))
         picker.buttons["专题"].tap()
         XCTAssertEqual(all.label, "全部学科专题")
         XCTAssertTrue(app.buttons["pocket-toggle-2"].firstMatch.waitForExistence(timeout: 5))

@@ -260,15 +260,32 @@ extension Learning {
         precondition(SLStudyHall.overflowRoutes.count == 7)
         precondition(SLStudyHallSnapshot.subjectFilterOptions.map(\.id) == [0, 1, 2, 3, 4])
         precondition(hallSnap.items.compactMap(\.fixedSubjectID) == [3, 4])
+        var previousPoses: [SLGlassArchiveProjection.SlicePose] = []
         for step in 0...56 {
             let q = Double(step) / 8
             let poses = (0..<8).map {
                 SLGlassArchiveProjection.pose(index: $0, q: q, stageWidth: 393, stageHeight: 350)
             }
             let focus = poses[Int(q.rounded())]
-            precondition(poses.filter { $0.focusWeight > 0 }.count == 1 && focus.focusWeight > 0)
+            let lit = poses.filter { $0.focusWeight > 0 }
+            precondition(lit.count == (step.isMultiple(of: 8) ? 1 : 2))
+            precondition(abs(lit.reduce(CGFloat.zero) { $0 + $1.focusWeight } - 1) < 1e-6)
+            for (before, after) in zip(previousPoses, poses) {
+                // A module may cross the seam only after it has faded out.
+                if after.signedDistance > before.signedDistance {
+                    precondition(before.visibility == 0 || after.visibility == 0)
+                } else {
+                    let shift = before.centerX - after.centerX
+                    precondition(shift > 0 && shift < 22)
+                }
+                if before.signedDistance > 0 && before.signedDistance <= 1 {
+                    precondition(after.scaleB > before.scaleB && after.yawDegrees > before.yawDegrees)
+                }
+            }
+            previousPoses = poses
             precondition(poses.allSatisfy { $0.yawDegrees > -90 && $0.yawDegrees < 0 })
             guard step.isMultiple(of: 8) else { continue }
+            precondition(focus.focusWeight == 1 && poses.allSatisfy { $0.visibility == 1 })
             precondition(abs(focus.centerX / 393 - 0.56) < 1e-6)
             precondition(Set(poses.map(\.signedDistance)).count == 8)
             for pose in poses {

@@ -609,6 +609,7 @@ enum SLGlassArchiveProjection {
         let pitchDegrees: Double
         let focalLength: CGFloat
         let zIndex: Double
+        let visibility: CGFloat
     }
 
     struct InspectFit: Equatable {
@@ -640,24 +641,28 @@ enum SLGlassArchiveProjection {
         let w = max(240.0, Double(stageWidth))
         let hStage = max(180.0, Double(stageHeight))
         let a = w / Double(referenceStageWidth)
-        let b = min(1.07 * a, hStage / Double(referenceStageHeight))
-        // Keep four spines to the left of the light and three to its right.
-        // Only the presentation wraps. The ruler and the selected route remain bounded.
+        // Wrap only the outermost pane, past the four left and three right spines.
         let count = Double(SLStudyModuleKind.allCases.count)
-        let raw = Double(index) - q.rounded()
-        let d = raw - floor((raw + count * 0.5) / count) * count
+        let raw = Double(index) - q
+        let d = raw - count * floor((raw + 0.5 * (count + 1)) / count)
         let r = abs(d)
-        // Return to the same optical plane at the instant the printed row changes.
-        let phase = q - q.rounded()
-        let drift = 39 * phase * (1 - 4 * phase * phase)
-        let step = 39 * d + (d > 0 ? 32 : 10) * tanh(1.8 * d)
-        let foreground = d > 0 ? 12 * inspectProgress : 0
-        let x = w * Double(lightAnchor) + a * (step + foreground - drift)
+        let exit = max(0, abs(d + 0.5) - 0.5 * (count - 1))
+        let visibility = 1 - SLStudyLaunchGeometry.smoothstep(edge0: 0.04, edge1: 0.48, x: CGFloat(exit))
+
+        // Adjacent weights add to one. The light stays put as the two faces cross it.
+        let focus = 1 - SLStudyLaunchGeometry.smoothstep(edge0: 0, edge1: 1, x: CGFloat(r))
+        let approach = exp(-1.65 * d * d)
+        let front = 0.5 + 0.5 * tanh(2.5 * d)
+        let b = min(1.07 * a, hStage / Double(referenceStageHeight)) * (0.96 + 0.04 * approach)
+        let step = 39 * d + (10 + 22 * front) * tanh(1.8 * d)
+        let foreground = 12 * inspectProgress * front * (1 - approach)
+        let edgeTravel = (d < 0 ? -112.0 : 148.0) * exit * exit
+        let x = w * Double(lightAnchor) + a * (step + foreground + edgeTravel)
         let y = hStage * 0.5 + b * (2 + 4 * (1 - exp(-0.30 * d * d)))
-        let z = b * (7 * d - 4 * r)
-        let phi = 52.0 - 32.0 * tanh(max(0.0, d) * 0.58)
+        let z = b * (7 * d - 4 * (sqrt(d * d + 0.09) - 0.3) - 9 * (1 - approach))
+        let phi = 52 - 32 * tanh(0.58 * d) * front - 4.5 * (1 - front) * (1 - approach)
         let yaw = -90.0 + phi
-        let pitch = -14.0
+        let pitch = -14.0 + 2.0 * (1 - approach)
         let f = Double(focalLengthBase) * b
 
         return SlicePose(
@@ -666,7 +671,7 @@ enum SLGlassArchiveProjection {
             absDistance: r,
             scaleA: CGFloat(a),
             scaleB: CGFloat(b),
-            focusWeight: d == 0 ? 1 : 0,
+            focusWeight: focus,
             centerX: CGFloat(x),
             centerY: CGFloat(y),
             centerZ: CGFloat(z),
@@ -674,7 +679,8 @@ enum SLGlassArchiveProjection {
             yawDegrees: yaw,
             pitchDegrees: pitch,
             focalLength: CGFloat(f),
-            zIndex: 100.0 + d
+            zIndex: 100.0 + d,
+            visibility: visibility
         )
     }
 
@@ -894,7 +900,8 @@ enum SLGlassArchiveProjection {
         let poses = (0..<count).map {
             pose(index: $0, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: inspectProgress)
         }
-        let frontToBack = poses.indices.sorted { poses[$0].zIndex > poses[$1].zIndex }
+        let frontToBack = poses.indices.filter { poses[$0].visibility > 0.1 }
+            .sorted { poses[$0].zIndex > poses[$1].zIndex }
         for idx in frontToBack {
             let quad = projectedQuad(
                 index: idx,
@@ -925,8 +932,8 @@ enum SLGlassArchiveProjection {
 // MARK: - 3. Single-Writer Analytic Spring, Focus Controller & UIKit Stage Gesture Bridge (R2)
 
 struct SLArchiveSpring: Equatable {
-    static let horizontalSnapOmega: Double = 26.0
-    static let horizontalSnapZeta: Double = 0.88
+    static let horizontalSnapOmega: Double = 18.0
+    static let horizontalSnapZeta: Double = 0.82
 
     let omega: Double
     let zeta: Double
@@ -1307,11 +1314,14 @@ final class SLArchiveFocusController: ObservableObject {
             commitSettledTarget(target, at: now, reduceMotion: true)
             return
         }
+        let distance = Double(target) - motionState.continuousQ
+        let travel = max(0, abs(distance) - 1)
+        let velocity = min(16.0, max(-16.0, initialVelocity))
         activeSpring = SLArchiveSpring(
-            omega: SLArchiveSpring.horizontalSnapOmega,
+            omega: SLArchiveSpring.horizontalSnapOmega / sqrt(1 + 0.36 * travel),
             zeta: SLArchiveSpring.horizontalSnapZeta,
             initialPosition: motionState.continuousQ,
-            initialVelocity: max(-16, min(16, initialVelocity)),
+            initialVelocity: distance * velocity < 0 ? velocity * 0.25 : velocity,
             target: Double(target)
         )
         springStartTime = now
@@ -2091,13 +2101,7 @@ struct SLGlassArchiveView: View {
     // MARK: - Dark Optical Fallback Stage (Non-Metal / Reduce Transparency)
 
     private func darkOpticalFallbackBackdrop(stageWidth: CGFloat) -> some View {
-        let focalPose = SLGlassArchiveProjection.pose(
-            index: committedItem.index,
-            q: motionState.continuousQ,
-            stageWidth: stageWidth,
-            stageHeight: stageHeight,
-            inspectProgress: motionState.inspectProgress
-        )
+        let lightX = stageWidth * SLGlassArchiveProjection.lightAnchor
         return ZStack {
             LinearGradient(
                 stops: [
@@ -2119,7 +2123,7 @@ struct SLGlassArchiveView: View {
                         )
                     )
                     .frame(width: stageWidth * 0.56, height: stageHeight * 0.22)
-                    .position(x: focalPose.centerX, y: focalPose.centerY)
+                    .position(x: lightX, y: stageHeight * 0.5)
             }
         }
     }
@@ -2157,7 +2161,7 @@ struct SLGlassArchiveView: View {
                                      green: 1, blue: 1 - 0.45 * Double(pose.focusWeight)))
                 .scaleEffect(pose.scaleB * 0.86)
                 .slArchiveZoomSource(id: item.route, in: zoomNamespace, enabled: !reduceMotion)
-                .opacity(sliceOpacity)
+                .opacity(sliceOpacity * Double(pose.visibility))
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityIdentifier(item.accessibilityID)

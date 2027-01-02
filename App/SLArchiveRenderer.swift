@@ -662,7 +662,7 @@ private final class SLArchiveCoreDrawer {
             opticalBounds: SIMD4<Float>(minValidUV.x, minValidUV.y, maxValidUV.x, maxValidUV.y),
             inspectTransform: SIMD4<Float>(Float(inspectFit.zoomScale), Float(inspectFit.shift.width), Float(inspectFit.shift.height), backdropAlpha),
             inspectPivotAndBlur: SIMD4<Float>(Float(inspectFit.pivot.x), Float(inspectFit.pivot.y), morph.map { Float($0.curvatureWeight) } ?? 1.0, frame.lowPower ? 1.0 : 0.0),
-            focalLightColor: SIMD4<Float>(focalLightLin, Float(focalPose.focusWeight)),
+            focalLightColor: SIMD4<Float>(focalLightLin, 1.0),
             focalDarkColor: SIMD4<Float>(focalDarkLin.x, focalDarkLin.y, focalDarkLin.z, 1.0),
             focalCenterAndRad: SIMD4<Float>(focalScreenPt.x, focalScreenPt.y, Float(stageW * 0.22), Float(stageH * 0.41))
         )
@@ -677,13 +677,13 @@ private final class SLArchiveCoreDrawer {
             uniformSize: MemoryLayout<SLArchiveGlobalUniformsGPU>.stride
         )
 
-        // One rear image for the entire stack. Only the nearest sheet contains colored inserts.
+        // Atlas rows stay bound to module IDs, including when the outermost pane wraps.
         let viewport = CGSize(width: totalW, height: totalH)
         let atlas = glyphCache.printAtlas(device: device, items: frame.items) ?? fallbackTex
         let sorted = poses.sorted { $0.zIndex < $1.zIndex }
         let slices = sorted.compactMap { pose -> SLArchiveSliceUniformsGPU? in
             let isFocus = pose.index == clampedFocusIdx
-            let opacity: Float = isFocus ? 1 : Float(morph?.neighborOpacity ?? 1)
+            let opacity = Float(pose.visibility) * (isFocus ? 1 : Float(morph?.neighborOpacity ?? 1))
             guard opacity > 0.001 else { return nil }
             return makeSliceUniforms(
                 pose: pose, isMorphFocal: isFocus,
@@ -718,24 +718,26 @@ private final class SLArchiveCoreDrawer {
             let paperOpacity = morph.map {
                 SLStudyLaunchGeometry.smoothstep(edge0: 0.62, edge1: 0.8, x: $0.progress)
             } ?? 1
-            let reveal = Float(focalPose.focusWeight * paperOpacity)
-            guard rear, reveal > 0.001 else { return }
+            guard rear, paperOpacity > 0.001 else { return }
             enc.setRenderPipelineState(pagePipe)
             enc.setFragmentTexture(atlas, index: 0)
             enc.setVertexBuffer(pageVerts, offset: 0, index: 0)
-            let pages = SLGlassArchiveProjection.innerPageSpecs(
-                scaleB: focalPose.scaleB, browseSettle: frame.browsePageSettle,
-                pageProgress: frame.pageProgress
-            )
-            for page in pages {
-                var paper = makePageUniforms(
-                    pose: focalPose, spec: page, module: source, alpha: reveal, rows: frame.items.count,
-                    stageOrigin: stageOrigin, totalViewport: viewport, morph: morph
+            for pose in sorted where pose.focusWeight > 0.001 {
+                let reveal = Float(pose.focusWeight * paperOpacity)
+                let pages = SLGlassArchiveProjection.innerPageSpecs(
+                    scaleB: pose.scaleB, browseSettle: 0.70 + 0.30 * frame.browsePageSettle,
+                    pageProgress: frame.pageProgress
                 )
-                enc.setVertexBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 2)
-                enc.setFragmentBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 0)
-                enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.pageMeshIndexCount,
-                                          indexType: .uint16, indexBuffer: pageIdx, indexBufferOffset: 0)
+                for page in pages {
+                    var paper = makePageUniforms(
+                        pose: pose, spec: page, module: source, alpha: reveal, rows: frame.items.count,
+                        stageOrigin: stageOrigin, totalViewport: viewport, morph: morph
+                    )
+                    enc.setVertexBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 2)
+                    enc.setFragmentBytes(&paper, length: MemoryLayout<SLArchivePageUniformsGPU>.stride, index: 0)
+                    enc.drawIndexedPrimitives(type: .triangle, indexCount: ctx.pageMeshIndexCount,
+                                              indexType: .uint16, indexBuffer: pageIdx, indexBufferOffset: 0)
+                }
             }
         }
 
@@ -851,9 +853,11 @@ private final class SLArchiveCoreDrawer {
         let focusW = Float(pose.focusWeight)
         let sigmaA = SLArchiveOpticalPalette.absorptionSigmaA(for: SLGlassArchiveProjection.lightSource, focusWeight: focusW)
 
-        let separation = Int(pose.absDistance)
-        let spillGain: Float = separation == 1 ? 0.23 : (separation == 2 ? 0.075 : 0)
-        let distSign: Float = pose.centerX < focalPose.centerX ? -1 : 1
+        let distance = Float(pose.absDistance)
+        let near = max(0, 1 - abs(distance - 1))
+        let far = max(0, 1 - abs(distance - 2))
+        let spillGain = 0.23 * near + 0.075 * far
+        let distSign: Float = pose.signedDistance < 0 ? -1 : 1
 
         var cx = Float(pose.centerX)
         var cy = Float(pose.centerY)
@@ -1972,6 +1976,16 @@ struct SLPocketMetalView: UIViewRepresentable {
             let dy = abs(t.y) > 0.5 ? t.y : v.y
             let dx = abs(t.x) > 0.5 ? t.x : v.x
             return (-dy) >= 1.25 * abs(dx)
+        }
+
+        // Only an exposed card gets first refusal on an upward pull.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            guard gestureRecognizer === pullRecognizer, parent.isExpanded,
+                  let scroll = otherGestureRecognizer.view as? UIScrollView else { return false }
+            return otherGestureRecognizer === scroll.panGestureRecognizer
         }
 
         func gestureRecognizer(
