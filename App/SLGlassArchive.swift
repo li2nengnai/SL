@@ -589,13 +589,14 @@ enum SLGlassArchiveProjection {
     static let sliceBaseHeight: CGFloat = 178.0
     static let sliceCornerRadius: CGFloat = 17.0
     static let focalLengthBase: CGFloat = 960.0
-    static let maxInspectZoom: CGFloat = 1.50
-    static let labelHeightRatio: CGFloat = 0.60
+    static let maxInspectZoom: CGFloat = 1.45
+    static let labelHeightRatio: CGFloat = 0.64
+    static let lightAnchor: CGFloat = 0.56
     static let perspective: CGFloat = 0.34
 
     struct SlicePose: Equatable {
         let index: Int
-        let signedDistance: Double      // d = i - q
+        let signedDistance: Double
         let absDistance: Double
         let scaleA: CGFloat             // a = W / 393
         let scaleB: CGFloat
@@ -640,19 +641,23 @@ enum SLGlassArchiveProjection {
         let hStage = max(180.0, Double(stageHeight))
         let a = w / Double(referenceStageWidth)
         let b = min(1.07 * a, hStage / Double(referenceStageHeight))
-        let d = Double(index) - q
+        // Keep four spines to the left of the light and three to its right.
+        // Only the presentation wraps. The ruler and the selected route remain bounded.
+        let count = Double(SLStudyModuleKind.allCases.count)
+        let raw = Double(index) - q.rounded()
+        let d = raw - floor((raw + count * 0.5) / count) * count
         let r = abs(d)
-        let h = exp(-1.45 * d * d)
-        // The camera moves several leaves, but the light must never color two faces at once.
-        let light = min(1.0, max(0.0, (0.5 - r) / 0.28))
-        let k = min(1.0, max(0.0, inspectProgress))
-
-        let x = a * (70 + 36 * Double(index) + 20 * tanh(d))
+        // Return to the same optical plane at the instant the printed row changes.
+        let phase = q - q.rounded()
+        let drift = 39 * phase * (1 - 4 * phase * phase)
+        let step = 39 * d + (d > 0 ? 32 : 10) * tanh(1.8 * d)
+        let foreground = d > 0 ? 12 * inspectProgress : 0
+        let x = w * Double(lightAnchor) + a * (step + foreground - drift)
         let y = hStage * 0.5 + b * (2 + 4 * (1 - exp(-0.30 * d * d)))
-        let z = -b * 20.0 * log(1.0 + d * d)
-        let phi = (21 + 12 * h) * tanh((1.5 - d) / (0.82 - 0.32 * h))
-        let yaw = -90.0 + phi + 16.0 * k * h
-        let pitch = -4.0 - 2.0 * h * (1 - k)
+        let z = b * (7 * d - 4 * r)
+        let phi = 52.0 - 32.0 * tanh(max(0.0, d) * 0.58)
+        let yaw = -90.0 + phi
+        let pitch = -14.0
         let f = Double(focalLengthBase) * b
 
         return SlicePose(
@@ -661,7 +666,7 @@ enum SLGlassArchiveProjection {
             absDistance: r,
             scaleA: CGFloat(a),
             scaleB: CGFloat(b),
-            focusWeight: d > -0.5 && d <= 0.5 ? CGFloat(0.12 + 0.88 * light * light * (3 - 2 * light)) : 0,
+            focusWeight: d == 0 ? 1 : 0,
             centerX: CGFloat(x),
             centerY: CGFloat(y),
             centerZ: CGFloat(z),
@@ -669,12 +674,11 @@ enum SLGlassArchiveProjection {
             yawDegrees: yaw,
             pitchDegrees: pitch,
             focalLength: CGFloat(f),
-            zIndex: 100.0 - r
+            zIndex: 100.0 + d
         )
     }
 
-    /// Exact Spec 5.5 three-layer inner paper sheet specs (returned in back -> mid -> front draw order).
-    /// Overshoot is clamped to `<= 2pt` per Spec 6.1 so sheets never pierce glass bottom.
+    /// The negative offsets keep the three stepped tops behind the glass in browse mode.
     static func innerPageSpecs(
         scaleB b: CGFloat,
         browseSettle: Double,
@@ -683,19 +687,18 @@ enum SLGlassArchiveProjection {
         let settle = min(1.0, max(0.0, browseSettle))
         // Ordered back (tier 2) -> mid (tier 1) -> front (tier 0)
         let rawConfigs: [(tier: Int, w: CGFloat, h: CGFloat, browseExp: CGFloat, inspectExp: CGFloat, dx: CGFloat, yaw: Double, roll: Double, zOff: CGFloat, p: Double)] = [
-            (2, 132, 157, 11.0, 36.0, -9.0, -6.0,  4.6, -1.6, pageProgress.x),
-            (1, 135, 159, 6.0, 23.0,  0.0,  0.0,  0.0,  0.0, pageProgress.y),
-            (0, 138, 161, 1.0, 10.0,  7.0,  4.0, -3.6,  1.6, pageProgress.z),
+            (2, 132, 157, -29.0,   3.0, -13.0, -2.0,  1.8, -1.6, pageProgress.x),
+            (1, 135, 159, -34.0,  -4.0,   0.0,  0.0,  0.0,  0.0, pageProgress.y),
+            (0, 138, 161, -39.0, -11.0,  12.0,  2.0, -1.4,  1.6, pageProgress.z)
         ]
         return rawConfigs.map { cfg in
-            let restExp: CGFloat = -4.0
+            let restExp: CGFloat = -44
             let settledBrowseExp = restExp + (cfg.browseExp - restExp) * CGFloat(settle)
             let span = cfg.inspectExp - settledBrowseExp
             let rawInspectExp = settledBrowseExp + span * CGFloat(cfg.p)
-            // Spec 6.1: max overshoot <= 2pt above inspect target and never below rest (-4pt)
             let clampedExp = min(cfg.inspectExp + 2.0, max(restExp, rawInspectExp))
             let pClamped = min(1.12, max(0.0, cfg.p))
-            let spread = 0.38 * settle + (1.0 - 0.38 * settle) * pClamped
+            let spread = 0.80 * settle + (1.0 - 0.80 * settle) * pClamped
             return InnerPageSpec(
                 tier: cfg.tier,
                 width: cfg.w * b,
@@ -816,21 +819,16 @@ enum SLGlassArchiveProjection {
         let bboxCenterY = (minY + maxY) * 0.5
         let zoomedCenterX = pivot.x + (bboxCenterX - pivot.x) * zoom
         let zoomedCenterY = pivot.y + (bboxCenterY - pivot.y) * zoom
-        let shiftX = (stageWidth * 0.60 - zoomedCenterX) * CGFloat(clampedK)
+        let shiftX = (stageWidth * 0.65 - zoomedCenterX) * CGFloat(clampedK)
         let shiftY = (stageHeight * 0.5 - zoomedCenterY) * CGFloat(clampedK)
         return InspectFit(zoomScale: zoom, pivot: pivot, shift: CGSize(width: shiftX, height: shiftY))
     }
 
-    /// Let the lens follow the illuminated edge without snapping when the nearest index changes.
-    static func floatingLabelRect(stageWidth: CGFloat, stageHeight: CGFloat, inspectProgress: Double,
-                                  q: Double = Double(SLStudyHallSnapshot.defaultFocusIndex)) -> CGRect {
+    static func floatingLabelRect(stageWidth: CGFloat, stageHeight: CGFloat, inspectProgress: Double) -> CGRect {
         let k = CGFloat(min(1, max(0, inspectProgress)))
-        let width = min(stageWidth * (0.46 + 0.17 * k), (stageHeight - 16) * 1.2)
-        let height = width * labelHeightRatio
-        let top = max(8, (stageHeight * 0.5 - height + 1) * (1 - k) + stageHeight * 0.19 * k)
-        let travel = CGFloat(max(0, q - 3)) * stageWidth * 0.088 * (1 - k)
-        let x = min(stageWidth - width - 10, max(10, stageWidth * 0.035) + travel)
-        return CGRect(x: x, y: top, width: width, height: height)
+        let width = min(stageWidth * (0.464 + 0.178 * k), (stageHeight - 16) * 1.2)
+        let top = max(8, stageHeight * 0.5 - stageWidth * (0.285 + 0.085 * k))
+        return CGRect(x: stageWidth * 0.027, y: top, width: width, height: width * labelHeightRatio)
     }
 
     /// Projected 2D quad corners of a slice reusing exact rendering vertices (Spec 5.2).
@@ -896,13 +894,7 @@ enum SLGlassArchiveProjection {
         let poses = (0..<count).map {
             pose(index: $0, q: q, stageWidth: stageWidth, stageHeight: stageHeight, inspectProgress: inspectProgress)
         }
-        // Front-to-back order (higher centerZ = closer to camera; ties broken by smaller absDistance)
-        let frontToBack = (0..<count).sorted { a, b in
-            if abs(poses[a].centerZ - poses[b].centerZ) > 0.25 {
-                return poses[a].centerZ > poses[b].centerZ
-            }
-            return poses[a].absDistance < poses[b].absDistance
-        }
+        let frontToBack = poses.indices.sorted { poses[$0].zIndex > poses[$1].zIndex }
         for idx in frontToBack {
             let quad = projectedQuad(
                 index: idx,
@@ -1031,13 +1023,10 @@ final class SLArchiveFocusController: ObservableObject {
     static let rubberBandLimit: Double = 0.22
     static let velocityProjectionGain: Double = 0.14
     static let velocityProjectionMax: Double = 2.2
-    static let dragStepAt393: Double = 76.0
-
-    static let inspectCameraOmega: Double = 17.0
-    static let inspectCameraZeta: Double = 0.89
-    static let pageFanOmega: Double = 18.0
-    static let pageFanZeta: Double = 0.75
-    static let pageStaggerDelays: SIMD3<Double> = SIMD3<Double>(0.045, 0.09, 0.135)
+    static let dragStepAt393: Double = 40.0
+    static let pageFanOmega: Double = 26.0
+    static let pageFanZeta: Double = 0.86
+    static let pageStaggerDelays = SIMD3<Double>(0.04, 0.075, 0.11)
 
     let motionState: SLArchiveMotionState
 
@@ -1059,9 +1048,7 @@ final class SLArchiveFocusController: ObservableObject {
     private var settledSampleStreak: Int = 0
     private var fadeInStartTime: CFTimeInterval?
     private var fadeInInitialOpacity: Double = 0
-    private var inspectSpring: SLArchiveSpring?
-    private var inspectStartTime: CFTimeInterval = 0
-    private var inspectVelocity: Double = 0
+    private var cameraMove: (start: Double, target: Double, time: CFTimeInterval)?
     private var pageSprings: [SLArchiveSpring?] = [nil, nil, nil]
     private var pageStartTimes: [CFTimeInterval] = [0, 0, 0]
     private var pageVelocities: SIMD3<Double> = SIMD3<Double>(0, 0, 0)
@@ -1108,7 +1095,7 @@ final class SLArchiveFocusController: ObservableObject {
     }
 
     func beginDrag() {
-        stopDisplayLink()
+        // The display link may still be unwinding a close-up during the new drag.
         activeSpring = nil
         fadeInStartTime = nil
         browseSettleStartTime = nil
@@ -1206,10 +1193,9 @@ final class SLArchiveFocusController: ObservableObject {
             fadeInStartTime = nil
             textOpacity = 1.0
         }
-        if let insp = inspectSpring {
-            inspectSpring = nil
-            inspectVelocity = 0
-            motionState.inspectProgress = insp.target
+        if let move = cameraMove {
+            motionState.inspectProgress = move.target
+            cameraMove = nil
         }
         for i in 0..<3 {
             if let ps = pageSprings[i] {
@@ -1224,7 +1210,23 @@ final class SLArchiveFocusController: ObservableObject {
         }
     }
 
-    /// Drives inspect camera (`ω=20, ζ=0.94`) and 3-layer staggered inner pages (`ω=21, ζ=0.78`, `0/28/56ms`, reverse on collapse).
+    // Normalized travel of the lens aperture at 30 distinct samples per second.
+    // Source frames 728…744 and 822…836, corrected for the phone's change in scale.
+    private static let pushIn = [0.0, 0.02, 0.10, 0.18, 0.46, 0.61, 0.81, 0.968, 1.0]
+    private static let pullOut = [0.0, 0.05, 0.17, 0.51, 0.83, 0.94, 0.98, 1.0]
+
+    private static func cameraTravel(progress: Double, opening: Bool) -> Double {
+        let samples = opening ? pushIn : pullOut
+        let x = progress * Double(samples.count - 1)
+        let i = min(Int(x), samples.count - 2)
+        let t = x - Double(i)
+        let start = samples[i], end = samples[i + 1]
+        let m0 = i == 0 ? 0 : (end - samples[i - 1]) * 0.5
+        let m1 = i + 2 == samples.count ? 0 : (samples[i + 2] - start) * 0.5
+        let slope = (1 - t) * m0 - t * m1
+        return start + (end - start) * t * t * (3 - 2 * t) + t * (1 - t) * slope
+    }
+
     func setInspectTarget(
         _ inspecting: Bool,
         reduceMotion: Bool,
@@ -1246,8 +1248,7 @@ final class SLArchiveFocusController: ObservableObject {
             motionState.browsePageSettle = 1.0
         }
         if reduceMotion {
-            inspectSpring = nil
-            inspectVelocity = 0
+            cameraMove = nil
             motionState.inspectProgress = target
             for i in 0..<3 {
                 pageSprings[i] = nil
@@ -1256,14 +1257,7 @@ final class SLArchiveFocusController: ObservableObject {
             }
             return
         }
-        inspectSpring = SLArchiveSpring(
-            omega: Self.inspectCameraOmega,
-            zeta: Self.inspectCameraZeta,
-            initialPosition: motionState.inspectProgress,
-            initialVelocity: inspectVelocity,
-            target: target
-        )
-        inspectStartTime = now
+        cameraMove = (motionState.inspectProgress, target, now)
         // Let the camera start moving before the first page. Reverse the order on the way back.
         for i in 0..<3 {
             pageSprings[i] = SLArchiveSpring(
@@ -1281,8 +1275,7 @@ final class SLArchiveFocusController: ObservableObject {
     /// Direct interactive pinch or downward-scroll unwind update for inspect progress `k` (Spec 6.3).
     func setInteractiveInspectProgress(_ k: Double) {
         let clamped = min(1.0, max(0.0, k))
-        inspectSpring = nil
-        inspectVelocity = 0
+        cameraMove = nil
         for i in 0..<3 {
             pageSprings[i] = nil
             pageVelocities[i] = 0
@@ -1398,16 +1391,17 @@ final class SLArchiveFocusController: ObservableObject {
             }
         }
 
-        if let insp = inspectSpring {
-            let elapsed = max(0.0, timestamp - inspectStartTime)
-            let sample = insp.sample(at: elapsed)
-            motionState.inspectProgress = min(1.0, max(0.0, sample.position))
-            inspectVelocity = sample.velocity
-            if abs(sample.position - insp.target) < 0.003 && abs(sample.velocity) < 0.03 {
-                motionState.inspectProgress = insp.target
-                inspectVelocity = 0
-                inspectSpring = nil
+        if let move = cameraMove {
+            let opening = move.target > move.start
+            let span = move.target - move.start
+            let duration = (opening ? 0.267 : 0.233) * max(0.35, sqrt(abs(span)))
+            let progress = max(0, (timestamp - move.time) / duration)
+            if progress >= 1 {
+                motionState.inspectProgress = move.target
+                cameraMove = nil
             } else {
+                let travel = Self.cameraTravel(progress: progress, opening: opening)
+                motionState.inspectProgress = move.start + span * travel
                 keepRunning = true
             }
         }
@@ -1431,7 +1425,7 @@ final class SLArchiveFocusController: ObservableObject {
             }
         }
 
-        if !keepRunning && activeSpring == nil && fadeInStartTime == nil && inspectSpring == nil && browseSettleStartTime == nil {
+        if !keepRunning && activeSpring == nil && fadeInStartTime == nil && cameraMove == nil && browseSettleStartTime == nil {
             stopDisplayLink()
         }
     }
@@ -1697,7 +1691,7 @@ struct SLArchiveFloatingFocusLabel: View {
 
                 Spacer(minLength: 4)
 
-                Image(systemName: isInspecting ? "arrow.up.right" : item.icon)
+                Image(systemName: "arrow.right")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
             }
@@ -1869,8 +1863,7 @@ struct SLGlassArchiveView: View {
                 let floatingRect = SLGlassArchiveProjection.floatingLabelRect(
                     stageWidth: stageWidth,
                     stageHeight: stageHeight,
-                    inspectProgress: motionState.inspectProgress,
-                    q: motionState.continuousQ
+                    inspectProgress: motionState.inspectProgress
                 )
 
                 ZStack {
@@ -1883,7 +1876,6 @@ struct SLGlassArchiveView: View {
                             pageProgress: motionState.pageProgress,
                             browsePageSettle: motionState.browsePageSettle,
                             showFloatingLabel: !placeLabelBelowStage,
-                            isInspecting: isInspecting,
                             isRenderingActive: isRenderingActive && scenePhase == .active,
                             lowPower: lowPower,
                             gestureEnabled: !isInspecting,
@@ -2263,23 +2255,23 @@ struct SLGlassArchiveView: View {
         .accessibilityIdentifier("archive-inspect")
     }
 
-    /// Continuous pinch-to-inspect per Spec 6.3:
-    /// from browse `k = clamp((m - 1) / 0.34, 0, 1)`, from inspect `clamp(k0 + (m - 1) / 0.34, 0, 1)`, snap at `0.5`.
+    /// Match the full pinch travel to the optical magnification.
     private var pinchMagnifyGesture: some Gesture {
-        MagnifyGesture()
+        let travel = Double(SLGlassArchiveProjection.maxInspectZoom - 1)
+        return MagnifyGesture()
             .onChanged { value in
                 guard focusController.isSettled else { return }
                 if pinchStartInspectK == nil {
                     pinchStartInspectK = motionState.inspectProgress
                 }
                 let startK = pinchStartInspectK ?? (isInspecting ? 1.0 : 0.0)
-                let nextK = min(1.0, max(0.0, startK + Double(value.magnification - 1.0) / 0.34))
+                let nextK = startK + Double(value.magnification - 1) * (startK + 1 / travel)
                 focusController.setInteractiveInspectProgress(nextK)
             }
             .onEnded { value in
                 guard let startK = pinchStartInspectK else { return }
                 pinchStartInspectK = nil
-                let finalK = min(1.0, max(0.0, startK + Double(value.magnification - 1.0) / 0.34))
+                let finalK = startK + Double(value.magnification - 1) * (startK + 1 / travel)
                 if finalK >= 0.5 {
                     enterInspectMode()
                 } else {

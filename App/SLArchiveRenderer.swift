@@ -261,13 +261,14 @@ private final class SLArchiveGlyphTextureCache {
                 let y = CGFloat(row) * 178
                 let symbol = UIImage(systemName: item.icon, withConfiguration: config)
                 symbol?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                    .draw(at: CGPoint(x: 21, y: y + 103))
-                (item.code as NSString).draw(at: CGPoint(x: 46, y: y + 103), withAttributes: [
+                    .draw(in: CGRect(x: 13, y: y + 108, width: 14, height: 14))
+                (item.code as NSString).draw(at: CGPoint(x: 30, y: y + 108), withAttributes: [
                     .font: UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
                     .foregroundColor: UIColor.white
                 ])
-                (item.title as NSString).draw(at: CGPoint(x: 20, y: y + 134), withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 16, weight: .semibold),
+                let spine = String(item.title.prefix(2)) as NSString
+                spine.draw(at: CGPoint(x: 13, y: y + 140), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                     .foregroundColor: UIColor.white
                 ])
             }
@@ -279,11 +280,10 @@ private final class SLArchiveGlyphTextureCache {
     func labelTexture(
         device: MTLDevice,
         item: SLGlassArchiveItem,
-        isInspecting: Bool,
         sizePt: CGSize,
         scale: CGFloat
     ) -> MTLTexture? {
-        let key = "\(item.index)|\(item.title)|\(item.heroNumber)|\(item.heroUnit)|\(item.floatingCaption)|\(isInspecting)|\(sizePt.width)@\(scale)"
+        let key = "\(item.index)|\(item.title)|\(item.heroNumber)|\(item.heroUnit)|\(item.floatingCaption)|\(sizePt.width)@\(scale)"
         if key == lastLabelKey, let cachedLabelTexture {
             return cachedLabelTexture
         }
@@ -298,7 +298,7 @@ private final class SLArchiveGlyphTextureCache {
         let uiImage = renderer.image { ctx in
             let w = sizePt.width
             let h = sizePt.height
-            let inset = w * 0.073
+            let inset = w * 0.087
             let available = w - 2 * inset
             ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 0.8), blur: 2, color: UIColor.black.withAlphaComponent(0.38).cgColor)
 
@@ -308,22 +308,21 @@ private final class SLArchiveGlyphTextureCache {
             }
 
             let title = item.title as NSString
-            let titleFont = UIFont.systemFont(ofSize: w * 0.081, weight: .semibold)
-            title.draw(at: CGPoint(x: inset, y: w * 0.049), withAttributes: [
+            let titleFont = UIFont.systemFont(ofSize: w * 0.081, weight: .medium)
+            title.draw(at: CGPoint(x: inset, y: w * 0.071), withAttributes: [
                 .font: titleFont, .foregroundColor: inkUI
             ])
-            let config = UIImage.SymbolConfiguration(pointSize: w * 0.068, weight: .medium)
-            let icon = isInspecting ? "arrow.up.right" : item.icon
-            if let symbol = UIImage(systemName: icon, withConfiguration: config) {
+            let config = UIImage.SymbolConfiguration(pointSize: w * 0.063, weight: .medium)
+            if let symbol = UIImage(systemName: "arrow.right", withConfiguration: config) {
                 symbol.withTintColor(secondaryUI, renderingMode: .alwaysOriginal)
-                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: w * 0.061))
+                    .draw(at: CGPoint(x: w - inset - symbol.size.width, y: w * 0.085))
             }
 
             let unit = item.heroUnit as NSString
             let unitFont = UIFont.systemFont(ofSize: 0.067 * w, weight: .medium)
             let unitWidth = unit.size(withAttributes: [.font: unitFont]).width
             let number = item.heroNumber as NSString
-            let digits = UIFont.monospacedDigitSystemFont(ofSize: w * 0.167, weight: .light)
+            let digits = UIFont.monospacedDigitSystemFont(ofSize: w * 0.156, weight: .light)
             let font = fit(number, font: digits, width: available - unitWidth - w * 0.17)
             let span = number.size(withAttributes: [.font: font]).width
             let baseline = h * 0.80
@@ -335,8 +334,8 @@ private final class SLArchiveGlyphTextureCache {
             let caption = item.floatingCaption as NSString
             let small = UIFont.systemFont(ofSize: w * 0.061, weight: .medium)
             let captionFont = fit(caption, font: small, width: available)
-            caption.draw(at: CGPoint(x: inset, y: w * 0.155),
-                         withAttributes: [.font: captionFont, .foregroundColor: secondaryUI])
+            caption.draw(at: CGPoint(x: inset, y: w * 0.196),
+                         withAttributes: [.font: captionFont, .foregroundColor: inkUI.withAlphaComponent(0.78)])
         }
 
         let texture = Self.uploadBGRAImage(uiImage, device: device)
@@ -510,7 +509,6 @@ struct SLArchiveRenderFrame {
     let pageProgress: SIMD3<Double>
     let browsePageSettle: Double
     let showFloatingLabel: Bool
-    let isInspecting: Bool
     let lowPower: Bool
     let stageRectInViewport: CGRect
     let totalViewportSize: CGSize
@@ -613,11 +611,7 @@ private final class SLArchiveCoreDrawer {
             if let morph {
                 return SIMD2<Float>(Float(morph.center.x), Float(morph.center.y))
             }
-            // Track the light continuously across the gap while the printed page changes at half a slot.
-            let step = focalPose.signedDistance > 0 ? -1 : 1
-            let neighbor = poses[min(poses.count - 1, max(0, clampedFocusIdx + step))]
-            let blend = SLStudyLaunchGeometry.smoothstep(edge0: 0, edge1: 1, x: CGFloat(focalPose.absDistance))
-            let centerX = focalPose.centerX + (neighbor.centerX - focalPose.centerX) * blend
+            let centerX = stageW * SLGlassArchiveProjection.lightAnchor
             return SIMD2<Float>(Float(stageOrigin.x + centerX + inspectFit.shift.width),
                                 Float(stageOrigin.y + focalPose.centerY + inspectFit.shift.height))
         }()
@@ -655,7 +649,7 @@ private final class SLArchiveCoreDrawer {
         // One rear image for the entire stack. Only the nearest sheet contains colored inserts.
         let viewport = CGSize(width: totalW, height: totalH)
         let atlas = glyphCache.printAtlas(device: device, items: frame.items) ?? fallbackTex
-        let sorted = poses.sorted { $0.absDistance > $1.absDistance }
+        let sorted = poses.sorted { $0.zIndex < $1.zIndex }
         let slices = sorted.compactMap { pose -> SLArchiveSliceUniformsGPU? in
             let isFocus = pose.index == clampedFocusIdx
             let opacity: Float = isFocus ? 1 : Float(morph?.neighborOpacity ?? 1)
@@ -752,28 +746,26 @@ private final class SLArchiveCoreDrawer {
             let labelRectInStage = SLGlassArchiveProjection.floatingLabelRect(
                 stageWidth: stageW,
                 stageHeight: stageH,
-                inspectProgress: frame.inspectProgress,
-                q: frame.continuousQ
+                inspectProgress: frame.inspectProgress
             )
             let labelRectFull = labelRectInStage.offsetBy(dx: stageOrigin.x, dy: stageOrigin.y)
 
             encodeCopyPass(commandBuffer: commandBuffer, src: currentSrc, dst: blurOut, copyPipeline: copyPipe)
             encodeSeparableBlur(commandBuffer: commandBuffer, srcDst: blurOut, scratch: blurTemp,
-                                blurPipeline: blurPipe, sigmaPt: frame.lowPower ? 3.1 : 5.4,
+                                blurPipeline: blurPipe, sigmaPt: frame.lowPower ? 3.8 : 7.4,
                                 pxPerPt: blurScale, gain: 1)
             // The glass remains on screen through a swipe. Only the ink crosses zero at the midpoint.
-            let ink = SLStudyLaunchGeometry.smoothstep(edge0: 0.015, edge1: 0.23,
-                                                       x: CGFloat(0.5 - focalPose.absDistance))
+            let ink = SLStudyLaunchGeometry.smoothstep(edge0: 0.0, edge1: 0.095,
+                                                       x: CGFloat(0.5 - abs(frame.continuousQ - Double(clampedFocusIdx))))
             let displayedItem = frame.items[clampedFocusIdx]
             let glyphTex = glyphCache.labelTexture(
                 device: device,
                 item: displayedItem,
-                isInspecting: frame.isInspecting,
                 sizePt: CGSize(width: 256, height: 256 * SLGlassArchiveProjection.labelHeightRatio),
                 scale: scale
             ) ?? fallbackTex
 
-            let cornerR = 0.093 * Float(labelRectInStage.width)
+            let cornerR = 0.13 * Float(labelRectInStage.width)
             var labelU = SLArchiveLabelUniformsGPU(
                 rectPt: SIMD4<Float>(Float(labelRectFull.midX), Float(labelRectFull.midY), Float(labelRectFull.width * 0.5), Float(labelRectFull.height * 0.5)),
                 style: SIMD4<Float>(cornerR, labelCardOpacity, Float(ink), 0.12),
@@ -827,9 +819,9 @@ private final class SLArchiveCoreDrawer {
         let focusW = Float(pose.focusWeight)
         let sigmaA = SLArchiveOpticalPalette.absorptionSigmaA(for: SLGlassArchiveProjection.lightSource, focusWeight: focusW)
 
-        let separation = abs(pose.index - focalPose.index)
+        let separation = Int(pose.absDistance)
         let spillGain: Float = separation == 1 ? 0.23 : (separation == 2 ? 0.075 : 0)
-        let distSign: Float = pose.index < focalPose.index ? -1 : 1
+        let distSign: Float = pose.centerX < focalPose.centerX ? -1 : 1
 
         var cx = Float(pose.centerX)
         var cy = Float(pose.centerY)
@@ -910,7 +902,7 @@ private final class SLArchiveCoreDrawer {
             sizeAndAngles: SIMD4<Float>(Float(spec.width * 0.5), Float(spec.height * 0.5), yawRad, pitchRad),
             pageTransform: SIMD4<Float>(Float(liftPt), Float(spec.shiftXPt), Float(spec.localYawDegrees * .pi / 180.0), Float(spec.rollDegrees * .pi / 180.0)),
             pageBendAndDepth: SIMD4<Float>(Float(spec.tipBendPt), Float(spec.localZOffsetPt), Float(8.0 * pose.scaleB), Float(-pocketHalfH + 4.0 * pose.scaleB)),
-            lightColor: SIMD4<Float>(lightLin, alpha * (0.67 - 0.09 * Float(spec.tier))),
+            lightColor: SIMD4<Float>(lightLin, alpha * (0.90 - 0.045 * Float(spec.tier))),
             darkColor: SIMD4<Float>(darkLin.x, darkLin.y, darkLin.z, Float(spec.tier)),
             originAndViewport: SIMD4<Float>(Float(stageOrigin.x), Float(stageOrigin.y), Float(totalViewport.width), Float(totalViewport.height))
         )
@@ -1040,7 +1032,6 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
     let pageProgress: SIMD3<Double>
     let browsePageSettle: Double
     let showFloatingLabel: Bool
-    let isInspecting: Bool
     let isRenderingActive: Bool
     let lowPower: Bool
     let gestureEnabled: Bool
@@ -1056,7 +1047,7 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
         let new = items[committedIndex]
         return continuousQ != previous.continuousQ || inspectProgress != previous.inspectProgress ||
             pageProgress != previous.pageProgress || browsePageSettle != previous.browsePageSettle ||
-            showFloatingLabel != previous.showFloatingLabel || isInspecting != previous.isInspecting ||
+            showFloatingLabel != previous.showFloatingLabel ||
             lowPower != previous.lowPower || old.heroNumber != new.heroNumber || old.heroUnit != new.heroUnit ||
             old.floatingCaption != new.floatingCaption || old.title != new.title || old.code != new.code
     }
@@ -1146,7 +1137,6 @@ struct SLArchiveMetalStageView: UIViewRepresentable {
                 pageProgress: parent.pageProgress,
                 browsePageSettle: parent.browsePageSettle,
                 showFloatingLabel: parent.showFloatingLabel,
-                isInspecting: parent.isInspecting,
                 lowPower: parent.lowPower,
                 stageRectInViewport: CGRect(origin: .zero, size: size),
                 totalViewportSize: size,
@@ -1297,7 +1287,6 @@ struct SLArchiveMorphMetalView: UIViewRepresentable {
                 pageProgress: SIMD3<Double>(0, 0, 0),
                 browsePageSettle: Double(parent.morphState.curvatureWeight),
                 showFloatingLabel: parent.morphState.labelOpacity > 0.01,
-                isInspecting: false,
                 lowPower: parent.lowPower,
                 stageRectInViewport: parent.stageRectInRoot,
                 totalViewportSize: size,

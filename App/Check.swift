@@ -260,61 +260,38 @@ extension Learning {
         precondition(SLStudyHall.overflowRoutes.count == 7)
         precondition(SLStudyHallSnapshot.subjectFilterOptions.map(\.id) == [0, 1, 2, 3, 4])
         precondition(hallSnap.items.compactMap(\.fixedSubjectID) == [3, 4])
-        let expectedCenterX393: [CGFloat] = [50.1, 86.7, 126.8, 178, 229.2, 269.3, 305.9, 342]
-        var lastX: CGFloat = -1000
-        for idx in 0..<8 {
-            let p = SLGlassArchiveProjection.pose(index: idx, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
-            precondition(p.centerX > lastX)
-            lastX = p.centerX
-            precondition(abs(p.centerX - expectedCenterX393[idx]) < 0.6)
-            let hit = SLGlassArchiveProjection.hitTest(
-                point: CGPoint(x: p.centerX, y: p.centerY),
-                count: 8,
-                q: 3.0,
-                stageWidth: 393.0,
-                stageHeight: 252.0
-            )
-            precondition(hit == idx)
-        }
-        let poseFocal = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
-        let poseRight2 = SLGlassArchiveProjection.pose(index: 5, q: 3.0, stageWidth: 393.0, stageHeight: 252.0)
-        precondition(abs(poseFocal.yawDegrees - (-57.22)) < 0.35)
-        precondition(abs(poseFocal.pitchDegrees - (-6.0)) < 1e-6)
-        precondition(abs(poseFocal.focalLength - 960.0) < 1e-6)
-        precondition(poseFocal.zIndex == 100.0 && abs(poseFocal.focusWeight - 1.0) < 1e-6)
-        precondition(poseRight2.yawDegrees < -90.0) // Right 2nd slice crosses edge-on slit and flips side
-
-        for step in 0...28 {
+        for step in 0...56 {
+            let q = Double(step) / 8
             let poses = (0..<8).map {
-                SLGlassArchiveProjection.pose(index: $0, q: Double(step) / 4, stageWidth: 393, stageHeight: 350)
+                SLGlassArchiveProjection.pose(index: $0, q: q, stageWidth: 393, stageHeight: 350)
             }
-            precondition(poses.filter { $0.focusWeight > 0 }.count == 1)
-            precondition(poses.allSatisfy { $0.centerX >= 0 && $0.centerX <= 393 })
-            if step.isMultiple(of: 4) {
-                for pose in poses {
-                    for u in [-1.0, 1.0] {
-                        let top = SLGlassArchiveProjection.projectLocalPoint(u: u, v: 0.8, pose: pose)
-                        let foot = SLGlassArchiveProjection.projectLocalPoint(u: u, v: -0.8, pose: pose)
-                        precondition(min(top.x, foot.x) > 4 && max(top.x, foot.x) < 389)
-                        if pose.focusWeight == 1 {
-                            precondition((25...40).contains(foot.x - top.x))
-                        }
-                    }
-                }
+            let focus = poses[Int(q.rounded())]
+            precondition(poses.filter { $0.focusWeight > 0 }.count == 1 && focus.focusWeight > 0)
+            precondition(poses.allSatisfy { $0.yawDegrees > -90 && $0.yawDegrees < 0 })
+            guard step.isMultiple(of: 8) else { continue }
+            precondition(abs(focus.centerX / 393 - 0.56) < 1e-6)
+            precondition(Set(poses.map(\.signedDistance)).count == 8)
+            for pose in poses {
+                // The exposed spine owns the tap, even where the next sheet covers its centre.
+                let spine = SLGlassArchiveProjection.projectLocalPoint(u: -0.66, v: -0.25, pose: pose)
+                precondition((0...393).contains(spine.x))
+                let hit = SLGlassArchiveProjection.hitTest(
+                    point: spine, count: 8, q: q, stageWidth: 393, stageHeight: 350
+                )
+                precondition(hit == pose.index)
             }
         }
+        let poseFocal = SLGlassArchiveProjection.pose(index: 3, q: 3, stageWidth: 393)
+        precondition(abs(poseFocal.focalLength - 960.0) < 1e-6)
         let browseLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 0)
         let inspectLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 1)
-        precondition(abs(browseLabel.width / 393 - 0.46) < 1e-6)
-        precondition(abs(inspectLabel.width / 393 - 0.63) < 1e-6 && inspectLabel.minX == browseLabel.minX)
-        precondition(inspectLabel.minY >= 60 && inspectLabel.maxY < 230)
-        precondition(abs(browseLabel.height / browseLabel.width - 0.60) < 1e-6)
-        let lastLabel = SLGlassArchiveProjection.floatingLabelRect(stageWidth: 393, stageHeight: 350, inspectProgress: 0, q: 7)
-        precondition(lastLabel.minX > browseLabel.minX && lastLabel.maxX < 393)
-
-        let poseInspect = SLGlassArchiveProjection.pose(index: 3, q: 3.0, stageWidth: 393.0, stageHeight: 252.0, inspectProgress: 1.0)
-        precondition(abs(poseInspect.yawDegrees - (poseFocal.yawDegrees + 16.0)) < 1e-6)
-        precondition(abs(poseInspect.pitchDegrees - (-4.0)) < 1e-6)
+        precondition(abs(browseLabel.width / 393 - 0.464) < 1e-6)
+        precondition(abs(inspectLabel.width / 393 - 0.642) < 1e-6 && inspectLabel.minX == browseLabel.minX)
+        precondition(abs(browseLabel.minX / 393 - 0.027) < 1e-6)
+        precondition(inspectLabel.minY >= 8 && inspectLabel.maxY < 210)
+        precondition(abs(browseLabel.height / browseLabel.width - 0.64) < 1e-6)
+        let poseInspect = SLGlassArchiveProjection.pose(index: 3, q: 3, stageWidth: 393, inspectProgress: 1)
+        precondition(poseInspect.yawDegrees == poseFocal.yawDegrees && poseInspect.pitchDegrees == poseFocal.pitchDegrees)
         let inspectFit = SLGlassArchiveProjection.inspectFit(
             focalIndex: 3,
             q: 3.0,
@@ -327,9 +304,9 @@ extension Learning {
 
         let browsePages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(0, 0, 0))
         precondition(browsePages.count == 3)
-        precondition(browsePages.map(\.exposePt) == [11, 6, 1])
+        precondition(browsePages.map(\.exposePt) == [-29, -34, -39])
         let inspectPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1, 1, 1))
-        precondition(inspectPages.map(\.exposePt) == [36, 23, 10])
+        precondition(inspectPages.map(\.exposePt) == [3, -4, -11])
         precondition(inspectPages.allSatisfy { $0.tipBendPt <= 4.5 + 1e-6 })
         let overshootPages = SLGlassArchiveProjection.innerPageSpecs(scaleB: 1.0, browseSettle: 1.0, pageProgress: SIMD3<Double>(1.35, 1.35, 1.35))
         for (peak, target) in zip(overshootPages, inspectPages) {
@@ -493,6 +470,7 @@ extension Learning {
         focusCtrl.beginDrag()
         focusCtrl.updateDrag(translationX: -40, velocityX: -200, stageWidth: 393)
         precondition(focusCtrl.committedIndex == 1 && focusCtrl.textOpacity < 0.01)
+        precondition(abs(focusCtrl.motionState.continuousQ - 2) < 1e-6)
         focusCtrl.updateDrag(translationX: 0, velocityX: 0, stageWidth: 393)
         precondition(focusCtrl.committedIndex == 1 && abs(focusCtrl.textOpacity - 1.0) < 1e-6)
         focusCtrl.endDrag(velocityX: 0, stageWidth: 393, reduceMotion: true, now: simTime)
@@ -505,18 +483,39 @@ extension Learning {
         simTime += 0.070
         focusCtrl.advanceClock(to: simTime, reduceMotion: false)
         precondition(focusCtrl.motionState.pageProgress.x > 0.01 && focusCtrl.motionState.pageProgress.y == 0.0 && focusCtrl.motionState.pageProgress.z == 0.0)
+        simTime += 0.063
+        focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        precondition(abs(focusCtrl.motionState.inspectProgress - 0.46) < 0.02)
         for _ in 0..<120 {
+            let before = focusCtrl.motionState.inspectProgress
             simTime += (1.0 / 120.0)
             focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+            precondition((before...1.0).contains(focusCtrl.motionState.inspectProgress))
         }
         precondition(abs(focusCtrl.motionState.inspectProgress - 1.0) < 0.01)
         precondition(abs(focusCtrl.motionState.pageProgress.x - 1.0) < 0.01 && abs(focusCtrl.motionState.pageProgress.z - 1.0) < 0.01)
         focusCtrl.setInspectTarget(false, reduceMotion: false, now: simTime)
+        simTime += 0.10
+        focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        precondition(abs(focusCtrl.motionState.inspectProgress - 0.49) < 0.02)
         for _ in 0..<120 {
+            let before = focusCtrl.motionState.inspectProgress
             simTime += (1.0 / 120.0)
             focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+            precondition((0.0...before).contains(focusCtrl.motionState.inspectProgress))
         }
         precondition(abs(focusCtrl.motionState.inspectProgress) < 0.01 && abs(focusCtrl.motionState.pageProgress.x) < 0.01)
+        focusCtrl.setInteractiveInspectProgress(0.68)
+        focusCtrl.setInspectTarget(false, reduceMotion: false, now: simTime)
+        simTime += 0.08
+        focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        let interrupted = focusCtrl.motionState.inspectProgress
+        precondition(interrupted > 0 && interrupted < 0.68)
+        focusCtrl.setInspectTarget(true, reduceMotion: false, now: simTime)
+        focusCtrl.advanceClock(to: simTime, reduceMotion: false)
+        precondition(focusCtrl.motionState.inspectProgress == interrupted)
+        focusCtrl.setInspectTarget(false, reduceMotion: true, now: simTime)
+        precondition(focusCtrl.motionState.inspectProgress == 0 && focusCtrl.motionState.pageProgress == .zero)
         focusCtrl.pause()
 
         // R5 & R6: 5-dataset integrity (992 / 300 / 136 / 88 / 153) & Reference B frosted note pocket verification

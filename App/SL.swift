@@ -355,7 +355,7 @@ struct Home: View {
                         && !homeForegroundHidden && !showUniversalPanel && !isStudyNavActive
                         && !remote && !studio && study == nil && !graph
                 )
-                .opacity(hallPreLayoutOnly ? 0.0 : 1.0)
+                .opacity(hallPreLayoutOnly || page == .spaces ? 0 : 1)
                 .allowsHitTesting(isStudyHallVisible && !homeForegroundHidden && !showUniversalPanel)
                 .accessibilityHidden(!isStudyHallVisible || homeForegroundHidden || showUniversalPanel)
                 .zIndex(14)
@@ -671,26 +671,24 @@ struct Home: View {
 
         VStack(spacing: 0) {
             if showPermanentChrome {
-                if !homeForegroundHidden {
-                    SLLearnSpaceTopBar(
-                        spaceName: active.name,
-                        stage: remoteClient.stage,
-                        onSpaceTap: { page = .spaces },
-                        onStudioTap: { studio = true },
-                        onRemoteTap: {
-                            if let item = desk.data.tool("remote") {
-                                launch(item)
-                            } else {
-                                remote = true
-                            }
-                        },
-                        onSettingsTap: { page = .options },
-                        onRecentTap: { page = .recent },
-                        onEditDesktopTap: beginEdit
-                    )
-                    .padding(.horizontal, 16)
-                    .frame(height: 48)
-                }
+                SLLearnSpaceTopBar(
+                    spaceName: active.name,
+                    stage: remoteClient.stage,
+                    onSpaceTap: { page = .spaces },
+                    onStudioTap: { studio = true },
+                    onRemoteTap: {
+                        if let item = desk.data.tool("remote") {
+                            launch(item)
+                        } else {
+                            remote = true
+                        }
+                    },
+                    onSettingsTap: { page = .options },
+                    onRecentTap: { page = .recent },
+                    onEditDesktopTap: beginEdit
+                )
+                .padding(.horizontal, 16)
+                .frame(height: 48)
             } else {
                 transientHallTopBar
                     .padding(.horizontal, 16)
@@ -721,7 +719,7 @@ struct Home: View {
             )
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showPermanentChrome && !homeForegroundHidden {
+            if showPermanentChrome {
                 permanentLearnBottomBar
                     .padding(.horizontal, 21)
                     .padding(.vertical, 10)

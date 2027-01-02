@@ -205,10 +205,10 @@ enum SLStudyPalette {
 /// Hall-scoped dark optical palette for Reference A curved glass archive (Spec 5.1).
 /// Strictly isolated from general `SLStudyPalette` so practice, notes, and library screens keep their warm paper theme.
 enum SLArchiveOpticalPalette {
-    // Deep optical void backdrop: #09080C -> #100F14 -> #08080B
-    static let voidTop    = Color(red: 9.0 / 255.0, green: 8.0 / 255.0, blue: 12.0 / 255.0)
-    static let voidMid    = Color(red: 16.0 / 255.0, green: 15.0 / 255.0, blue: 20.0 / 255.0)
-    static let voidBottom = Color(red: 8.0 / 255.0, green: 8.0 / 255.0, blue: 11.0 / 255.0)
+    // Keep the viewport margins continuous with the linear Metal background.
+    static let voidTop    = Color(red: 19.0 / 255, green: 16.0 / 255, blue: 19.0 / 255)
+    static let voidMid    = Color(red: 21.0 / 255, green: 18.0 / 255, blue: 22.0 / 255)
+    static let voidBottom = voidTop
 
     static let neutralHighlight = Color(red: 217.0 / 255.0, green: 218.0 / 255.0, blue: 226.0 / 255.0) // #D9DAE2
     static let rimSpecular      = Color(red: 248.0 / 255.0, green: 251.0 / 255.0, blue: 255.0 / 255.0) // #F8FBFF
